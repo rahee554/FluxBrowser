@@ -20,6 +20,11 @@ The first version.
 - The right-click menu of a page has what Chrome and Edge have: open links and pictures in tabs, save, copy, print, search for
   the selected text, page source (Ctrl+U), and the engine's own Inspect while DevTools are on.
 
+- The window opens in its own colour and glass, and the interface settles into it. With reduced motion it appears at once.
+  A maximised window opens at full size, without a smaller one first, and a window no longer grows by a pixel with every start.
+- With glass on, the bars and menus have a tint and an edge of their own, so they stay readable over a white desktop or page.
+- The saved zoom of a site applies as soon as its page appears. Before, a page could show at the zoom of the last site until it had loaded.
+
 ### Developer Mode (off by default)
 - Native DevTools, device mode, request rules, network conditions, cookie tools, isolated sessions, user agent per tab, proxy per
   session, unpacked extensions and a debugging port for Playwright and Puppeteer scripts. Each has its own switch.

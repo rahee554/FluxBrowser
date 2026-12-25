@@ -175,9 +175,32 @@ pub struct App {
     perm_views: Vec<(String, WebView)>,
 }
 
+/// Theme and glass of the window. Set before it is shown, so that it never appears in the wrong colour.
+pub fn window_look(win: &Window, s: &Settings) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    win.set_theme(match s.theme.as_str() {
+        "light" => Some(tao::window::Theme::Light),
+        "dark" => Some(tao::window::Theme::Dark),
+        _ => None,
+    });
+    let on = platform::set_glass(win.hwnd(), s.glass);
+    win.set_background_color(Some(backdrop(win, on)));
+    on
+}
+
+/// What shows where the interface has not drawn yet. Black is what the system draws its glass through.
+fn backdrop(win: &Window, glass: bool) -> (u8, u8, u8, u8) {
+    if glass {
+        (0, 0, 0, 0)
+    } else {
+        crate::webviews::bg(win.theme() == tao::window::Theme::Dark)
+    }
+}
+
 impl App {
     pub fn new(
         win: Window,
+        glass_on: bool,
         proxy: EventLoopProxy<Ev>,
         store: Store,
         mut b: Browser,
@@ -201,8 +224,6 @@ impl App {
             });
         }
 
-        // Browser arguments are environment-wide: set before the first WebView exists.
-        crate::shield::init_args(&b.settings.privacy);
         crate::fetch::set_proxy(b.settings.proxy.clone());
         let shield = ShieldState::new(
             data_dir.parent().unwrap_or(&data_dir),
@@ -223,7 +244,7 @@ impl App {
         );
         let l: tao::dpi::LogicalSize<f64> = win.inner_size().to_logical(win.scale_factor());
         views.size = (l.width, l.height);
-        let chrome = views.build_chrome(&win, cfg!(debug_assertions))?;
+        let chrome = views.build_chrome(&win, cfg!(debug_assertions), backdrop(&win, glass_on))?;
         crate::mark("chrome view created");
         let last_max = win.is_maximized();
         let mut net = NetState::default();
@@ -275,7 +296,7 @@ impl App {
             xt,
             perf,
             background_rev: crate::assets::background_rev(),
-            glass_on: false,
+            glass_on,
             agents: None,
             agent_active: false,
             agent_marks: Default::default(),
@@ -652,23 +673,10 @@ impl App {
 
     /// Theme and glass of the window itself, as the settings say.
     pub fn apply_look(&mut self) {
-        let s = &self.b.settings;
-        self.win.set_theme(match s.theme.as_str() {
-            "light" => Some(tao::window::Theme::Light),
-            "dark" => Some(tao::window::Theme::Dark),
-            _ => None,
-        });
-        use tao::platform::windows::WindowExtWindows;
-        let on = platform::set_glass(self.win.hwnd(), s.glass);
-        // Black is what the system draws its glass through.
-        let bg = if on {
-            (0, 0, 0, 0)
-        } else {
-            crate::webviews::BG
-        };
-        self.win.set_background_color(Some(bg));
-        let _ = self.chrome.set_background_color(bg);
-        self.glass_on = on;
+        self.glass_on = window_look(&self.win, &self.b.settings);
+        let _ = self
+            .chrome
+            .set_background_color(backdrop(&self.win, self.glass_on));
     }
 
     pub fn window(&self) -> &Window {
@@ -755,6 +763,9 @@ impl App {
                 self.ready_retries
             );
             let _ = self.chrome.reload();
+        } else if !self.ui_ready && std::mem::take(&mut self.views.held) {
+            // The interface does not start. The pages must not stay hidden with it.
+            self.finish();
         }
         let playing = self.views.playing();
         self.sleep_and_freeze(&playing);
@@ -802,7 +813,11 @@ impl App {
         self.ext_views_lost();
         self.perm_views.clear();
         self.rebuilt = Some(Instant::now());
-        match self.views.build_chrome(&self.win, cfg!(debug_assertions)) {
+        let bg = backdrop(&self.win, self.glass_on);
+        match self
+            .views
+            .build_chrome(&self.win, cfg!(debug_assertions), bg)
+        {
             Ok(v) => {
                 tracing::warn!("browser process ended; views rebuilt");
                 self.chrome = v;
@@ -996,6 +1011,8 @@ impl App {
             }
             Ev::Url(t, url) => {
                 if allowed_nav(&url) && !self.booting(&t) {
+                    // The zoom of the last site must not stay on this one until it has loaded.
+                    self.apply_site_zoom(&t, &url);
                     self.b.set_url(&t, &url);
                     self.touch_tab(Some(&t));
                 }
@@ -1188,7 +1205,7 @@ impl App {
         self.net.booting(tab)
     }
 
-    /// After a page finishes loading: apply the site's saved zoom (100% when none) to its view.
+    /// When a page appears, and again when it has loaded: the site's saved zoom (100% when none) for its view.
     fn apply_site_zoom(&mut self, id: &str, url: &str) {
         let Some(host) = crate::browser::host_of(url) else {
             return;
@@ -1661,7 +1678,10 @@ impl App {
                     bottom: f(bottom),
                 };
                 self.views.relayout();
-                return;
+                // The first one: the interface is there, and `finish` below shows the page together with it.
+                if !std::mem::take(&mut self.views.held) {
+                    return;
+                }
             }
             Cmd::Behind {} => {
                 let id = self.b.active_tab_id.clone().unwrap_or_default();

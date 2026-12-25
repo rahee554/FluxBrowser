@@ -139,8 +139,8 @@ fn digest(s: &str) -> u64 {
 }
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let v: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(v) {
+    let v: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(v as usize) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
@@ -265,7 +265,7 @@ impl Store {
             for (i, b) in s.bookmarks.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO bookmarks(id,pos,url,title,created_at,favicon) VALUES(?,?,?,?,?,?)",
-                    params![b.id, i, b.url, b.title, b.created_at, b.favicon],
+                    params![b.id, i as i64, b.url, b.title, b.created_at, b.favicon],
                 )?;
             }
         }
@@ -277,7 +277,7 @@ impl Store {
             for (i, w) in s.workspaces.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO workspaces VALUES(?,?,?)",
-                    params![w.id, w.name, i],
+                    params![w.id, w.name, i as i64],
                 )?;
             }
         }
@@ -286,7 +286,7 @@ impl Store {
             for (i, g) in s.groups.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO groups VALUES(?,?,?,?,?,?)",
-                    params![g.id, g.workspace_id, g.name, g.color, g.collapsed, i],
+                    params![g.id, g.workspace_id, g.name, g.color, g.collapsed, i as i64],
                 )?;
             }
         }
@@ -303,7 +303,7 @@ impl Store {
                         x.temporary,
                         x.created_at,
                         x.last_used_at,
-                        i,
+                        i as i64,
                         x.user_agent,
                         x.proxy,
                         x.shields
@@ -327,7 +327,7 @@ impl Store {
                         t.favicon,
                         t.pinned,
                         t.last_active_at,
-                        i,
+                        i as i64,
                         t.emulation
                             .as_ref()
                             .and_then(|e| serde_json::to_string(e).ok())
@@ -340,7 +340,7 @@ impl Store {
             for (i, c) in closed.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO recently_closed VALUES(?,?,?,?)",
-                    params![i, c.url, c.title, c.session_id],
+                    params![i as i64, c.url, c.title, c.session_id],
                 )?;
             }
         }
@@ -560,8 +560,10 @@ impl Store {
 
     pub fn rules_reorder(&self, ids: &[String]) -> rusqlite::Result<()> {
         for (i, id) in ids.iter().enumerate() {
-            self.conn
-                .execute("UPDATE net_rules SET pos=? WHERE id=?", params![i, id])?;
+            self.conn.execute(
+                "UPDATE net_rules SET pos=? WHERE id=?",
+                params![i as i64, id],
+            )?;
         }
         Ok(())
     }
@@ -611,11 +613,11 @@ mod tests {
     #[test]
     fn migrations_set_version_and_are_idempotent() {
         let s = Store::memory().unwrap();
-        let v: usize = s
+        let v: u32 = s
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, MIGRATIONS.len());
+        assert_eq!(v as usize, MIGRATIONS.len());
         migrate(&s.conn).unwrap();
         assert!(s.load().unwrap().is_none());
     }

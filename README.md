@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://rahee554.github.io/FluxBrowser/">Website</a> ·
+  <b>Website: <a href="https://rahee554.github.io/FluxBrowser/">rahee554.github.io/FluxBrowser</a></b><br>
   <a href="https://github.com/rahee554/FluxBrowser/releases">Download</a> ·
   <a href="docs/MCP.md">Agent guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -63,7 +63,7 @@ Every developer tool has its own switch and is off until you turn it on. What is
   manager, a right-click menu like the one in Chrome and Edge, and the [shortcuts](https://rahee554.github.io/FluxBrowser/shortcuts.html) you know.
 
 <p align="center">
-  <img src="site/img/glass.webp" alt="The main menu as a pane of glass over a map" width="49%">
+  <img src="site/img/glass.webp" alt="The main menu as a pane of glass over a picture of northern lights" width="49%">
   <img src="site/img/newtab.webp" alt="Choosing the look of the new tab page" width="49%">
 </p>
 
@@ -85,7 +85,7 @@ close.
 | Agent control | Let AI agents use the browser |
 | Debugging port | Connect your own Playwright or Puppeteer scripts |
 
-<p align="center"><img src="site/img/devmode.webp" alt="Developer Mode with device mode and the developer dock" width="90%"></p>
+<p align="center"><img src="site/img/devmode.webp" alt="Developer Mode: a page at iPhone size beside the developer dock" width="90%"></p>
 
 ## For AI agents
 

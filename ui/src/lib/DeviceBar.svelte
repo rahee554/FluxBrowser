@@ -54,7 +54,7 @@
 {/if}
 
 <style>
-  .dev { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
+  .dev { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 12px; background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bar); border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
   .who { max-width: 180px; }
   .sel { width: 150px; height: 24px; padding: 0 6px; }
   .n { width: 64px; height: 24px; padding: 0 6px; font-variant-numeric: tabular-nums; }

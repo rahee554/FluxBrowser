@@ -42,7 +42,7 @@
     backdrop-filter: blur(24px) saturate(1.7);
     box-shadow: inset 0 1px 0 light-dark(#ffffff, #ffffff3d), inset 0 -1px 0 light-dark(#0f101a0d, #00000052);
   }
-  :global(:root[data-glass]) .toast { border-color: light-dark(#ffffffb3, #ffffff2e); background: linear-gradient(160deg, light-dark(#ffffff59, #ffffff14), transparent 45%), var(--pane); backdrop-filter: blur(28px) saturate(1.8); }
+  :global(:root[data-glass]) .toast { border-color: var(--rim); background: linear-gradient(160deg, light-dark(#ffffff59, #ffffff14), transparent 45%), var(--pane); backdrop-filter: blur(28px) saturate(1.8); }
   .toast.err { --tint: var(--danger); }
   .toast::before { content: ""; position: absolute; z-index: -1; left: -40px; top: -60px; width: 190px; height: 170px; background: radial-gradient(closest-side, color-mix(in srgb, var(--tint) 30%, transparent), transparent); pointer-events: none; }
   .toast > * { animation: in 220ms var(--ease-out); }

@@ -107,6 +107,31 @@ Evaluated and dropped:
 - SQLite: already WAL + `synchronous=NORMAL`; saves are one transaction per 150 ms debounce window. No change.
 - Tab switching: the live-tab policy is unchanged; no pre-warm added (needs UI hover signal).
 
+## Startup (2026-12-25)
+
+Release build, warm, headless, one computer, medians, ms since process start:
+
+| | Window on screen | Chrome view | UI ready |
+|---|---|---|---|
+| Before | 45 | 304 | 334 |
+| Now, empty profile | 41 | 295 | 322 |
+
+- The speed is the same within noise. About 250 ms of it is WebView2 starting its processes, which Flux cannot shorten.
+- What changed is what you see in that time. The window used to appear in a fixed dark colour and get its theme and glass at the end.
+  Now it is made hidden, gets both, and is shown at once; the bars and the page then come in together (`opened` in `App.svelte`,
+  `Views::held`: pages stay hidden until the interface has sent its first `layout`).
+- Restart right after the program was killed: UI ready in 382-403 ms. Restart while the last run still closes: 607-619 ms, because the
+  new process waits for the old one.
+- One start in an old log of the owner took 5.5 s, 5.4 s of it creating the first view, after a run with no shutdown line. None of the
+  restarts above reproduced it. Cause unknown.
+
+A maximised window used to show at its normal size first; now its first frame fills the screen. A run without a window (agents) no longer
+shows one for its first 0.4 s.
+
+Tried and dropped:
+- Starting the engine early from a second thread with a hidden view: the real view then never became ready.
+- Engine switches: every variant was equal or slower.
+
 ## Editions, memory saver and cache (2026-11-04)
 
 Release exe sizes (fat LTO, stripped, same machine): general `flux.exe` 10,185,728 bytes (9.71 MiB); Dev `flux-dev.exe`

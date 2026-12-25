@@ -7,7 +7,7 @@ use rsa::{
     pkcs1v15::{Signature, VerifyingKey},
     pkcs8::DecodePublicKey,
     signature::Verifier,
-    RsaPublicKey,
+    PublicKey,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -123,7 +123,7 @@ pub fn verify<'a>(data: &'a [u8], want: Option<&str>) -> Result<Crx<'a>, String>
         if Sha256::digest(key)[..16] != *crx_id {
             continue; // e.g. the Web Store publisher proof: not the developer key
         }
-        let ok = RsaPublicKey::from_public_key_der(key)
+        let ok = PublicKey::from_public_key_der(key)
             .ok()
             .zip(Signature::try_from(sig).ok())
             .is_some_and(|(k, s)| VerifyingKey::<Sha256>::new(k).verify(&msg, &s).is_ok());
@@ -159,7 +159,7 @@ pub fn unzip(zip: &[u8], dest: &Path) -> Result<(), String> {
     let mut total = 0u64;
     for i in 0..a.len() {
         let mut f = a.by_index(i).map_err(|e| e.to_string())?;
-        let name = f.name().to_string();
+        let name = f.name().map_err(|e| e.to_string())?.into_owned();
         let rel = f
             .enclosed_name()
             .filter(|_| !name.contains(':'))
@@ -192,7 +192,7 @@ pub mod tests {
         pkcs1v15::SigningKey,
         pkcs8::EncodePublicKey,
         signature::{SignatureEncoding, Signer},
-        RsaPrivateKey,
+        PrivateKey,
     };
 
     fn pb(field: u64, v: &[u8]) -> Vec<u8> {
@@ -225,7 +225,7 @@ pub mod tests {
 
     /// Build a CRX3 signed with a fresh 1024-bit key. Returns (crx bytes, extension id, key der).
     pub fn make_crx(zip: &[u8]) -> (Vec<u8>, String, Vec<u8>) {
-        let sk = RsaPrivateKey::new(&mut rand::rngs::OsRng, 1024).unwrap();
+        let sk = PrivateKey::new(&mut rand::rng(), 1024).unwrap();
         let der = sk.to_public_key().to_public_key_der().unwrap().to_vec();
         let hash = Sha256::digest(&der);
         let signed = pb(1, &hash[..16]);

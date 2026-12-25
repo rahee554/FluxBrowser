@@ -89,6 +89,8 @@ pub struct Views {
     pub layout: Layout,
     /// Legacy `overlay` command: hides the active page view.
     pub overlay: bool,
+    /// Pages stay hidden until the interface has said where they go: no bare page in an empty window at the start.
+    pub held: bool,
     /// Where the chrome draws over the page (menus, panels, toasts): cut out of the page window, so the page
     /// stays visible and running around them.
     pub holes: Vec<Hole>,
@@ -112,8 +114,14 @@ fn free_debug_port() -> Option<u16> {
     (9222..=9231).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
 }
 
-/// Opaque dark chrome background (--bg #121316).
-pub const BG: (u8, u8, u8, u8) = (0x12, 0x13, 0x16, 0xFF);
+/// Opaque chrome background without glass (`--bg` in ui/src/app.css).
+pub fn bg(dark: bool) -> (u8, u8, u8, u8) {
+    if dark {
+        (0x12, 0x13, 0x16, 0xFF)
+    } else {
+        (0xe9, 0xe9, 0xed, 0xFF)
+    }
+}
 
 /// Pages may load http(s) and about:blank. The chrome host (flux.ui) is never a page.
 pub fn allowed_nav(url: &str) -> bool {
@@ -230,6 +238,7 @@ impl Views {
                 bottom: 0.0,
             },
             overlay: false,
+            held: true,
             holes: vec![],
             page_full: false,
             scale: 1.0,
@@ -292,7 +301,12 @@ impl Views {
         self.map.remove(id);
     }
 
-    pub fn build_chrome(&mut self, win: &Window, devtools: bool) -> wry::Result<WebView> {
+    pub fn build_chrome(
+        &mut self,
+        win: &Window,
+        devtools: bool,
+        bg: (u8, u8, u8, u8),
+    ) -> wry::Result<WebView> {
         let p = self.proxy.clone();
         let full = self.full_rect();
         let args = browser_args(self.global_proxy.as_deref(), self.cache_mb, None);
@@ -301,7 +315,7 @@ impl Views {
             .with_additional_browser_args(args)
             // Environment option shared by every view of a data dir (extensions live in page profiles).
             .with_browser_extensions_enabled(true)
-            .with_background_color(BG)
+            .with_background_color(bg)
             .with_devtools(devtools)
             // "Paste and go" in the address bar reads the clipboard. Only this trusted view may.
             .with_clipboard(true)
@@ -551,7 +565,7 @@ impl Views {
         // A tab on the start page or Settings may own a view (Back leads to its page): it stays hidden.
         let active = b.active_tab_id.as_deref().filter(|id| b.shows_page(id));
         let rect = self.page_rect();
-        let overlay = self.overlay;
+        let overlay = self.overlay || self.held;
         let key = Some((self.page_layout(), self.size));
         let holes = self.page_holes();
         for (id, e) in self.map.iter_mut() {

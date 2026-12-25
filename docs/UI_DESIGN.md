@@ -146,6 +146,9 @@ Status of each item is in [FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md) and
 - Loading: `Ev::Load(started)` is now also sent from NavigationStarting (wry's Started is ContentLoading = first response bytes, so slow servers showed no spinner).
 
 ## Liquid glass (UI-4)
+- **Every bar that lies on the window itself uses `--bar`**, never `--surface`. `--surface` is a thin film for things on a tinted ground;
+  straight over the blurred desktop it turns grey and hides the icons. Check a change over a white, a grey and a dark backdrop.
+- Menus and messages use `--pane` with the edge `--rim`: over a page they cannot cast a shadow, so the edge is all that sets them apart.
 - `Settings.glass` (default on). `State.glass_on` says whether Windows draws the acrylic backdrop; the UI then sets `data-glass` on the root. The tokens are in `app.css` under `:root[data-glass]`.
 - Over a page, the native window is cut without smoothing. `ipc.svelte.ts` therefore sends `behind`, shows the picture (`/behind/<n>`) under the popup, and makes the hole 2 px larger, so CSS smooths the edge. The picture is renewed every second while something is open, and dropped after that.
 - A popup over a page (`.cut`) has no outer shadow: it would end at the hole as a dark rim.

@@ -68,7 +68,7 @@
 {/if}
 
 <style>
-  .bbar { display: flex; align-items: center; height: 32px; padding: 0 8px 2px; background: var(--surface); border-bottom: 1px solid var(--border); margin-top: -1px; flex: none; min-width: 0; }
+  .bbar { display: flex; align-items: center; height: 32px; padding: 0 8px 2px; background: var(--bar); border-bottom: 1px solid var(--border); margin-top: -1px; flex: none; min-width: 0; }
   .list { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
   .bm { display: flex; align-items: center; gap: 7px; flex: none; max-width: 180px; height: 26px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12.5px; }
   .bm:hover, .more:hover { background: var(--surface-2); color: var(--text); }
