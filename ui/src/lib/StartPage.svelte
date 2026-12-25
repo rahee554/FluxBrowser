@@ -115,7 +115,7 @@
   .recent .muted { margin-left: auto; font-size: 12px; } .pic .recent .muted { color: inherit; }
   .edit { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px 0 11px; border-radius: 16px; font-size: 12.5px; color: var(--text); background: light-dark(#ffffffb8, #24262eb0); border: 1px solid light-dark(#00000014, #ffffff24); backdrop-filter: blur(16px); }
   .edit:hover { background: var(--raised); }
-  .side { position: absolute; top: 0; right: 0; bottom: 0; width: 332px; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--border); animation: slide 220ms var(--ease-out); }
+  .side { position: absolute; top: 0; right: 0; bottom: 0; width: 332px; display: flex; flex-direction: column; background: var(--bar); border-left: 1px solid var(--border); animation: slide 220ms var(--ease-out); }
   @keyframes slide { from { transform: translateX(40px); opacity: 0; } }
   .side header { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 8px 18px; font-size: 14px; }
   .scroll { overflow-y: auto; padding: 4px 18px 24px; }

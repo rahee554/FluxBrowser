@@ -132,7 +132,7 @@
   small { color: var(--text-faint); font-size: 11px; } code { font-family: var(--mono); }
   .mono { font-family: var(--mono); font-size: 12px; }
   textarea.field { height: auto; padding: 6px 9px; resize: vertical; }
-  .foot { display: flex; align-items: center; gap: 8px; position: sticky; bottom: -10px; margin-top: auto; padding: 8px 0; background: var(--surface); }
+  .foot { display: flex; align-items: center; gap: 8px; position: sticky; bottom: -10px; margin-top: auto; padding: 8px 0; background: var(--raised); }
   small code { margin-right: 10px; padding: 0 4px; border-radius: 3px; background: var(--surface-2); }
   .sp { flex: 1; }
   .chk { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; }

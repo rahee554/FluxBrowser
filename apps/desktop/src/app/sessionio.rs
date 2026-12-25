@@ -9,7 +9,7 @@ use crate::cookie::Cookie;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chacha20poly1305::{
-    aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload as AeadPayload},
+    aead::{Aead, Generate, KeyInit, Payload as AeadPayload},
     XChaCha20Poly1305, XNonce,
 };
 use serde::{Deserialize, Serialize};
@@ -138,12 +138,11 @@ pub fn seal(file: &SessionFile, pass: Option<&str>) -> Result<Value, String> {
         return Ok(json!({"flux_session": VERSION, "encrypted": false, "payload": file}));
     };
     let plain = serde_json::to_vec(file).map_err(|e| e.to_string())?;
-    let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    let salt = <[u8; 16]>::generate();
     let mut key = kdf(pass, &salt, KDF_M, KDF_T, KDF_P)?;
     let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|e| e.to_string())?;
     key.fill(0); // best effort
-    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let nonce = XNonce::generate();
     let ct = cipher
         .encrypt(
             &nonce,
@@ -206,7 +205,7 @@ pub fn open(env: &Value, pass: Option<&str>) -> Result<SessionFile, String> {
     key.fill(0);
     let plain = cipher
         .decrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::try_from(&nonce[..]).map_err(|_| bad())?,
             AeadPayload {
                 msg: &ct,
                 aad: &aad(name, m, t, p),
@@ -1112,6 +1111,21 @@ mod tests {
         assert!(open(&e, Some("correct horse")).is_err());
     }
 
+    /// Known answer written with argon2 0.5.3 and chacha20poly1305 0.10.1: a later crypto crate must
+    /// still derive the same key and open the same bytes.
+    #[test]
+    fn a_file_sealed_by_the_old_crypto_crates_opens() {
+        let env = json!({
+            "flux_session": 1, "encrypted": true,
+            "kdf": {"alg": "argon2id", "m_kib": 65536, "t": 3, "p": 1, "salt": "BwcHBwcHBwcHBwcHBwcHBw=="},
+            "cipher": {"alg": "xchacha20poly1305", "nonce": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJ"},
+            "ciphertext": "WBzNStdEJERb0jby23PmY+nfcoX4sXsrI7SYst/hAq+Y8l1iTb6sCQTOdePOPxhWN4i+HLx+IsttbnudG3yOk9sRi+Q5NcR5+vahzEIcFLIGXLIO6hIhk+OuoHY3KdG202ZQ66Cs9BBmlGA5jTY=",
+        });
+        let f = open(&env, Some("correct horse")).unwrap();
+        assert_eq!(f.session.name, "Work");
+        assert_eq!(f.tabs, ["https://example.com/a"]);
+    }
+
     /// A file from before the new name: same format, other key and associated data.
     #[test]
     fn a_file_under_the_former_name_opens() {
@@ -1125,7 +1139,7 @@ mod tests {
         let ct = XChaCha20Poly1305::new_from_slice(&key)
             .unwrap()
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::try_from(&nonce[..]).unwrap(),
                 AeadPayload {
                     msg: &serde_json::to_vec(&f).unwrap(),
                     aad: format!("dotlane-session/1;argon2id;m={KDF_M};t={KDF_T};p={KDF_P};xchacha20poly1305")

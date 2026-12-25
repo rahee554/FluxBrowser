@@ -162,7 +162,7 @@
 </aside>
 
 <style>
-  .side { width: var(--sidebar-w); flex: none; height: 100%; overflow-y: auto; background: var(--surface); border-right: 1px solid var(--border); padding: 4px 0 12px; }
+  .side { width: var(--sidebar-w); flex: none; height: 100%; overflow-y: auto; background: var(--bar); border-right: 1px solid var(--border); padding: 4px 0 12px; }
   section { padding: 2px 8px; border-bottom: 1px solid var(--border); }
   section:last-child { border-bottom: 0;  }
   .sh { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 4px; border-radius: var(--radius-sm); color: var(--text-muted); }

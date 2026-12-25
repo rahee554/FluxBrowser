@@ -64,6 +64,8 @@ footer p { margin: 0; }
 footer p + p { display: flex; flex-wrap: wrap; gap: 4px 20px; }
 footer a { color: inherit; }
 
+/* The GitHub and Windows marks, in the colour and size of the text beside them. */
+.ico { width: 1.1em; height: 1.1em; flex: none; vertical-align: -0.18em; margin-right: 0.5em; }
 .btn { display: inline-block; padding: 11px 22px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 1rem; text-decoration: none; border: 1px solid transparent; }
 .btn:hover { filter: brightness(1.1); }
 .btn.alt { background: var(--glass); color: var(--text); border-color: var(--border-input); }

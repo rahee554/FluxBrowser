@@ -73,14 +73,14 @@
 </section>
 
 <style>
-  .dock { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+  .dock { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bar); }
   .dock.bottom { border-top: 1px solid var(--border-strong); }
   .dock.right { border-left: 1px solid var(--border-strong); }
   .grip { position: absolute; z-index: 5; }
   .bottom .grip { left: 0; right: 0; top: -3px; height: 6px; cursor: ns-resize; }
   .right .grip { top: 0; bottom: 0; left: -3px; width: 6px; cursor: ew-resize; }
   .grip:hover, .grip:focus-visible { background: var(--accent-soft); box-shadow: none; }
-  header { display: flex; align-items: center; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--border); background: var(--surface); flex: none; }
+  header { display: flex; align-items: center; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--border); flex: none; }
   .tabs { display: flex; gap: 2px; }
   .tabs button { position: relative; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; transition: background var(--dur), color var(--dur); }
   .tabs button:hover { background: var(--surface-2); color: var(--text); }

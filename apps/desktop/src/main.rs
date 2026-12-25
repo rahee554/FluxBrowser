@@ -423,6 +423,8 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         .flatten()
         .and_then(|j| serde_json::from_str(&j).ok());
 
+    // Browser arguments are environment-wide: set before the first WebView exists.
+    shield::init_args(&browser.settings.privacy);
     let el = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = el.create_proxy();
     let mut wb = WindowBuilder::new()
@@ -430,7 +432,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         .with_decorations(false)
         .with_undecorated_shadow(true)
         .with_window_icon(window_icon())
-        .with_background_color(webviews::BG)
+        .with_visible(false) // shown below, once it has its theme and glass
         .with_transparent(true)
         .with_inner_size(PhysicalSize::new(1280u32, 800u32));
     if let Some(r) = rect.filter(|r| r.w >= 400 && r.h >= 300) {
@@ -458,21 +460,36 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             .with_maximized(false)
             .with_skip_taskbar(true)
             .with_focused(false)
-            .with_position(PhysicalPosition::new(app::OFF_SCREEN, app::OFF_SCREEN));
+            // Showing it later would take the keyboard from the user.
+            .with_visible(true);
     }
     let win = wb.build(&el)?;
-    mark("window created");
+    if headless {
+        // Not through the builder: it ignores a place that is on no monitor.
+        win.set_outer_position(PhysicalPosition::new(app::OFF_SCREEN, app::OFF_SCREEN));
+    }
+    let glass = app::window_look(&win, &browser.settings);
+    if !headless {
+        win.set_visible(true);
+    }
+    mark("window shown");
     let hwnd = win.hwnd();
     single::mark_window(&root, hwnd);
     platform::install_edge_resize(win.hwnd());
-    let mut app = app::App::new(win, proxy, store, browser, data_dir)?;
+    if let Some(h) = rect.filter(|r| !r.maximized && !headless).map(|r| r.h) {
+        // The edge above takes the frame's top pixel into the page area: without this the window grows with every start.
+        let got = win.inner_size();
+        if got.height > h && got.height < h + 8 {
+            win.set_inner_size(PhysicalSize::new(got.width, h));
+        }
+    }
+    let mut app = app::App::new(win, glass, proxy, store, browser, data_dir)?;
     if recovered {
         app.startup_toast = Some(
             "Your saved tabs could not be read, so Flux started fresh. The old database was kept beside the new one, with .corrupt in its name."
                 .into(),
         );
     }
-    app.apply_look();
     if headless {
         app.go_headless();
     }
@@ -493,6 +510,10 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => a.quit = true,
+            Event::WindowEvent {
+                event: WindowEvent::ThemeChanged(_),
+                ..
+            } => a.apply_look(),
             Event::WindowEvent {
                 event: WindowEvent::Focused(f),
                 ..

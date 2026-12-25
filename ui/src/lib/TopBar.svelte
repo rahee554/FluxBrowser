@@ -98,7 +98,7 @@
 </header>
 
 <style>
-  .bar { border-bottom: 1px solid var(--border); height: var(--bar-h); display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--surface); flex: none; }
+  .bar { border-bottom: 1px solid var(--border); height: var(--bar-h); display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--bar); flex: none; }
   .bar :global(.icon-btn) { width: 30px; height: 30px; flex: none; }
   .chip { display: flex; align-items: center; gap: 6px; height: 26px; max-width: 150px; margin: 0 4px; padding: 0 8px; border-radius: 13px; border: 1px solid var(--border); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; transition: background var(--dur); }
   .chip:hover { background: var(--surface-2); color: var(--text); }

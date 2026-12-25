@@ -30,7 +30,7 @@
 {/if}
 
 <style>
-  .bulk { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-height: 36px; padding: 4px 8px 4px 14px; background: var(--surface-2); flex: none; border-bottom: 1px solid var(--border); }
+  .bulk { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-height: 36px; padding: 4px 8px 4px 14px; background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bar); flex: none; border-bottom: 1px solid var(--border); }
   .n { font-weight: 600; margin-right: 8px; white-space: nowrap; }
   .b { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: var(--radius-sm); white-space: nowrap; transition: background var(--dur); }
   .b:hover { background: var(--surface-3); }

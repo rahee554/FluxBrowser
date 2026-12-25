@@ -65,6 +65,14 @@
     import("./lib/dock.net.svelte").then((d) => (onDockMsg = d.onDockMsg), () => (dockReady = false));
   });
 
+  // The window is already on screen, empty, in its theme and glass. With the first state the bars and the page come in.
+  function opened() {
+    const c = document.documentElement.classList;
+    if (!c.contains("boot")) return;
+    c.replace("boot", "opening");
+    setTimeout(() => c.remove("opening"), 600);
+  }
+
   function receive(m: Msg) {
     if (onDockMsg(m)) return;
     switch (m.type) {
@@ -77,6 +85,7 @@
           else next.bookmarks = prev.bookmarks;
         }
         app.s = next;
+        opened();
         const ids = new Set(next.tabs.map((t) => t.id));
         if (ui.selection.some((i) => !ids.has(i))) ui.selection = ui.selection.filter((i) => ids.has(i));
         break;
@@ -187,7 +196,7 @@
     {#if want.sidebar && got.sidebar}{@const Side = got.sidebar}<svelte:boundary onerror={failed("sidebar")}><Side />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>{/if}
     <div class="col">
       <main class="page" bind:this={page} aria-label="Page">
-        {#if under.src}<img class="under" src={under.src} alt="" aria-hidden="true" />{/if}
+        {#if under.src}<!-- An emulated device has its own size: its picture is not stretched over the page area. --><img class="under" src={under.src} alt="" aria-hidden="true" style:width={active?.emulation && `${active.emulation.width}px`} style:height={active?.emulation && `${active.emulation.height}px`} />{/if}
         {#if active?.url === "about:settings"}
           {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}><Settings />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
           {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
@@ -231,8 +240,8 @@
   .strip { height: 4px; flex: none; background: var(--bg); }
   .body { flex: 1; min-height: 0; display: flex; }
   .col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  .page { position: relative; flex: 1; min-height: 0; min-width: 0; background: var(--bg); display: grid; place-items: center; }
-  .under { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .page { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: clip; background: var(--bg); display: grid; place-items: center; }
+  .under { position: absolute; left: 0; top: 0; width: 100%; height: 100%; max-width: none; }
   .state { display: grid; justify-items: center; gap: 10px; padding: 24px; text-align: center; }
   .state h1 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
   .state p { margin: 0 0 6px; }
