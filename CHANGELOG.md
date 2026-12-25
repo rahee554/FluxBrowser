@@ -5,9 +5,9 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-25
+## [0.1.0] - not released yet
 
-First public release.
+The first version.
 
 ### The browser
 - Tabs with groups, pinning, search and private tabs. Tabs you leave alone are paused to save memory and come back where you

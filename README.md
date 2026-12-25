@@ -128,10 +128,11 @@ Playwright MCP also drives Firefox and WebKit and runs on macOS and Linux. Flux 
 
 ## Install
 
-Flux runs on 64-bit Windows 10 and 11. Get `FluxBrowserSetup` from the
+Flux runs on 64-bit Windows 10 and 11. **Version 0.1 is not released yet:** build it yourself for now, as shown below. The
+installer, `FluxBrowserSetup`, will be on the
 [releases page](https://github.com/rahee554/FluxBrowser/releases).
 
-The installer is **not code-signed yet**, so Windows SmartScreen warns before it runs. Each release lists a SHA-256 checksum to
+The installer is **not code-signed yet**, so Windows SmartScreen will warn before it runs. Each release will list a SHA-256 checksum to
 compare. There is no automatic update.
 
 ### Build it yourself

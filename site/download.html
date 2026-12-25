@@ -27,9 +27,9 @@
 <main id="main">
 <div class="wrap narrow page">
 <h1>Download Flux</h1>
-<p class="lead">Version 0.1, for 64-bit Windows 10 and 11.</p>
-<div class="actions"><a class="btn" href="https://github.com/rahee554/FluxBrowser/releases/latest">Get the latest release</a></div>
-<h2>Install</h2>
+<p class="lead">Version 0.1 for 64-bit Windows 10 and 11 is on its way. There is no installer to download yet; you can build Flux from its source today.</p>
+<div class="actions"><a class="btn" href="https://github.com/rahee554/FluxBrowser/releases">Watch the releases page</a><a class="btn alt" href="#build">Build it yourself</a></div>
+<h2>When the installer is out</h2>
 <ol>
 <li>Download <code>FluxBrowserSetup</code> from the release. The zip is the same program without an installer.</li>
 <li>Windows SmartScreen warns because the file is not code-signed yet. Compare its SHA-256 checksum with <code>SHA256SUMS.txt</code> in the release, then choose More info, Run anyway.</li>
@@ -41,7 +41,7 @@
 <li>64-bit Windows 10 or 11. The glass look needs Windows 11 22H2 or later.</li>
 <li>The Microsoft Edge WebView2 runtime. Windows 11 has it. On Windows 10, <a href="https://developer.microsoft.com/microsoft-edge/webview2/">get it from Microsoft</a> if it is missing.</li>
 </ul>
-<h2>Build it yourself</h2>
+<h2 id="build">Build it yourself</h2>
 <p>You need Rust (stable, MSVC) and Node.js 20 or later.</p>
 <pre tabindex="0"><code>git clone https://github.com/rahee554/FluxBrowser
 cd FluxBrowser
