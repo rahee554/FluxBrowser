@@ -33,6 +33,7 @@ section 5 are carried here with their old numbers.
 | [OD-023](OD-023-controlled-tabs-headless.md) | Controlled tabs are locked with a take-over; headless and isolated agent runs | Owner chat 2026-12-25 (quoted in the record) | MCP-6 | APPROVED 2026-12-25 (owner chat) |
 | [OD-024](OD-024-flux-browser-public-release.md) | Flux Browser: new name and logo, public repository, release 0.1.0 | Owner chat 2026-12-25 (quoted in the record) | REL-1 | APPROVED 2026-12-25 |
 | [OD-025](OD-025-browser-control-round.md) | DevTools docked and Inspect for everyone, own permission prompt, button on the store page, DNS, user agent rules, request interceptor, owner pushes to `main` | Owner chat 2026-12-25 (quoted in the record) | UI-5 | APPROVED 2026-12-25 |
+| [OD-026](OD-026-updates-and-portable.md) | Automatic updates from GitHub releases and a portable copy, before code signing | Owner chat 2026-12-25 (quoted) | REL-8 | APPROVED 2026-12-25 (owner chat); signing stays open in OD-004 |
 
 ## Doc conflicts (fix the lower-authority doc)
 

@@ -27,6 +27,14 @@ pub fn user_root(local: &std::path::Path) -> PathBuf {
     }
 }
 
+/// A portable copy (it has a `portable.txt` beside the program) keeps everything in a `data` folder there.
+pub fn portable_root(exe_dir: &std::path::Path) -> Option<PathBuf> {
+    exe_dir
+        .join("portable.txt")
+        .is_file()
+        .then(|| exe_dir.join("data"))
+}
+
 /// The browser's database in `root`; it keeps its name in a profile from before.
 pub fn db_file(root: &std::path::Path) -> PathBuf {
     let old = root.join("dotlane.db");
@@ -45,8 +53,11 @@ fn data_root_from(override_dir: Option<String>, local_app_data: Option<String>) 
 }
 
 fn data_root() -> PathBuf {
+    let portable = || portable_root(std::env::current_exe().ok()?.parent()?);
     data_root_from(
-        std::env::var("FLUX_DATA_DIR").ok(),
+        std::env::var("FLUX_DATA_DIR")
+            .ok()
+            .or_else(|| Some(portable()?.to_string_lossy().into_owned())),
         std::env::var("LOCALAPPDATA").ok(),
     )
 }

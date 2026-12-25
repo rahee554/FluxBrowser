@@ -411,6 +411,10 @@ pub enum Cmd {
     ExtRemove {
         id: String,
     },
+    /// Look for a new version of Flux now.
+    UpdateCheck {},
+    /// Restart into the downloaded version.
+    UpdateInstall {},
     /// Check the Web Store for newer versions now.
     ExtUpdate {},
     /// The pointer rests on an extension button: get an empty popup view ready.

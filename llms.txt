@@ -2,18 +2,15 @@
 
 > Flux is a Windows browser (Rust, Wry/Tao, WebView2; Svelte 5 chrome UI) for working across many
 > isolated sessions at once. Each session is its own WebView2 profile, so cookies, storage, and IndexedDB
-> do not leak between sessions. Early development. Built so far: frameless window, sidebar, tabs,
-> settings, a localhost automation API (off by default), and an MCP server (`crates/flux-mcp`, 79 tools).
+> do not leak between sessions. It has a localhost automation API (off by default), and an MCP server (`crates/flux-mcp`, 79 tools).
 
 ## Start here
 
-- [AGENTS.md](AGENTS.md): onboarding for coding agents: repo map, invariants, how to add an IPC command, how to verify and drive the app
+- [CONTRIBUTING.md](CONTRIBUTING.md): invariants, how to add an IPC command, checks
 - [README.md](README.md): pitch, quickstart, MCP setup
-- [PLAN.md](PLAN.md): phases and status (only verified items are checked)
 
 ## Core docs
 
-- [docs/SPEC.md](docs/SPEC.md): product scope and roadmap
 - [docs/IPC.md](docs/IPC.md): binding contract between the chrome UI and Rust (commands, messages, state types)
 - [ARCHITECTURE.md](ARCHITECTURE.md): components, trust boundaries, data flow, lifecycle
 - [docs/SECURITY.md](docs/SECURITY.md): threat model and rules (pages get no IPC, session isolation, automation gating)
@@ -26,7 +23,6 @@
 - [docs/TAB_MANAGEMENT.md](docs/TAB_MANAGEMENT.md): tab model, display modes, shortcuts
 - [docs/UI_DESIGN.md](docs/UI_DESIGN.md): UI design notes
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): live-tab limits and presets
-- [docs/POC_FINDINGS.md](docs/POC_FINDINGS.md): early WebView2 proof-of-concept findings
 
 ## Code entry points
 

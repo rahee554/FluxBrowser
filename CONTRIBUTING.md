@@ -34,7 +34,7 @@ Details: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Project layout
 
-See the repo map in [AGENTS.md](AGENTS.md) and the tree in the [README](README.md#how-it-is-built).
+See the tree in the [README](README.md#how-it-is-built) and [ARCHITECTURE.md](ARCHITECTURE.md).
 Pure state logic lives in `apps/desktop/src/browser.rs` (no WebView types); WebView specifics live in
 `platform.rs` and `webviews.rs`; the Svelte chrome lives in `ui/src/lib/`.
 
@@ -89,8 +89,8 @@ PR checklist (also in the PR template):
 ## AI-assisted contributions
 
 Allowed. You are responsible for every line you submit: review it, understand it, and run
-`scripts\check.ps1` before opening the PR. Point your agent at [AGENTS.md](AGENTS.md) and
-[llms.txt](llms.txt) first; they contain the repo map, invariants, and verification steps.
+`scripts\check.ps1` before opening the PR. Point your agent at [llms.txt](llms.txt) and the
+invariants above first.
 Unreviewed, bulk-generated PRs will be closed.
 
 ## Releases

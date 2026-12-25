@@ -1,12 +1,56 @@
-﻿target/
+# Build output
+target/
 node_modules/
 dist/
+
+# Secrets, signing material and personal data
 .env
 .env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
 *.db
+*.db-shm
+*.db-wal
 *.log
+*.log.prev
+automation.json
+
+# Editors, system files, scratch
+.vs/
+.idea/
+*.suo
+*.user
+*.swp
+*.tmp
+*.bak
+Thumbs.db
+Desktop.ini
+.DS_Store
 .playwright-mcp/
-.claude/settings.local.json
+/graphify-out/
 
-
-.claude/session-changes.log.prev
+# Tools and working notes of the maintainer. They stay on this computer.
+/.claude/
+/.mcp.json
+/CLAUDE.md
+/AGENTS.md
+/PLAN.md
+/project-discovery.md
+/environment.json
+/benchmarks/
+/ui/shots/
+/docs/AI_ENVIRONMENT_AUDIT.md
+/docs/IMPROVEMENT_PLAN.md
+/docs/POC_FINDINGS.md
+/docs/SPEC.md
+/docs/audit/
+/docs/development/
+/docs/research/
+/docs/reviews/
+/docs/roadmap/
+/docs/tasks/
+/docs/testing/
+/docs/ROADMAP.md

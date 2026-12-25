@@ -390,6 +390,8 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             ("developer", s.developer.is_some()),
             // Where every site's address comes from.
             ("dns_server", s.dns_server.is_some()),
+            // Which program runs next time.
+            ("auto_update", s.auto_update.is_some()),
         ] {
             if set {
                 return Err(format!("setting '{k}' cannot be changed over automation"));
@@ -430,6 +432,7 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
             Err("only the user can allow a site something".into())
         }
+        "update_check" | "update_install" => Err("only the user can update Flux".into()),
         "agent_pause" => Err("only the user can take a tab over or hand it back".into()),
         _ => Ok(()),
     }
@@ -870,6 +873,7 @@ mod tests {
             ("developer_mode", json!(false)),
             ("developer", json!({"cookie_tools": true})),
             ("dns_server", json!("https://dns.google/dns-query")),
+            ("auto_update", json!(false)),
         ] {
             let e = p(json!({"cmd":"set_settings","settings":{k:v}})).unwrap_err();
             assert!(e.contains(k), "{e}");

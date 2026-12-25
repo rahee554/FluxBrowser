@@ -4,8 +4,8 @@ Status: early build, with the core in place. Built: frameless window with one to
 `ui/`), page WebViews with named profiles, strict IPC parse, the Rust state core (`browser.rs`), SQLite
 store, lifecycle and suspension, Shields, Chrome extensions, downloads, notifications, site permissions, and
 (behind Developer Mode) the localhost automation API with the MCP server. Still planned:
-parts of the tab, group, and workspace features listed in [PLAN.md](PLAN.md). Scope and wire contract:
-[docs/SPEC.md](docs/SPEC.md) and [docs/IPC.md](docs/IPC.md).
+parts of the tab, group, and workspace features. Wire contract:
+[docs/IPC.md](docs/IPC.md).
 
 ## Components
 
@@ -117,10 +117,10 @@ Tab states as named in [docs/IPC.md](docs/IPC.md) (`TabState`):
 - `suspended` has no WebView; reactivating it reloads from the stored URL.
 - `crashed` and `error` are shown as warning states; the user can reload.
 
-Open point: `SPEC.md` lists a `restoring` state, but `IPC.md` `TabState` does not. Reconcile in
+Open point: the first specification lists a `restoring` state, but `IPC.md` `TabState` does not. Reconcile in
 `IPC.md` before implementing the state machine.
 
 ## Related docs
 
-- [PLAN.md](PLAN.md): phases and decisions log
+- [docs/decisions/README.md](docs/decisions/README.md): decisions
 - [docs/SESSION_MANAGEMENT.md](docs/SESSION_MANAGEMENT.md), [docs/TAB_MANAGEMENT.md](docs/TAB_MANAGEMENT.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/SECURITY.md](docs/SECURITY.md)

@@ -60,5 +60,5 @@ a confirm or an undo.
 | Alt+Left / Alt+Right | Back / forward |
 
 Shortcuts must work while a page has focus. The POC shows the focused page WebView swallows these keys.
-Pages get no IPC, so the planned fix is native accelerator handling (see [PLAN](../PLAN.md) and the POC notes),
+Pages get no IPC, so the planned fix is native accelerator handling ,
 not a page-side bridge.

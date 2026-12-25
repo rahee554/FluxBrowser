@@ -119,6 +119,9 @@ pub fn hook(
     icon: std::path::PathBuf,
     proxy: EventLoopProxy<Ev>,
 ) {
+    if crate::portable_root().is_some() {
+        return; // needs an entry in the registry; a portable copy leaves none, so WebView2 shows its own popup
+    }
     let Ok(wv) = view.webview().cast::<ICoreWebView2_24>() else {
         return; // older runtime: WebView2 shows its own popup
     };

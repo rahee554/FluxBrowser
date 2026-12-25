@@ -3,7 +3,7 @@
   import { app } from "./store.svelte";
   import { ui, confirmDialog, setMemChip, toast } from "./ui.svelte";
   import { copyText, radios, send } from "./ipc.svelte";
-  import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch } from "./types";
+  import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch, UpdateView } from "./types";
   import { proxyError } from "./netopts";
   import { BUTTONS, look, shows, dev, feat, FEATURES, DT_SIDES } from "./edition";
   import { toggleButton } from "./actions";
@@ -47,6 +47,11 @@
 
   const s = $derived(app.s.settings), m = $derived(app.s.metrics);
   const cache = $derived(s.cache), ms = $derived(s.memory_saver), sh = $derived(s.shields), pv = $derived(s.privacy);
+  const up = $derived(app.s.update);
+  const UPDATE: Record<UpdateView["state"], (u: UpdateView) => string> = {
+    idle: () => "Not checked yet", checking: () => "Looking for a new version…", latest: () => "Flux is up to date",
+    downloading: (u) => `Getting version ${u.version}: ${u.percent}%`, ready: (u) => `Version ${u.version} is ready`, error: () => "The update did not work",
+  };
   const set = (x: SettingsPatch) => send({ cmd: "set_settings", settings: x });
   const setMs = (x: Partial<MemorySaverSettings>) => set({ memory_saver: x });
 
@@ -263,7 +268,15 @@
     {/if}
 
     {#if secs.includes("About")}
-      <section><div class="set about"><Logo size={48} />{@render text("Flux Browser", "Version 0.1")}<button class="btn" onclick={() => (ui.shortcuts = true)}>Keyboard shortcuts</button></div></section>
+      <section><div class="set about"><Logo size={48} />{@render text("Flux Browser", `Version ${up?.current ?? ""}${up?.copy === "portable" ? ", portable" : ""}`)}<button class="btn" onclick={() => (ui.shortcuts = true)}>Keyboard shortcuts</button></div></section>
+      <section><h2>Updates</h2>
+        {#if up && up.copy !== "source"}
+          <div class="set" role="status">{@render text(UPDATE[up.state](up), up.state === "error" ? up.error ?? "" : up.state === "ready" ? "Your tabs come back after the restart. Or just close Flux when you are done." : up.copy === "portable" ? "Your data stays in the data folder beside the program." : "")}
+            {#if up.state === "ready"}<button class="btn primary" onclick={() => send({ cmd: "update_install" })}>Restart now</button>
+            {:else}<button class="btn" disabled={up.state === "checking" || up.state === "downloading"} onclick={() => send({ cmd: "update_check" })}>Check now</button>{/if}</div>
+          {@render sw("Update automatically", "Flux asks GitHub for a new version when it starts and every 6 hours, and puts it in place when you close it.", s.auto_update !== false, (v) => set({ auto_update: v }))}
+        {:else}<div class="set">{@render text("This copy does not update itself", "It was built from source. The installer and the portable version do.")}</div>{/if}
+      </section>
     {/if}
   </div></div>
 </div>

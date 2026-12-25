@@ -35,7 +35,9 @@ function Install-Ui {
     $ui = Join-Path $script:Root 'ui'
     $stamp = Join-Path $ui 'node_modules\.package-lock.json'
     if (-not (Test-Path $stamp) -or (Get-Item (Join-Path $ui 'package-lock.json')).LastWriteTime -gt (Get-Item $stamp).LastWriteTime) {
-        Step 'npm ci (ui)'
-        Run 'npm' @('ci') $ui
+        # npm ci deletes node_modules first, and fails half way when an editor has one of its files open.
+        if (Test-Path (Join-Path $ui 'node_modules')) { Step 'npm install (ui)'; Run 'npm' @('install', '--no-save') $ui }
+        else { Step 'npm ci (ui)'; Run 'npm' @('ci') $ui }
+        if (Test-Path $stamp) { (Get-Item $stamp).LastWriteTime = Get-Date }
     }
 }

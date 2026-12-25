@@ -46,7 +46,7 @@ Status: most rules below are enforced in code and covered by tests. Items marked
   export, request rules and cookie tools refuse private (temporary) sessions; session export excludes private sessions
   and drops cookies unless cookie tools are on; session import ignores cookies unless cookie tools are on; CDP error
   payloads are never logged. The old `dev_features` setting is ignored (OD-021). Developer features are gated by
-  their own switches under Developer Mode (`Settings::effective()`); see [EDITIONS.md](EDITIONS.md). Console capture status: [audit/FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md).
+  their own switches under Developer Mode (`Settings::effective()`); see [EDITIONS.md](EDITIONS.md).
 
 ## Page-facing features (OD-025)
 
@@ -75,8 +75,7 @@ to 9231) without a password.
 ## Automation API
 
 Off by default. Turn it on with the Agent control switch under Developer Mode (`developer.agent_control`). It runs in the
-same binary, `flux.exe`. `FLUX_AUTOMATION=1` works only with `FLUX_DATA_DIR` set to another folder (CLAUDE.md,
-[EDITIONS.md](EDITIONS.md), OD-021). When off there is no listener, no `automation.json`, and open connections are refused.
+same binary, `flux.exe`. `FLUX_AUTOMATION=1` works only with `FLUX_DATA_DIR` set to another folder ([EDITIONS.md](EDITIONS.md), OD-021). When off there is no listener, no `automation.json`, and open connections are refused.
 
 - Binds 127.0.0.1 on a random port. Every request needs a per-run random token, compared in constant time.
 - Port, token, and pid go in `<data root>\automation.json`, rewritten on each start. Anyone who can read

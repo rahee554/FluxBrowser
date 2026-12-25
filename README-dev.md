@@ -102,4 +102,3 @@ The `--ignored` tests launch the real app. They need WebView2 and an interactive
 - Doc map: [docs/README.md](docs/README.md)
 - Editions (one browser): [docs/EDITIONS.md](docs/EDITIONS.md)
 - Network panel: [docs/NETWORK.md](docs/NETWORK.md) · MCP: [docs/MCP.md](docs/MCP.md)
-- AI agent team: [docs/development/AGENT_ROSTER.md](docs/development/AGENT_ROSTER.md)

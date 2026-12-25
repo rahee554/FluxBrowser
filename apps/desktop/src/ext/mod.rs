@@ -192,19 +192,20 @@ fn net_err(e: ureq::Error) -> String {
 }
 
 fn get(url: &str, cap: u64) -> Result<Vec<u8>, String> {
-    get_with(url, cap, &mut |_, _| true)
+    get_with(url, STORE_UA, cap, &mut |_, _| true)
 }
 
 /// `on` gets the bytes so far and the size, if the server gave one; false stops the download.
-fn get_with(
+pub fn get_with(
     url: &str,
+    agent: &str,
     cap: u64,
     on: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut r = crate::fetch::agent(Duration::from_secs(600))?
         .get(url)
-        .header("User-Agent", STORE_UA)
+        .header("User-Agent", agent)
         .call()
         .map_err(net_err)?;
     let total = r.body().content_length();
@@ -288,7 +289,7 @@ pub fn download_crx(
     major: u32,
     on: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Vec<u8>, String> {
-    let b = get_with(&store_url(id, major, None), 150 << 20, on)?;
+    let b = get_with(&store_url(id, major, None), STORE_UA, 150 << 20, on)?;
     if b.is_empty() {
         // The store answers 204 for removed/unlisted extensions or ones needing a newer browser.
         return Err("The Web Store returned no package (HTTP 204): the extension is delisted, unpublished, or not available for this browser version".into());

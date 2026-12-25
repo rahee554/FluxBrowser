@@ -43,6 +43,7 @@ The `adblock` crate is MPL-2.0.
 - The WebRTC shim breaks peer-to-peer calls that have no TURN server; turn `webrtc_protect` off for those.
 - Cosmetic changes from toggles apply from the next navigation. No Referrer trimming (cannot be done robustly without response header control).
 - HTTPS upgrade does not apply to subresources or to ports other than 80.
+- Flux asks GitHub for a new version of itself at start and every 6 hours (`Settings.auto_update`, on by default; docs/AUTO_UPDATE.md). No identifier is sent.
 - The net log flags blocked requests with a boolean, not the list name (the engine does not keep per-list attribution).
 
 ## Compared with Brave

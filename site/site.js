@@ -32,3 +32,14 @@ if (filter) {
     document.getElementById("none").hidden = shown > 0;
   });
 }
+
+// The newest release, written into the site when it is published (.github/workflows/pages.yml). Without one the page links to the releases page.
+const get = document.querySelector("[data-release]");
+if (get) {
+  fetch("release.json").then((r) => (r.ok ? r.json() : null)).then((r) => {
+    if (!r || !/^\d+(\.\d+){1,3}$/.test(r.version)) return;
+    const base = `https://github.com/rahee554/FluxBrowser/releases/download/v${r.version}/`;
+    for (const a of document.querySelectorAll("a[data-file]")) a.href = base + a.dataset.file.replace("*", r.version);
+    for (const e of document.querySelectorAll("[data-version]")) e.textContent = r.version;
+  }).catch(() => {});
+}

@@ -141,6 +141,9 @@ pub struct App {
     pub startup_toast: Option<String>,
     /// Set by window "close"/CloseRequested; the event loop then runs `shutdown` and exits.
     pub quit: bool,
+    pub update: crate::update::Updater,
+    /// The profile belongs to a test or an agent (`agent_profile`).
+    for_agents: bool,
     focused: bool,
     last_max: bool,
     /// UI declared it applies `tab_patch` (Ready { patches: true }).
@@ -241,6 +244,9 @@ impl App {
         let port = b.settings.effective().debug_port
             || data_dir.parent().is_some_and(crate::agent_debug_port);
         let root_dir = data_dir.parent().map(std::path::Path::to_path_buf);
+        let root = root_dir.as_deref().unwrap_or(&data_dir);
+        let update = crate::update::Updater::new(root);
+        let for_agents = crate::agent_profile(root);
         let mut views = Views::new(
             data_dir,
             proxy.clone(),
@@ -289,6 +295,8 @@ impl App {
             err: RefCell::new(None),
             startup_toast: None,
             quit: false,
+            update,
+            for_agents,
             focused: true,
             last_max,
             patches: false,
@@ -462,6 +470,7 @@ impl App {
             ..a.view()
         });
         st.debug_port = self.views.debug_port;
+        st.update = Some(self.update.view.clone());
         st.devtools = self
             .views
             .docks
@@ -826,6 +835,11 @@ impl App {
         }
         self.perf_tick(&playing);
         self.ext_tick();
+        // Not in the profile of a test or an agent: those come and go.
+        if self.b.settings.auto_update && self.update.due() && !self.for_agents {
+            self.update.check(self.proxy.clone());
+            self.b.dirty = true;
+        }
         self.save_window();
         if self.chrome_dead {
             self.rebuild_chrome();
@@ -1227,6 +1241,10 @@ impl App {
             Ev::Cdp(t, s, m, j) => self.cdp_event(t, s, m, j),
             Ev::CdpDone(id, r) => self.cdp_done(id, r),
             Ev::FetchGo(t, r) => self.fetch_go(&t, &r),
+            Ev::Update(s) => {
+                self.update.step(s);
+                self.touch();
+            }
             Ev::HeldLate => self.intercept_late(),
             Ev::CacheSize(mb, before) => self.cache_size_event(mb, before),
             Ev::Snap(t, raw) => self.snap_event(t, raw),
@@ -1703,6 +1721,14 @@ impl App {
                 self.win
                     .set_inner_size(tao::dpi::LogicalSize::new(width, height));
             }
+            Cmd::UpdateCheck {} => {
+                self.update.check(self.proxy.clone());
+                self.touch();
+            }
+            Cmd::UpdateInstall {} if self.update.view.state == "ready" => {
+                (self.update.relaunch, self.quit) = (true, true);
+            }
+            Cmd::UpdateInstall {} => self.toast("error", "No update is ready"),
             Cmd::OpenExternal { id, url } => {
                 match self.ext.take(&id, url.as_deref(), Instant::now()) {
                     Some(u) => {

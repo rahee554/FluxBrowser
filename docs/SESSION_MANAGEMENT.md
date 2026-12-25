@@ -9,7 +9,7 @@ temporary sessions across restart. Rename, clear data, archive, and search are s
 A session is one WebView2 profile. Each session has a name and a profile id `s-<uuid>`. All sessions live
 in one shared user-data directory. Tabs reference a session; many tabs may share one.
 
-Session fields (planned, per [SPEC](SPEC.md) and [IPC](IPC.md)):
+Session fields (planned, per [IPC](IPC.md)):
 
 - `id` (uuid), `name`, `profile` (`s-<uuid>`), `color`, `created_at`, `last_used_at`
 - `temporary` (persistent or temporary)

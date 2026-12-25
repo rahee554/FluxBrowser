@@ -22,4 +22,4 @@ body:
     attributes:
       label: Check
       options:
-        - label: I checked docs/tasks/REGISTRY.md; this is not already planned
+        - label: I searched the open issues; nobody has asked for this yet

@@ -97,7 +97,7 @@ Toggle: nav-row `<>` button (left-click; right-click menu has "Open native DevTo
 resized by the grip (pointer drag or arrow keys, `role=separator`), size/pos/open persisted in localStorage (`dl.dock.*`). The page area shrinks, so the existing ResizeObserver sends `layout` insets on every resize.
 Tabs: Interceptor, Request rules (inline editor, up/down reorder), Conditions (preset segmented, disable cache, UA presets; warn dot on tab strip + dock tab via `Tab.net_conditions_active`), Cookies (masked until reveal, add/edit/delete).
 The dock has no Network or Console panel. Those were removed (OD-017: use what WebView2 provides). The dock button "Open DevTools" runs the `devtools` shortcut, which opens WebView2's own DevTools (Elements, Network, Console). F12 opens it too (`platform.rs`).
-Developer Mode only: the dock and its code load only when Developer Mode is on (see CLAUDE.md product rules; `Settings::effective()`).
+Developer Mode only: the dock and its code load only when Developer Mode is on (`Settings::effective()`).
 Contract gaps: no rule-reorder command (UI re-appends via delete+upsert), conditions are write-only.
 
 Session settings (`SessionDialog.svelte`, opened from the sidebar Sessions row gear button or right-click): name, colour, User-Agent (presets + custom), proxy
@@ -127,7 +127,7 @@ Settings -> Privacy has the global proxy ("Applies after restart") via `set_sett
 
 ## Round 5: start page, errors, downloads, notifications (2026-12-25)
 
-Status of each item is in [FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md) and [REGISTRY.md](tasks/REGISTRY.md), not here.
+This file describes the design, not the status of each item.
 
 - **Start page** (`StartPage.svelte`): search box; bookmarks and most-visited tiles (on by default); recently closed (off by default; hidden in private tabs); clock (off by default; ticks once a minute, only while shown). Look: wallpapers, two-colour gradients and solid colours (`background.ts`), or your own picture with a darken slider (`Customise.svelte`).
 - **Accent colour** (`theme.ts` `ACCENTS`): eight presets (Blue is the default) and a custom colour.

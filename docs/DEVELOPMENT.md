@@ -86,10 +86,10 @@ Fixtures live in `tests/fixtures/isolation`. Full steps: [tests/fixtures/isolati
 9. Clear session data on session 1: A and C empty, B keeps its values. Delete a session: its tabs close and
    its profile folder is removed (immediately, or on next start if locked; see `logs\flux.log`).
 
-Record the date, commit, and outcome in the PR, or in the verification note in [PLAN.md](../PLAN.md).
+Record the date, commit, and outcome in the PR.
 
 ## Conventions
 
 - Smallest working diff. No speculative abstractions.
-- Read [AGENTS.md](../AGENTS.md) and [IPC.md](IPC.md) before changing IPC.
+- Read [CONTRIBUTING.md](../CONTRIBUTING.md) and [IPC.md](IPC.md) before changing IPC.
 - Don't commit `.env`, `target/`, `ui/node_modules/`, `ui/dist/`, `*.db`, or `automation.json`.

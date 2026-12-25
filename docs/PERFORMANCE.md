@@ -1,6 +1,6 @@
 # Performance
 
-Status: first measured results recorded below (2026-11-03, one machine). Do not quote figures that are not in this file or in benchmarks/results/.
+Status: first measured results recorded below (2026-11-03, one machine). Do not quote figures that are not in this file.
 
 ## Principles
 
@@ -43,7 +43,7 @@ Claims in README, release notes, or UI copy must link to a recorded result.
 
 ## Results
 
-Full run: [benchmarks/results/2026-11-03.md](../benchmarks/results/2026-11-03.md). Release build (fat LTO, codegen-units=1),
+Release build (fat LTO, codegen-units=1),
 3 iterations, median (range), local fixture server, performance preset.
 
 Machine: Intel Core i9-10850K (10C/20T), 31.9 GB RAM, Windows 11 Pro build 26300.9818, WebView2 runtime 156.0.4314.58.
@@ -71,8 +71,7 @@ Reproduce: `cargo test --release -p flux --test bench -- --ignored --nocapture` 
 
 ## Speed pass (2026-11-03): baseline vs after
 
-Same machine, 3 iterations, median (range). Raw files: [baseline](../benchmarks/results/2026-11-03-baseline.md),
-[after](../benchmarks/results/2026-11-03-after.md). Baseline = code before the speed changes (shortcut map and shield wait excepted).
+Same machine, 3 iterations, median (range). Baseline = code before the speed changes (shortcut map and shield wait excepted).
 
 | Metric | Baseline | After |
 |---|---|---|

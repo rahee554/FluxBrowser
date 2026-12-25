@@ -309,6 +309,7 @@ impl Browser {
             glass_on: false,
             agent: None,
             debug_port: None,
+            update: None,
             devtools: vec![],
         }
     }

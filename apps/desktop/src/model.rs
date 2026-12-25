@@ -289,6 +289,9 @@ pub struct Settings {
     /// DNS-over-HTTPS server for every page; None = as Windows says. Read at startup (dns.rs).
     #[serde(default)]
     pub dns_server: Option<String>,
+    /// Look for a new version of Flux and get it without asking.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
     /// How the window looks: corners, sizes, which buttons show.
     #[serde(default)]
     pub interface: InterfaceSettings,
@@ -702,6 +705,7 @@ impl Default for Settings {
             tab_mode: "normal".into(),
             devtools_side: default_devtools_side(),
             dns_server: None,
+            auto_update: true,
             default_session_mode: "isolated".into(),
             perf_mode: PerfMode::Balanced,
             max_live_webviews: max,
@@ -751,6 +755,7 @@ pub struct SettingsPatch {
     /// Absent = unchanged; null or "" = clear.
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub dns_server: Option<Option<String>>,
+    pub auto_update: Option<bool>,
     pub interface: Option<InterfacePatch>,
     pub new_tab: Option<NewTabPatch>,
     pub startup: Option<String>,
@@ -808,6 +813,9 @@ impl Settings {
                 return Err("The DNS server must be an address that starts with https://".into());
             }
             self.dns_server = t;
+        }
+        if let Some(v) = p.auto_update {
+            self.auto_update = v;
         }
         if let Some(t) = p.tab_mode {
             if !["normal", "compact", "dots"].contains(&t.as_str()) {
@@ -1188,6 +1196,9 @@ pub struct State {
     /// The debugging port that is open in this run (OD-022).
     #[serde(default)]
     pub debug_port: Option<u16>,
+    /// The version, and a newer one on its way (update.rs).
+    #[serde(skip_deserializing)]
+    pub update: Option<crate::update::View>,
     /// Tabs whose DevTools are docked beside the page.
     #[serde(default)]
     pub devtools: Vec<String>,

@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "flux": {
-      "command": "cargo",
-      "args": ["run", "-q", "-p", "flux", "--bin", "flux", "--", "--mcp"],
-      "env": { "CARGO_TARGET_DIR": "target/mcp", "FLUX_DATA_DIR": "target/agent-profile", "FLUX_AUTOMATION": "1" }
-    }
-  }
-}

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { app, colourName, groupOf, isChromePage, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+  import { app, groupOf, isChromePage, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
   import { ui, confirmDialog, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
-  import { closeWithUndo, tabMenu } from "./actions";
+  import { closeWithUndo, groupMenu, pickTab, tabMenu, targetIds } from "./actions";
   import { exportMenu, importSession } from "./sessionio";
   import { netTip } from "./netopts";
   import { feat } from "./edition";
@@ -44,14 +44,6 @@
         { label: "Delete this one…", icon: "trash", disabled: s.workspaces.length < 2, run: () => confirmDialog({ title: `Delete workspace “${ws.name}”?`, message: "Its tabs and groups close. Sessions stay.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: ws.id }) }) }] : []),
     ]);
   }
-  const colours = (cur: string | null, pick: (c: string) => void): MenuItem => ({ label: "Colour", icon: "paint", sub: PALETTE.map((c) => ({ label: colourName(c), swatch: c, checked: c === cur ? true : undefined, run: () => pick(c) })) });
-  const groupMenu = (g: Group): MenuItem[] => [
-    { label: "Rename…", icon: "edit", run: () => prompt("Rename group", g.name, "Rename", (name) => send({ cmd: "update_group", id: g.id, name })) },
-    colours(g.color, (color) => send({ cmd: "update_group", id: g.id, color })),
-    { sep: true },
-    { label: "Ungroup", icon: "layers", run: () => send({ cmd: "delete_group", id: g.id, close_tabs: false }) },
-    { label: "Close the group", icon: "x", run: () => closeWithUndo(s.tabs.filter((t) => t.group_id === g.id).map((t) => t.id)) },
-  ];
   const open = (x: Session) => send({ cmd: "new_tab", mode: "existing", session_id: x.id });
   const sessMenu = (x: Session): MenuItem[] => [
     { label: "New tab in this session", icon: "plus", run: () => open(x) },
@@ -78,8 +70,8 @@
 {/snippet}
 
 {#snippet tabRow(t: Tab)}{@const x = sessionOf(s, t.session_id)}
-  <li class="row" class:cur={t.id === s.active_tab_id} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
-    <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={() => send({ cmd: "activate_tab", id: t.id })} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo([t.id])}>
+  <li class="row" class:cur={t.id === s.active_tab_id} class:picked={ui.selection.includes(t.id)} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
+    <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={(e) => pickTab(e, t, found)} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo(targetIds(t))}>
       <span class="fv">{#if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" />{:else}<Icon name={t.url === "about:settings" ? "gear" : x?.temporary ? "private" : "globe"} size={15} />{/if}</span>
       <span class="truncate">{tabTitle(t)}</span>
       {#if many && t.session_id !== main && !only}<span class="tag truncate" style:--c={x?.color ?? "var(--dot-neutral)"}>{x?.name ?? ""}</span>{/if}
@@ -153,7 +145,7 @@
   .find { position: relative; padding: 6px 8px 8px; color: var(--text-muted); } .find > :global(svg) { position: absolute; left: 17px; top: 14px; pointer-events: none; } .find .field { height: 30px; padding-left: 30px; border-radius: var(--r-full); }
   .scroll { flex: 1; min-height: 90px; overflow-y: auto; padding: 0 8px 8px; }
   ul { list-style: none; margin: 0; padding: 0; } ul.in { margin: 0 0 6px 9px; padding-left: 6px; border-left: 2px solid var(--c); } ul.cap { max-height: 32vh; overflow-y: auto; }
-  .row { display: flex; align-items: center; border-radius: var(--radius-sm); padding-right: 4px; } .row:hover { background: var(--surface-2); } .row.cur { background: var(--accent-soft); } .row.sel { background: var(--accent-soft); }
+  .row { display: flex; align-items: center; border-radius: var(--radius-sm); padding-right: 4px; } .row:hover { background: var(--surface-2); } .row.cur { background: var(--accent-soft); } .row.sel { background: var(--accent-soft); } .row.picked { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .go { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 8px; text-align: left; font-size: 12.5px; border-radius: var(--radius-sm); }
   .rest .go { color: var(--text-muted); } .rest .fv { opacity: 0.6; }
   .fv { display: grid; place-items: center; flex: none; width: 16px; height: 16px; color: var(--text-muted); } img { border-radius: 3px; }

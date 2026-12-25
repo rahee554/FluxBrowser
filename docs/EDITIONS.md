@@ -2,19 +2,17 @@
 
 Owner decisions: [OD-021](decisions/OD-021-one-browser-agent-control.md) (one browser, agent control and MCP under
 Developer Mode, approved 2026-12-25) and [OD-003](decisions/OD-003-developer-mode-shape.md) (Developer Mode is a
-Settings switch; its automation part is superseded by OD-021). Product rules: [CLAUDE.md](../CLAUDE.md)
-("Product rules").
+Settings switch; its automation part is superseded by OD-021).
 
-This file is the owner of the Developer Mode model. It says what the target is. Feature status lives only in
-[audit/FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md). Task status lives only in [tasks/REGISTRY.md](tasks/REGISTRY.md).
-Anything not built yet is marked **planned** with its registry ID. A row marked "(built)" has code; its runtime
-Developer Mode switch may still be planned (see the registry).
+This file is the owner of the Developer Mode model. It says what the target is.
+Anything not built yet is marked **planned**. A row marked "(built)" has code; its runtime
+Developer Mode switch may still be planned.
 
 ## Model
 
 - **One browser.** The installer ships it as `flux.exe` (source build: `flux.exe`). One data folder
   (`%LOCALAPPDATA%\FluxBrowser`), one installer, one UI build (`npm run build` writes `ui/dist`). There is no separate dev build.
-- **Public features** are always on. Turning Developer Mode on never removes or changes a public feature (CLAUDE.md).
+- **Public features** are always on. Turning Developer Mode on never removes or changes a public feature.
 - **Developer Mode** is a Settings switch, off by default. Under it every developer feature has its own switch.
   Switches are off by default.
 - **Developer Mode menu:** when Developer Mode is on, a **Dev** button at the right of the tab strip opens a menu with
@@ -28,7 +26,7 @@ Developer Mode switch may still be planned (see the registry).
 
 | Area | Public | Developer Mode (own switch) | Task |
 |---|---|---|---|
-| Tabs, groups, shortcuts | yes | yes | see FEATURE_INVENTORY |
+| Tabs, groups, shortcuts | yes | yes | yes |
 | Workspaces | state exists; UI is dev-only today | yes | OD-016, CORE-8 (planned) |
 | Accounts (sessions) | no tab-isolated sessions (product rule). Public account UI is removed in P2-4 | Isolated sessions (one per tab if wanted) | P2-4, P2-5, OD-001, OD-008 (planned) |
 | Private window | yes | yes | P3-5, OD-006 (planned) |

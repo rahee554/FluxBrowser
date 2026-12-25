@@ -37,6 +37,8 @@ type Cmd =
   | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean } // background: load behind the current tab
   | { cmd: "agent_pause"; id: string; paused: boolean } // the user takes a tab over from an agent, or hands it back; refused over the automation API
   | { cmd: "window_size"; width: number; height: number } // logical px, 400-7680 x 300-4320 (agent control)
+  | { cmd: "update_check" }     // look for a new version of Flux now; not over automation
+  | { cmd: "update_install" }   // state "ready" only: closes, updates, starts again; not over automation
   | { cmd: "close_tabs"; ids: string[] }
   | { cmd: "reopen_closed" }
   | { cmd: "activate_tab"; id: string }
@@ -149,6 +151,7 @@ interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "c
   developer: DeveloperSettings; // one switch per feature; all read as off while developer_mode is off
   proxy?: string | null;        // global proxy for the default environment; applied at next start (toast says so)
   https_upgrade: boolean; show_bookmarks_bar: boolean; // bookmarks bar default true
+  auto_update: boolean;         // default true; agents cannot change it (docs/AUTO_UPDATE.md)
   devtools_side: "right" | "bottom" | "left" | "window"; // default "right"
   dns_server?: string | null;   // DNS-over-HTTPS https:// address, null/"" clears; after a restart (docs/NETWORK.md)
   user_agent?: string | null;   // overall User-Agent (null/"" clears)
@@ -186,6 +189,8 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   shield_stats: object; shield_sites_disabled: string[];
   extensions: object[]; ext_prompt: object | null;  // see "Chrome extensions"
   background_rev: number; glass_on: boolean;
+  update: { current: string; copy: "installed" | "portable" | "source"; // "source" is never updated
+    state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null };
   metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number;
     cache_mb?: number | null; cache_freed_mb?: number | null } }
 ```

@@ -12,7 +12,8 @@ pub fn set_proxy(p: Option<String>) {
 pub fn agent(total: Duration) -> Result<ureq::Agent, String> {
     let proxy = proxy_for(PROXY.get().cloned().flatten().as_deref())?;
     Ok(ureq::Agent::config_builder()
-        .https_only(true)
+        // Only a debug build that a test points at its own server may do without (update.rs).
+        .https_only(!cfg!(debug_assertions) || std::env::var_os("FLUX_UPDATE_TEST").is_none())
         .proxy(proxy) // None also ignores the proxy environment variables, which pages do not follow
         // A dead connection fails quickly; a slow one may take its time.
         .timeout_connect(Some(Duration::from_secs(10)))

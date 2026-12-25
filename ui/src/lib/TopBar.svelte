@@ -17,10 +17,12 @@
   const web = $derived(!!tab && !isChromePage(tab.url));
   const sess = $derived(tab ? sessionOf(app.s, tab.session_id) : undefined);
   const loading = $derived(isBusy(tab));
+  const fresh = $derived(app.s.update?.state === "ready");
 
   const go = (id: string, label: string, icon?: string, more: Partial<MenuItem> = {}): MenuItem => ({ label, icon, hint: hint(id), run: () => runShortcut(id), ...more });
   function mainMenu(el: Element) {
     menuAt(el, [
+      ...(fresh ? [{ label: `Restart to update to ${app.s.update?.version}`, icon: "reload", run: () => send({ cmd: "update_install" }) }, { sep: true }] : []),
       go("new_tab", "New tab", "plus"),
       go("new_temp", "New private tab", "private"),
       go("reopen_closed", "Reopen closed tab", "undo", { disabled: !app.s.recently_closed.length }),
@@ -96,7 +98,7 @@
     <button class="icon-btn" class:on={dock.open} class:held={!!tab?.net_held} aria-pressed={dock.open} aria-label="Developer dock{tab?.net_held ? `, ${tab.net_held} stopped requests wait` : ''}" title={tab?.net_held ? `${tab.net_held} stopped requests wait` : withHint("Developer dock", "toggle_dock")} onclick={() => toggleDock()}
       oncontextmenu={(e) => { e.preventDefault(); menuAt(e.currentTarget, devItems()); }}><Icon name="dock" /></button>
   {/if}
-  <button id="main-menu" class="icon-btn" aria-label="Main menu" title={withHint("Main menu", "menu")} aria-haspopup="menu" aria-expanded={!!ui.menu} onclick={(e) => mainMenu(e.currentTarget)}><Icon name="menu" /></button>
+  <button id="main-menu" class="icon-btn" class:held={fresh} aria-label={fresh ? "Main menu, an update is ready" : "Main menu"} title={fresh ? "An update is ready" : withHint("Main menu", "menu")} aria-haspopup="menu" aria-expanded={!!ui.menu} onclick={(e) => mainMenu(e.currentTarget)}><Icon name="menu" /></button>
 </header>
 
 <style>

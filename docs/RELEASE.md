@@ -30,6 +30,7 @@ One build for everyone (OD-021):
 | Cargo | `cargo build --release -p flux --bin flux` |
 | Stage | `dist\stage`: `flux.exe` (copied from the release `flux.exe`), `ui\dist\`, icon |
 | Installer | `dist\FluxBrowserSetup-<version>.exe` |
+| Portable | `dist\FluxBrowser-<version>-portable-x64.zip`: the stage plus `portable.txt`, in a `Flux Browser` folder |
 | Data dir (kept on uninstall unless asked) | `%LOCALAPPDATA%\FluxBrowser` (see the rename note under Installer behaviour) |
 
 The version comes from `apps/desktop/Cargo.toml`. fixture-server is not shipped. The MCP server is not a separate
@@ -40,8 +41,8 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 ## Installer behaviour
 
-- Per-user, no admin: installs to `%LOCALAPPDATA%\Programs\FluxBrowser`; Start menu shortcut; icon `assets/brand/app-icon.ico`.
-- WebView2 runtime check (registry, machine and user). If missing, offers to open the Evergreen bootstrapper download page and exits; run the installer again afterwards. It does not bundle or silently download the runtime.
+- Per-user, no admin: installs to `%LOCALAPPDATA%\Programs\Flux Browser`; Start menu shortcut, desktop shortcut if ticked; 64-bit Windows 10 1809 or later; icon `assets/brand/app-icon.ico`.
+- WebView2 runtime check (registry, machine and user). If missing, it asks, then downloads Microsoft's Evergreen bootstrapper and installs it for this user. A silent setup does not ask.
 - Uninstall removes the program. User data (`%LOCALAPPDATA%\FluxBrowser`: tabs, sessions, cookies) is kept unless the user answers Yes to the prompt; a silent uninstall always keeps it.
 - Silent/custom dir: `FluxBrowserSetup-<ver>.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=C:\path`; uninstall with `unins000.exe /VERYSILENT`.
 - Rename note: the program was called DotLane before. If `%LOCALAPPDATA%\Dotlane` holds a database, that folder
@@ -53,6 +54,7 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 - Public site: `.github/workflows/pages.yml` publishes `site/` to GitHub Pages on each push to `main` that changes `site/`.
 - Tag release: pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`. It checks the tag against the version, runs
   the tests, builds the installer and a zip, and publishes both with SHA-256 checksums. Notes come from CHANGELOG.md.
+- Published copies find the new release by themselves ([AUTO_UPDATE.md](AUTO_UPDATE.md)), so keep the names of the two files. Never replace a file of a published release.
 - Releases are not code-signed (see Installer behaviour).
 
 ## Smoke test used for 0.1.0

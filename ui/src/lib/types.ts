@@ -50,9 +50,13 @@ export interface Settings {
   new_tab?: NewTabSettings;
   dns_server?: string | null;      // DNS-over-HTTPS address; null = as Windows says (after a restart)
   devtools_side?: DevtoolsSide;    // where the DevTools of a tab open (default "right")
+  auto_update?: boolean;           // look for new versions of Flux and fetch them (default on)
   show_bookmarks_bar?: boolean;   // Bookmarks bar under the address bar (default on; Ctrl+Shift+B)
 }
 /** What the new tab page shows. dim = % shade over the user's own picture. */
+/** Flux's own version. copy: "source" is never updated. state "ready": the new version is used after a restart. */
+export interface UpdateView { current: string; copy: "installed" | "portable" | "source";
+  state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null }
 /** What can be hidden from the bars. */
 export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session";
 export interface InterfaceSettings {
@@ -139,6 +143,7 @@ export interface State {
   sessions: Session[]; active_tab_id: string | null;
   recently_closed: { url: string; title: string; session_id: string }[];
   settings: Settings;
+  update?: UpdateView | null;
   glass_on?: boolean; // the look is on and Windows draws it
   background_rev?: number; // the user's picture is /background/<rev>; 0 = none
   window?: { maximized: boolean; focused: boolean; fullscreen?: boolean };
@@ -164,6 +169,7 @@ export type Cmd =
   | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean }
   | { cmd: "agent_pause"; id: string; paused: boolean }
   | { cmd: "window_size"; width: number; height: number }
+  | { cmd: "update_check" } | { cmd: "update_install" }
   | { cmd: "close_tabs"; ids: string[] }
   | { cmd: "reopen_closed" }
   | { cmd: "activate_tab"; id: string }

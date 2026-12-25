@@ -134,12 +134,19 @@ Playwright MCP also drives Firefox and WebKit and runs on macOS and Linux. Flux 
 
 ## Install
 
-Flux runs on 64-bit Windows 10 and 11. **Version 0.1 is not released yet:** build it yourself for now, as shown below. The
-installer, `FluxBrowserSetup`, will be on the
-[releases page](https://github.com/rahee554/FluxBrowser/releases).
+Flux runs on 64-bit Windows 10 and 11. Take one of the two files from the
+[latest release](https://github.com/rahee554/FluxBrowser/releases/latest):
 
-The installer is **not code-signed yet**, so Windows SmartScreen will warn before it runs. Each release will list a SHA-256 checksum to
-compare. There is no automatic update.
+| File | Your data |
+|---|---|
+| `FluxBrowserSetup-<version>.exe`, for your account only, no administrator rights | In your Windows account |
+| `FluxBrowser-<version>-portable-x64.zip`, unpack and start `flux.exe` | In a `data` folder beside the program |
+
+Both update themselves from GitHub: Flux looks for a new version when it starts and puts it in place when you close it
+(Settings, About).
+
+The files are **not code-signed yet**, so Windows SmartScreen warns before they run. Each release lists SHA-256 checksums to
+compare.
 
 ### Build it yourself
 
@@ -151,14 +158,13 @@ cd FluxBrowser
 scripts\setup.ps1          # check what is needed, install UI packages
 scripts\dev.ps1            # build and run
 scripts\check.ps1          # format, lint, tests, UI build
-scripts\build-release.ps1  # installer in dist\ (needs Inno Setup 6)
+scripts\build-release.ps1  # installer and portable zip in dist\ (needs Inno Setup 6)
 ```
 
 ## Status
 
 Flux is early software: expect rough edges. It has no account, no sync, no password manager of its own and no telemetry in its
-own code. What works, with evidence: [feature inventory](docs/audit/FEATURE_INVENTORY.md). What comes next:
-[task registry](docs/tasks/REGISTRY.md).
+own code. What changed in each version: [changelog](CHANGELOG.md).
 
 ## How it is built
 
@@ -171,7 +177,7 @@ crates/flux-mcp the MCP server, part of the same program
 ui               the interface (Svelte 5, TypeScript)
 site             the website
 installer        Inno Setup script
-docs             guides, decisions, tasks
+docs             guides, decisions
 assets/brand     logo, icons, banners and badges
 ```
 

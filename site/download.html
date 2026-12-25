@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
 <title>Get Flux Browser</title>
-<meta name="description" content="Flux Browser is not released yet. Build it from source on 64-bit Windows 10 or 11, or watch the releases page.">
+<meta name="description" content="Download Flux Browser for 64-bit Windows 10 and 11: an installer, or a portable zip. Both update themselves.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f7fc" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e0f15" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Flux Browser">
 <meta property="og:title" content="Get Flux Browser">
-<meta property="og:description" content="Flux Browser is not released yet. Build it from source on 64-bit Windows 10 or 11, or watch the releases page.">
+<meta property="og:description" content="Download Flux Browser for 64-bit Windows 10 and 11: an installer, or a portable zip. Both update themselves.">
 <meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -33,7 +33,7 @@
 <nav id="nav" aria-label="Main"><ul><li><a href="index.html#features">Features</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Shortcuts</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li><li><a class="get" href="download.html" aria-current="page">Get Flux</a></li></ul></nav>
 </div></header>
 <main id="main" tabindex="-1">
-<div class="phead"><div class="wrap"><h1>Get Flux</h1><p class="lead">Version 0.1 for 64-bit Windows 10 and 11 is not released yet. There is no installer to download. You can build Flux from its source today.</p></div></div>
+<div class="phead" data-release><div class="wrap"><h1>Get Flux</h1><p class="lead">Version <span data-version>0.1.0</span> for 64-bit Windows 10 and 11.</p><div class="actions"><a class="btn" data-file="FluxBrowserSetup-*.exe" href="https://github.com/rahee554/FluxBrowser/releases/latest">Download the installer</a><a class="btn alt" data-file="FluxBrowser-*-portable-x64.zip" href="https://github.com/rahee554/FluxBrowser/releases/latest">Portable zip</a></div></div></div>
 <section class="wrap doc first" aria-labelledby="h-build" id="build"><h2 id="h-build">Build it yourself</h2><div>
 <p>You need <a href="https://rustup.rs">Rust</a> (stable, MSVC), Node.js 20 or later and the WebView2 runtime. Then run:</p>
 <pre tabindex="0"><code>git clone https://github.com/rahee554/FluxBrowser
@@ -50,13 +50,18 @@ scripts\dev.ps1</code></pre>
 </ul>
 </div></section>
 
-<section class="wrap doc" aria-labelledby="h-later"><h2 id="h-later">When the installer is out</h2><div>
-<ol class="steps">
-<li>Download <code>FluxBrowserSetup</code> from the release. The zip is the same program without an installer.</li>
-<li>Windows SmartScreen will warn, because the file is not code-signed yet. Compare its SHA-256 checksum with <code>SHA256SUMS.txt</code> in the release, then choose More info, Run anyway.</li>
-<li>Flux installs for your account only and needs no administrator rights.</li>
-</ol>
-<p>Flux does not update itself yet. A new version installs over the old one and keeps your tabs and settings.</p>
+<section class="wrap doc" aria-labelledby="h-later"><h2 id="h-later">Two ways to have it</h2><div>
+<table><thead><tr><th scope="col"></th><th scope="col">Installer</th><th scope="col">Portable</th></tr></thead><tbody>
+<tr><th scope="row">File</th><td><code>FluxBrowserSetup</code></td><td><code>FluxBrowser-portable</code> (zip)</td></tr>
+<tr><th scope="row">To start</th><td>Run it. For your account only, no administrator rights.</td><td>Unpack it anywhere, also on a USB stick, and start <code>flux.exe</code>.</td></tr>
+<tr><th scope="row">Your data</th><td>In your Windows account</td><td>In a <code>data</code> folder beside the program</td></tr>
+<tr><th scope="row">Updates</th><td>By itself</td><td>By itself</td></tr>
+</tbody></table>
+<ul>
+<li>Windows SmartScreen will warn, because the files are not code-signed yet. Compare the SHA-256 checksum with <code>SHA256SUMS.txt</code> in the release, then choose More info, Run anyway.</li>
+<li>Flux looks for a new version when it starts and puts it in place when you close it. You can turn this off in Settings, About.</li>
+<li>Take a portable copy to another computer and your tabs, bookmarks and settings come along. Sign-ins do not: Windows ties cookies to one account on one computer.</li>
+</ul>
 </div></section>
 </main>
 <footer><div class="wrap">

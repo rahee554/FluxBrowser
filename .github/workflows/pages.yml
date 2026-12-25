@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
     paths: ["site/**", ".github/workflows/pages.yml"]
+  # A new release: the download page shows its version.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +29,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: The newest release, if there is one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '{version: (.tag_name | ltrimstr("v")), date: .published_at}' > r.json && mv r.json site/release.json || echo "no release yet"
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

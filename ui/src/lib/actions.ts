@@ -1,7 +1,7 @@
-import { app, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+import { app, colourName, groupOf, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
 import { send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
-import type { BarButton, ExtInfo, Tab } from "./types";
+import type { BarButton, ExtInfo, Group, Tab } from "./types";
 import { hint } from "./shortcuts";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
 
@@ -52,12 +52,48 @@ export function groupItems(ids: string[], clear = false): MenuItem[] {
   ];
 }
 
+/** Right-click on a group, in the tab strip or the sidebar. */
+export function groupMenu(g: Group): MenuItem[] {
+  const ids = app.s.tabs.filter((t) => t.group_id === g.id).map((t) => t.id);
+  return [
+    { label: g.collapsed ? "Expand" : "Collapse", run: () => send({ cmd: "update_group", id: g.id, collapsed: !g.collapsed }) },
+    { label: "Rename…", icon: "edit", run: () => confirmDialog({ title: "Rename group", input: { value: g.name }, confirm: "Rename", onOk: (name) => send({ cmd: "update_group", id: g.id, name }) }) },
+    { label: "Colour", icon: "paint", sub: PALETTE.map((c): MenuItem => ({ label: colourName(c), swatch: c, checked: c === g.color ? true : undefined, run: () => send({ cmd: "update_group", id: g.id, color: c }) })) },
+    { label: "Reload all", icon: "reload", run: () => send({ cmd: "reload_tabs", ids }) },
+    { label: "Put all to sleep", icon: "moon", run: () => send({ cmd: "tab_lifecycle", ids, action: "idle" }) },
+    { sep: true },
+    ungroupItem(g),
+    { label: "Close group", icon: "x", run: () => closeWithUndo(ids) },
+  ];
+}
+const ungroupItem = (g: Group): MenuItem => ({ label: "Ungroup", icon: "layers", run: () => send({ cmd: "delete_group", id: g.id, close_tabs: false }) });
+
 export function renameTabDialog(t: Tab) {
   confirmDialog({
     title: "Rename tab", message: "Only changes the label here. Leave empty to restore the page title.",
     input: { value: t.custom_title ?? tabTitle(t) }, confirm: "Rename",
     onOk: (v) => send({ cmd: "rename_tab", id: t.id, title: v === t.title ? null : v }),
   });
+}
+
+let anchor = "";
+/** A click on a tab in a list of tabs. Shift selects everything from the tab in front (or the last one picked) to this one,
+ *  Ctrl adds or removes this one, and a plain click shows it. */
+export function pickTab(e: MouseEvent, t: Tab, list: Tab[]) {
+  const ids = list.map((x) => x.id), front = app.s.active_tab_id ?? t.id;
+  const had = ui.selection.filter((i) => ids.includes(i)), ctrl = e.ctrlKey || e.metaKey;
+  if (e.shiftKey) {
+    if (!had.length || !ids.includes(anchor)) anchor = ids.includes(front) ? front : t.id;
+    const a = ids.indexOf(anchor), b = ids.indexOf(t.id), run = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+    ui.selection = ctrl ? [...new Set([...had, ...run])] : run;
+  } else if (ctrl) {
+    const from = had.length || !ids.includes(front) ? had : [front];
+    ui.selection = from.includes(t.id) ? from.filter((i) => i !== t.id) : [...from, t.id];
+    anchor = t.id;
+  } else {
+    ui.selection = [];
+    send({ cmd: "activate_tab", id: t.id });
+  }
 }
 
 export const targetIds = (t: Tab) => (ui.selection.includes(t.id) ? [...ui.selection] : [t.id]);
@@ -108,6 +144,7 @@ export function tabMenu(t: Tab): MenuItem[] {
   const sfx = many ? ` (${ids.length})` : "";
   const picked = app.s.tabs.filter((x) => ids.includes(x.id));
   const strip = visibleTabs(app.s), at = strip.indexOf(t);
+  const g = groupOf(app.s, t.group_id);
   const web = picked.some((x) => /^https?:/i.test(x.url));
   const muted = picked.every((x) => x.muted), pinned = picked.every((x) => x.pinned);
   const others = strip.filter((x) => !ids.includes(x.id) && !x.pinned), right = strip.slice(at + 1).filter((x) => !ids.includes(x.id) && !x.pinned);
@@ -119,7 +156,8 @@ export function tabMenu(t: Tab): MenuItem[] {
     { label: (pinned ? "Unpin" : "Pin") + sfx, hint: many ? undefined : hint("pin"), icon: "pin", run: () => { send({ cmd: "pin_tabs", ids, pinned: !pinned }); ui.selection = []; } },
     { label: (muted ? "Unmute" : "Mute") + sfx, hint: many ? undefined : hint("mute"), icon: muted ? "speaker" : "muted", run: () => send({ cmd: "mute_tabs", ids, muted: !muted }) },
     ...(many ? [] : [{ label: "Rename…", icon: "edit", run: () => renameTabDialog(t) }]),
-    { label: "Add to group", icon: "layers", sub: groupItems(ids, true) },
+    { label: "Add to group", icon: "layers", sub: groupItems(ids, true).slice(0, -1) },
+    ...(g ? [{ label: "Remove from group" + sfx, run: () => { send({ cmd: "assign_group", ids, group_id: null }); ui.selection = []; } }, { ...ungroupItem(g), label: `Ungroup “${g.name}”`, icon: undefined }] : []),
     { sep: true },
     ...(web ? [
       ...(picked.some((x) => ASLEEP.includes(x.state)) ? [{ label: "Wake up" + sfx, icon: "play", run: () => send({ cmd: "tab_lifecycle", ids, action: "wake" }) }]

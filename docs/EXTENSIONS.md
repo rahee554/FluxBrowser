@@ -83,7 +83,7 @@ Computed from the manifest at install time and shown in the UI (badge + reasons)
 
 ## What works and what does not (2026-12-25)
 
-Measured on WebView2 159: [research/extension-compat-2026-12.md](research/extension-compat-2026-12.md). To the
+Measured on WebView2 159. To the
 extension system every Flux view is one tab in its own window of type `popup`.
 
 | Works | Note |
@@ -139,8 +139,7 @@ this shim; it has not been re-measured.
 
 ## Live check (2026-12-25)
 
-Run in the real app (one build; Developer Mode items need the switch on) as noted in [CHANGELOG.md](../CHANGELOG.md). Status is in
-[REGISTRY.md](tasks/REGISTRY.md) (EXT-3, EXT-4, EXT-8).
+Run in the real app (one build; Developer Mode items need the switch on) as noted in [CHANGELOG.md](../CHANGELOG.md).
 
 - Web Store installs of Dark Reader and uBlock Origin Lite, with progress.
 - Dark Reader popup names the site it is used on.

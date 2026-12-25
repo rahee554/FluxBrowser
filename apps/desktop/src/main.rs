@@ -25,6 +25,7 @@ mod shield;
 mod single;
 mod store;
 mod ua;
+mod update;
 mod webviews;
 mod zoom;
 
@@ -254,6 +255,8 @@ pub enum Ev {
     ExtStore(String),
     Sample(Box<procs::Sample>),
     ProcMap(Vec<procs::ProcInfo>),
+    /// Flux's own update (update.rs).
+    Update(update::Step),
     /// Chrome extensions: background installs, profile syncs, popup view (docs/EXTENSIONS.md).
     Ext(ext::ExtEv),
 }
@@ -363,7 +366,14 @@ fn init_logging(root: &std::path::Path) {
 }
 
 fn default_root() -> std::path::PathBuf {
-    flux_mcp::user_root(&dirs::data_local_dir().unwrap_or_else(std::env::temp_dir))
+    portable_root().unwrap_or_else(|| {
+        flux_mcp::user_root(&dirs::data_local_dir().unwrap_or_else(std::env::temp_dir))
+    })
+}
+
+/// The data folder beside a portable copy (docs/RELEASE.md).
+pub(crate) fn portable_root() -> Option<std::path::PathBuf> {
+    flux_mcp::portable_root(std::env::current_exe().ok()?.parent()?)
 }
 
 /// `FLUX_AUTOMATION=1` turns agent control on, but only in a profile of its own (tests, an agent's own
@@ -379,11 +389,23 @@ pub(crate) fn agent_debug_port(root: &std::path::Path) -> bool {
 
 fn is_default_root(root: &std::path::Path) -> bool {
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // The data folder of any portable copy, not only of this one.
+    if root
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("data"))
+        && root
+            .parent()
+            .is_some_and(|p| flux_mcp::portable_root(p).is_some())
+    {
+        return true;
+    }
     // Also the folder this browser does not use at the moment: neither name is ever a test profile.
     let local = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
     ["FluxBrowser", "Dotlane"]
         .iter()
-        .any(|n| real(root) == real(&local.join(n)))
+        .map(|n| local.join(n))
+        .chain(portable_root())
+        .any(|p| real(root) == real(&p))
 }
 
 fn main() {
@@ -402,6 +424,7 @@ fn main() {
         single::Start::Run { guarded } => guarded,
     };
     init_logging(&root);
+    update::wait_for_setup();
     if is_default_root(&root) {
         // WebView2 reads extra engine switches from here, and one of them opens an unprotected debugging port
         // on every page and session. Never in the user's own profile.
@@ -545,12 +568,16 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     // Close every WebView and wait for the WebView2 browser process(es) to exit, so a quick
                     // relaunch does not attach to a half-dead browser holding the user-data-dir.
                     let pids = a.browser_pids();
+                    let update = a.update.pending();
                     drop(app.take());
                     let left = platform::wait_exit(&pids, Duration::from_secs(5));
                     tracing::info!(
                         "shutdown took {:?} ({left} browser process(es) still alive)",
                         t.elapsed()
                     );
+                    if let Some(u) = update {
+                        update::apply(&root, u);
+                    }
                     *flow = ControlFlow::Exit;
                 } else {
                     *flow = ControlFlow::WaitUntil(a.flush_due().map_or(next, |d| d.min(next)));
@@ -577,6 +604,18 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_of_a_portable_copy_is_never_an_agent_profile() {
+        let d = std::env::temp_dir().join(format!("flux-pguard-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        assert!(!is_default_root(&d.join("data")));
+        std::fs::write(d.join("portable.txt"), "").unwrap();
+        assert!(is_default_root(&d.join("data")));
+        assert!(is_default_root(&d.join("x/../DATA")));
+        assert!(!is_default_root(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn temp_root(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("flux-{name}-{}", std::process::id()));

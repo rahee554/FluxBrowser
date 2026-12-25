@@ -1,6 +1,6 @@
 <#
-.SYNOPSIS  Release pipeline: ui build, cargo build --release, stage (dist\stage), Inno Setup installer -> dist\FluxBrowserSetup-x.y.z.exe.
-.PARAMETER SkipInstaller  Stage only (dist\stage), no installer.
+.SYNOPSIS  Release pipeline: ui build, cargo build --release, stage (dist\stage), portable zip and Inno Setup installer in dist\.
+.PARAMETER SkipInstaller  Stage and portable zip only, no installer.
 .NOTES     Needs Inno Setup 6 (ISCC.exe on PATH or in Program Files). winget install JRSoftware.InnoSetup
 #>
 param([switch]$SkipInstaller, [switch]$Help)
@@ -30,7 +30,26 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'ui') | Out-Null
 Copy-Item (Join-Path $tgt 'release\flux.exe') (Join-Path $stage 'flux.exe')
 Copy-Item (Join-Path $Root 'ui\dist') (Join-Path $stage 'ui\dist') -Recurse
 Copy-Item (Join-Path $Root 'assets\brand\app-icon.ico') $stage
+foreach ($l in 'MIT', 'APACHE') { Copy-Item (Join-Path $Root "LICENSE-$l") (Join-Path $stage "LICENSE-$l.txt") }
 Write-Host ('flux.exe: {0:N1} MB' -f ((Get-Item (Join-Path $stage 'flux.exe')).Length / 1MB))
+
+# The same files plus portable.txt, which makes Flux keep everything in a data folder beside itself.
+$zip = Join-Path $dist "FluxBrowser-$ver-portable-x64.zip"
+Step "portable -> $zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$z = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($f in Get-ChildItem $stage -Recurse -File) {
+        # Compress-Archive of PowerShell 5.1 writes backslashes, which are not folders everywhere.
+        $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, "Flux Browser/$rel", 'Optimal')
+    }
+    $w = New-Object IO.StreamWriter ($z.CreateEntry('Flux Browser/portable.txt').Open())
+    $w.Write("This file makes Flux portable: tabs, history, extensions and settings are kept in the data folder beside it.`r`nDelete this file and Flux uses your Windows account's folder instead.`r`n")
+    $w.Dispose()
+} finally { $z.Dispose() }
+
 if ($SkipInstaller) { Write-Host "staged: $stage" -ForegroundColor Green; exit 0 }
 if (-not $iscc) { Fail 'Inno Setup 6 not found. Install: winget install JRSoftware.InnoSetup (or use -SkipInstaller).' }
 Step 'Inno Setup'

@@ -5,7 +5,7 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.1.0] - not released yet
+## [0.1.0] - 2026-12-25
 
 The first version.
 
@@ -31,7 +31,10 @@ The first version.
 - Moving backgrounds for the new tab page that follow the pointer. They stop while the page is not visible.
 - A small game on the page you see without a connection.
 - A clearer sidebar, with numbers and colours for sessions.
-
+- Shift+click selects a row of tabs, Ctrl+click adds one, in the tab strip and in the sidebar. A tab's menu can take it out of its group or ungroup them all.
+- Close tabs one after another without moving the pointer: the tabs keep their width until a second after the last click.
+- An installer, and a portable zip that keeps everything in a `data` folder beside the program.
+- Automatic updates from GitHub. They are put in place when you close Flux, or at once from the main menu. Settings, About turns them off.
 - The window opens in its own colour and glass, and the interface settles into it. With reduced motion it appears at once.
   A maximised window opens at full size, without a smaller one first, and a window no longer grows by a pixel with every start.
 - With glass on, the bars and menus have a tint and an edge of their own, so they stay readable over a white desktop or page.
@@ -47,7 +50,7 @@ The first version.
 - The browser was called DotLane. The program is now `flux.exe`, its variables start with `FLUX_`, and its data folder is `%LOCALAPPDATA%\FluxBrowser`. A profile from before stays in use where it is.
 
 ### Known limits
-- Windows 10 and 11, 64-bit only. Not code-signed. No automatic update.
+- Windows 10 and 11, 64-bit only. Not code-signed.
 - Some extensions work only partly. Extension themes are not supported.
 - Clicking a Windows notification is not yet confirmed to open the site in every case.
 
