@@ -28,7 +28,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_Graphics_Imaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Networking_NetworkListManager", "Win32_System_Registry", "Foundation", "Data_Xml_Dom", "UI_Notifications"] }
-windows-core = "0.62"
+windows-core = "0.101"
 ico = "0.6"
 # Brave's engine (MPL-2.0). Thread-safe build (no "single-thread") so it can be built off-thread and shared.
 adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
