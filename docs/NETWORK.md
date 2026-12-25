@@ -1,0 +1,129 @@
+# Network tools — spec & contract (Phase 10)
+
+Built on WebView2 CDP (`CallDevToolsProtocolMethod` + `GetDevToolsProtocolEventReceiver`) per page
+webview, plus WebView2 `WebResourceRequested` where CDP is insufficient. All local; nothing leaves
+the machine. Capture is OFF by default per tab (cheap); an MCP or automation network tool
+enables it for that tab. The dock has no Network panel (OD-017): people use WebView2's own DevTools.
+
+## Features
+1. **Request log** per tab: method, url, type (document/xhr/fetch/script/img/…), status, mime,
+   size (encoded/decoded), timing (start, TTFB, total), initiator, from-cache, failed reason.
+   Ring buffer 2000 entries/tab. Request/response headers on demand; bodies on demand
+   (`Network.getResponseBody`, capped 5 MB, text/json/base64).
+2. **Filters**: text, type, status class (2xx/3xx/4xx/5xx/failed), domain, method.
+3. **HAR export** (HAR 1.2) per tab → file in data root `exports/`; sensitive headers
+   (Cookie, Set-Cookie, Authorization) redacted unless "include secrets" explicitly chosen.
+4. **Rules** (ordered, per tab or per session or global; persisted in SQLite):
+   - `block` url pattern (glob) → fail request
+   - `mock` pattern → status, headers, body (inline text/JSON or file)
+   - `modify_headers` pattern → set/remove request headers
+   - `redirect` pattern → url
+   - `delay` pattern → ms
+   Implemented with CDP `Fetch.enable` patterns + `Fetch.fulfillRequest/failRequest/continueRequest`.
+5. **Conditions** per tab: throttling presets (Offline, Slow 3G, Fast 3G, 4G, custom down/up/latency)
+   via `Network.emulateNetworkConditions`; disable cache; custom User-Agent
+   (`Network.setUserAgentOverride` / `Emulation.setUserAgentOverride`); extra headers;
+   per-session default UA persisted.
+6. **Cookies & storage inspector** per session: list/edit/delete cookies (CDP `Network.getCookies`/
+   `setCookie`/`deleteCookies`) — shows values only in the UI on explicit reveal; never logged.
+7. **Proxy**: global proxy setting (WebView2 env args `--proxy-server`, `--proxy-bypass-list`)
+   requires restart. Per-session proxy = opt-in separate WebView2 environment per distinct proxy
+   (documented trade-off: extra browser process). Phase 10b.
+8. **Replay**: re-issue a logged request (fetch from the page context with same method/headers/body)
+   and **copy as cURL / fetch**.
+
+## IPC additions (UI → Rust)
+```ts
+| { cmd: "net_capture"; id: string; on: boolean }
+| { cmd: "net_clear"; id: string }
+| { cmd: "net_get"; id: string; req_id: string; body: boolean }        // → Msg net_detail
+| { cmd: "net_export_har"; id: string; include_secrets: boolean }      // → toast with path
+| { cmd: "net_replay"; id: string; req_id: string }
+| { cmd: "net_conditions"; id: string; preset: "none"|"offline"|"slow3g"|"fast3g"|"4g"|"custom";
+    down_kbps?: number; up_kbps?: number; latency_ms?: number; disable_cache?: boolean; user_agent?: string | null }
+| { cmd: "net_rule_upsert"; rule: NetRule }
+| { cmd: "net_rule_delete"; rule_id: string }
+| { cmd: "cookies_list"; session_id: string; url?: string }            // → Msg cookies
+| { cmd: "cookie_set"; session_id: string; cookie: Cookie }
+| { cmd: "cookie_delete"; session_id: string; name: string; domain: string; path: string }
+```
+## Rust → UI
+```ts
+| { type: "net_batch"; tab_id: string; entries: NetEntry[] }   // incremental, batched ≤ every 250 ms, only for tabs with capture on
+| { type: "net_detail"; tab_id: string; entry: NetEntry; req_headers: [string,string][]; res_headers: [string,string][]; body?: { text?: string; base64?: string; truncated: boolean } }
+| { type: "cookies"; session_id: string; cookies: Cookie[] }
+
+interface NetEntry { req_id: string; method: string; url: string; rtype: string; status: number | null;
+  mime: string | null; size: number | null; start_ms: number; ttfb_ms: number | null; total_ms: number | null;
+  from_cache: boolean; failed: string | null; blocked_by_rule: string | null; mocked_by_rule: string | null; }
+interface NetRule { id: string; scope: { kind: "global" } | { kind: "session"; id: string } | { kind: "tab"; id: string };
+  enabled: boolean; pattern: string; action:
+    | { kind: "block" } | { kind: "mock"; status: number; headers: [string,string][]; body: string }
+    | { kind: "modify_headers"; set: [string,string][]; remove: string[] }
+    | { kind: "redirect"; url: string } | { kind: "delay"; ms: number }; }
+interface Cookie { name: string; value: string; domain: string; path: string; expires: number | null;
+  http_only: boolean; secure: boolean; same_site: "Strict" | "Lax" | "None" | null; }
+// State additions: State.net_rules: NetRule[]; Tab.net_capture: boolean; Tab.net_conditions_active: boolean
+```
+Network state is NOT part of the full-state snapshot (too large) — it streams via `net_batch`.
+
+## Implementation status and contract notes (Phase 10, Rust core)
+Implemented and verified (`cargo test -p flux --test e2e_net -- --ignored`): request log + filters, bodies, HAR
+export (redacted), all five rule actions (block, mock, modify_headers, redirect, delay), offline and slow3g
+conditions, cookies list/set/delete, console, replay (a captured POST re-issued with the same method/body),
+snapshot/click/type/press_key/wait_for, per-session default User-Agent, per-session proxy.
+Additions to the contract above:
+- `net_detail` also carries `curl: string`, `fetch: string`, `req_body?: {text, truncated}` (1 MB cap),
+  `body_error?: string`. Headers are unredacted for the UI; automation `net_get` redacts unless `include_secrets`.
+- `{type:"console", tab_id, entries:[{ts, level, text, url?}]}` streams (batched 250 ms) for tabs with capture on;
+  ring buffer 500/tab, always recorded, read via MCP `console_logs`.
+- `{cmd:"net_rule_move", rule_id, index}` reorders rules (persisted). Precedence: tab > session > global, then list order.
+- `Tab.net_conditions: {preset, down_kbps, up_kbps, latency_ms, disable_cache, user_agent} | null` (plus `net_conditions_active`).
+- `Msg shortcut "toggle_dock"` for Ctrl+Shift+E. HAR export replies with toast `HAR saved: <path>`.
+- Cookie commands need a live tab in the session, else toast error "Open a tab in this session first".
+- Entries for redirects: the hop is kept as `<id>~N`. Extra CDP events used: `*ExtraInfo` (real Cookie/Set-Cookie headers).
+- **First navigation (fixed).** Page views are created at `about:blank`; the app then applies and awaits Runtime/Log/Network/
+  Fetch enable, conditions and the User-Agent override over CDP, and only then loads the tab's URL. So rules, capture and
+  conditions apply to a tab's very first request (e2e: a block rule that exists before the tab opens blocks its first load).
+  Consequence: the first `eval` on a freshly opened tab is parked until its URL is loading, and a `navigate` issued during
+  that window just replaces the pending URL. The tab keeps its real URL/title meanwhile (about:blank events are ignored).
+- **Per-session User-Agent.** `Session.user_agent` (SQLite migration v3, `update_session`). Applied with
+  `Emulation.setUserAgentOverride` to every view of the session on creation (before the first navigation) and when it
+  changes. Precedence: tab condition `user_agent` > session UA > browser default.
+- **Per-session proxy (section 7).** `Session.proxy` (migration v3, `update_session`; `http://`, `https://`, `socks5://`
+  `host:port`, no credentials/path, validated). A session with a proxy runs in its own WebView2 environment created with
+  `--proxy-server=<p> --proxy-bypass-list=<-loopback>` (loopback is proxied too; Chromium bypasses it by default). WebView2
+  forbids different browser args on one user data dir, so each distinct proxy string gets its own folder
+  `<data root>/WebView2/proxy-<fnv1a64 of the string>/` (one extra browser process group per distinct proxy). **Profile data
+  (cookies, storage, cache) of a proxied session lives in that folder**, under the same `s-<uuid>` profile name; sessions
+  without a proxy keep using `<data root>/WebView2/`. Consequently changing a session's proxy starts it with an empty
+  profile in the new folder. **The old environment's data is not migrated**: its folder is queued for sweep (removed once
+  its views are gone, at the latest at next start; switching back cancels that), and "Clear session data" /
+  session deletion also remove the profile's folders in every other environment. An invalid stored proxy fails closed:
+  the session's tabs are not loaded (marked crashed with a toast) rather than connecting directly.
+  Changing the proxy closes and recreates the session's webviews (tab ids, urls, titles, groups kept; page state and
+  history are lost). Isolation holds: the proxy args belong to the environment, so other sessions never see them.
+- **Global proxy.** `Settings.proxy` applies to the default environment (chrome view and unproxied sessions); read at
+  startup only, so saving it shows a "restart to apply" toast (WebView2 cannot change environment args at runtime).
+- Known limits: the proxy has no authentication (credentials in the URL are rejected), no per-proxy bypass list, and no
+  PAC. Creating many distinct proxies means many browser process groups. `--proxy-bypass-list=<-loopback>` is Chromium
+  syntax; plain localhost proxying is verified, remote proxies use the same flag path but were not exercised.
+
+## UI
+Developer panel (bottom dock or right dock, resizable, toggled by devtools button / Ctrl+Shift+E):
+tabs **Network** (virtualized table, filters, detail pane: headers/payload/response/timing, actions:
+copy URL/cURL/fetch, replay, block this URL, mock this response), **Rules**, **Conditions**,
+**Cookies**. Compact, monospace for URLs, status colors subtle. Rules also editable from Settings
+→ Network. Page area shrinks when dock is open (layout insets).
+
+## MCP tools (agents)
+`net_start_capture`, `net_list` (filters), `net_get` (headers/body), `net_wait_for` (url pattern,
+timeout → first matching completed entry), `net_export_har`, `net_rule_add/remove/list`,
+`net_set_conditions`, `cookies_list/set/delete`. Plus CDP page-control tools: `snapshot`
+(accessibility tree with refs), `click`, `type`, `press_key`, `wait_for` (selector/text),
+`console_logs` (Runtime.consoleAPICalled + Log.entryAdded ring buffer).
+
+## Security
+Bodies/cookies never written to logs. HAR redaction default on. Rules can't target the chrome
+origin. Automation/MCP access to cookies requires automation enabled (same token gate) and is
+audit-logged by cmd name only.

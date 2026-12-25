@@ -1,0 +1,1219 @@
+//! Network tools wiring (docs/NETWORK.md): CDP plumbing, IPC commands and automation handlers.
+//! Everything here runs on the UI thread; CDP completions come back as `Ev::CdpDone` and events as
+//! `Ev::Cdp`. Bodies and cookie values are never logged.
+use super::sessionio::UaScope;
+use super::*;
+use crate::automation::Net;
+use crate::cookie::Cookie;
+use crate::net::Filter;
+use crate::net::{self, Action, Conds, NetRule, TabNet};
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+
+pub type Reply = std::sync::mpsc::Sender<String>;
+
+#[derive(Default)]
+pub struct NetState {
+    /// Tabs told to load something over the automation API that has not begun yet (agentcmd.rs).
+    pub(super) asked: HashMap<String, Instant>,
+    pub tabs: HashMap<String, TabNet>,
+    pub rules: Vec<NetRule>,
+    pub conds: HashMap<String, Conds>,
+    fetch_on: HashSet<String>,
+    pub due: Option<Instant>,
+    /// Views still applying CDP setup at about:blank (one entry per view generation).
+    boot: HashMap<String, Boot>,
+    next_gen: u64,
+    /// `eval` requests that arrived while their tab was booting; replayed once its URL is loading.
+    parked: Vec<(String, crate::automation::Req)>,
+    /// Tabs agents work in (agentcmd.rs).
+    pub agent: super::agentcmd::Agents,
+}
+
+/// Boot state of one view. `gen` ties chain callbacks to the view they were started for, so a
+/// destroyed/recreated view never gets driven by a stale chain.
+struct Boot {
+    gen: u64,
+    /// URL to load once setup is done (None: the tab itself is about:blank).
+    url: Option<String>,
+    deadline: Instant,
+}
+
+/// A hung CDP call must not keep a tab at about:blank forever.
+const BOOT_DEADLINE: Duration = Duration::from_secs(10);
+
+impl NetState {
+    pub fn booting(&self, tab: &str) -> bool {
+        self.boot.get(tab).is_some_and(|b| b.url.is_some())
+    }
+
+    fn alive(&self, tab: &str, gen: u64) -> bool {
+        self.boot.get(tab).is_some_and(|b| b.gen == gen)
+    }
+
+    pub fn boot_due(&self) -> Option<Instant> {
+        self.boot.values().map(|b| b.deadline).min()
+    }
+
+    pub fn park(&mut self, tab: String, r: crate::automation::Req) {
+        self.parked.push((tab, r));
+    }
+
+    /// A navigation requested while the view boots just replaces the pending target.
+    pub fn retarget(&mut self, tab: &str, url: &str) -> bool {
+        self.boot
+            .get_mut(tab)
+            .and_then(|b| b.url.as_mut())
+            .map(|u| *u = url.to_string())
+            .is_some()
+    }
+}
+
+pub(super) fn reply(tx: &Reply, v: Value) {
+    let _ = tx.send(v.to_string());
+}
+
+fn cookies_json(v: &Value) -> Value {
+    json!(v["cookies"]
+        .as_array()
+        .map(|a| a.iter().map(Cookie::from_cdp).collect::<Vec<_>>())
+        .unwrap_or_default())
+}
+
+/// CDP methods the automation `cdp` command may call (page control only).
+fn cdp_allowed(m: &str) -> bool {
+    ["DOM.", "Accessibility.", "Input."]
+        .iter()
+        .any(|p| m.starts_with(p))
+        || matches!(
+            m,
+            // User agent and screen size have their own commands, each with its own switch.
+            "Emulation.setEmulatedMedia"
+                | "Emulation.setTimezoneOverride"
+                | "Emulation.setLocaleOverride"
+                | "Emulation.setGeolocationOverride"
+                | "Emulation.clearGeolocationOverride"
+                | "Overlay.enable"
+                | "Overlay.highlightNode"
+                | "Overlay.hideHighlight"
+                | "Runtime.evaluate"
+                | "Runtime.callFunctionOn"
+                | "Runtime.getProperties"
+                | "Runtime.releaseObjectGroup"
+                | "Page.getLayoutMetrics"
+                | "Page.captureScreenshot"
+                | "Page.getFrameTree"
+                | "Page.printToPDF"
+        )
+}
+
+impl App {
+    pub(super) fn send_json(&self, v: &Value) {
+        let _ = self
+            .chrome
+            .evaluate_script(&format!("window.__flux&&window.__flux.receive({v})"));
+    }
+
+    pub(super) fn cdp0(&mut self, tab: &str, method: &str, params: Value) {
+        let m = method.to_string();
+        self.cdp(tab, method, params, move |_, r| {
+            // Fixed message: the CDP error payload can carry page data.
+            if r.is_err() {
+                tracing::debug!("cdp {m} failed");
+            }
+        });
+    }
+
+    // ---------- per-tab setup ----------
+
+    /// Run CDP calls one after another (each awaited, errors only logged); then finish the boot.
+    /// Bails as soon as the view this chain was started for is gone or replaced.
+    fn cdp_chain(&mut self, tab: String, gen: u64, mut steps: VecDeque<(String, Value)>) {
+        if !self.net.alive(&tab, gen) {
+            return;
+        }
+        let Some((m, p)) = steps.pop_front() else {
+            return self.boot_finish(&tab, gen);
+        };
+        let t = tab.clone();
+        self.cdp(&tab, &m.clone(), p, move |app, r| {
+            if r.is_err() {
+                tracing::debug!("cdp {m} failed");
+            }
+            app.cdp_chain(t, gen, steps);
+        });
+    }
+
+    /// Setup done (or deadline hit): load the real URL and release parked evals.
+    fn boot_finish(&mut self, tab: &str, gen: u64) {
+        if !self.net.alive(tab, gen) {
+            return;
+        }
+        match self.net.boot.remove(tab).and_then(|b| b.url) {
+            Some(u) => {
+                if let Some(v) = self.views.get(tab) {
+                    let _ = v.load_url(&u);
+                }
+            }
+            // about:blank tab: no page load will follow, so it must not stay Loading.
+            None => self.b.set_loading(tab, false),
+        }
+        self.release_parked();
+    }
+
+    /// Force-finish boots that exceeded their deadline.
+    pub(super) fn boot_expire(&mut self) {
+        let now = Instant::now();
+        let late: Vec<_> = self
+            .net
+            .boot
+            .iter()
+            .filter(|(_, b)| b.deadline <= now)
+            .map(|(t, b)| (t.clone(), b.gen))
+            .collect();
+        for (t, g) in late {
+            tracing::warn!("tab {t}: CDP setup timed out, loading anyway");
+            self.boot_finish(&t, g);
+        }
+    }
+
+    /// Replay parked evals whose tab finished booting; fail those whose view is gone.
+    fn release_parked(&mut self) {
+        for (t, r) in std::mem::take(&mut self.net.parked) {
+            if self.views.get(&t).is_none() {
+                let _ =
+                    r.tx.send(json!({"ok": false, "error": "tab closed or suspended"}).to_string());
+            } else if self.net.booting(&t) {
+                self.net.parked.push((t, r));
+            } else {
+                self.auto(r);
+            }
+        }
+    }
+
+    /// New page views (created at about:blank): console, capture, conditions, UA and rules are applied and
+    /// AWAITED, only then the real URL loads, so even the very first request obeys them.
+    pub(super) fn net_views_created(&mut self, created: Vec<(String, String)>) {
+        for (id, url) in created {
+            self.net.fetch_on.remove(&id);
+            self.net.agent.forget(&id);
+            // The page of a controlled tab was made anew: closed to the user like the one before.
+            if self.agent_marks.get(&id).is_some_and(|s| s == "working") {
+                self.views.lock(&id, true);
+            }
+            let mut steps: VecDeque<(String, Value)> = VecDeque::new();
+            // Page consoles are recorded for agents only; people have WebView2's own DevTools (OD-017).
+            if self.b.settings.effective().agent_control {
+                steps.extend(
+                    [("Runtime.enable", json!({})), ("Log.enable", json!({}))]
+                        .into_iter()
+                        .map(|(m, p)| (m.to_string(), p)),
+                );
+            }
+            steps.extend(self.net_steps(&id, true));
+            if steps.is_empty() {
+                // Public path (Developer Mode off, no global UA): nothing to apply, load straight away.
+                if url != crate::browser::BLANK {
+                    if let Some(v) = self.views.get(&id) {
+                        let _ = v.load_url(&url);
+                    }
+                }
+                continue;
+            }
+            self.net.next_gen += 1;
+            let gen = self.net.next_gen;
+            self.net.boot.insert(
+                id.clone(),
+                Boot {
+                    gen,
+                    url: (url != crate::browser::BLANK).then_some(url),
+                    deadline: Instant::now() + BOOT_DEADLINE,
+                },
+            );
+            self.cdp_chain(id, gen, steps);
+        }
+    }
+
+    /// The session's UA or proxy changed: UA is re-sent to its live tabs; a new proxy needs a new
+    /// WebView2 environment, so the session's views are dropped and recreated (tab metadata kept).
+    pub(super) fn session_net_changed(
+        &mut self,
+        sid: &str,
+        old: Option<(Option<String>, Option<String>, String)>,
+    ) {
+        let (Some((ua, px, profile)), Some(s)) = (old, self.b.session(sid)) else {
+            return;
+        };
+        if s.proxy != px {
+            let new_env = crate::webviews::env_of(s.proxy.as_deref());
+            // The old environment's copy of this profile is orphaned: queue it for sweep (locked until
+            // its views are gone). Switching back to an environment cancels its pending sweep.
+            let cancel = crate::webviews::env_entry(&profile, &new_env);
+            self.pending_profiles.retain(|e| *e != cancel);
+            self.pending_profiles.push(crate::webviews::env_entry(
+                &profile,
+                &crate::webviews::env_of(px.as_deref()),
+            ));
+            self.save_pending();
+            self.views.drop_profile(&profile);
+            self.toast(
+                "info",
+                "Proxy changed: this session's tabs were reloaded in a new browser environment",
+            );
+        } else if s.user_agent != ua {
+            let tabs: Vec<String> = self
+                .b
+                .tabs
+                .iter()
+                .filter(|t| t.session_id == sid && self.views.get(&t.id).is_some())
+                .map(|t| t.id.clone())
+                .collect();
+            for t in tabs {
+                if let Some((m, p)) = self.ua_step(&t, false) {
+                    self.cdp0(&t, &m, p);
+                }
+            }
+        }
+    }
+
+    /// Effective UA: tab condition > tab emulation device > session > global default (`net::effective_ua`).
+    /// Only the global default applies to everyone; the other layers need their Developer Mode toggle.
+    fn ua_step(&self, tab: &str, fresh: bool) -> Option<(String, Value)> {
+        let eff = self.b.settings.effective();
+        let cond = self.net.conds.get(tab).filter(|_| eff.per_tab_ua);
+        let t = self.b.tab(tab);
+        let sess = t.and_then(|t| self.b.session(&t.session_id));
+        let ua = net::effective_ua(
+            cond.and_then(|c| c.user_agent.as_deref()),
+            t.and_then(|t| t.emulation.as_ref())
+                .filter(|_| eff.responsive_toolbar)
+                .and_then(|e| e.user_agent.as_deref()),
+            sess.and_then(|s| s.user_agent.as_deref())
+                .filter(|_| eff.per_tab_ua),
+            self.b.settings.user_agent.as_deref(),
+        );
+        (!fresh || cond.is_some() || ua.is_some()).then(|| {
+            (
+                "Emulation.setUserAgentOverride".to_string(),
+                json!({"userAgent": ua.unwrap_or_default()}),
+            )
+        })
+    }
+
+    fn net_apply(&mut self, tab: &str, fresh: bool) {
+        for (m, p) in self.net_steps(tab, fresh) {
+            self.cdp0(tab, &m, p);
+        }
+    }
+
+    /// CDP calls that bring a tab's network state in line (capture, conditions, UA, rules).
+    fn net_steps(&mut self, tab: &str, fresh: bool) -> Vec<(String, Value)> {
+        let eff = self.b.settings.effective();
+        let net_on = eff.network_console_panels;
+        let capture = net_on && self.net.tabs.get(tab).is_some_and(|t| t.capture);
+        let c = self.net.conds.get(tab).cloned().filter(|_| net_on);
+        let need = capture || c.as_ref().is_some_and(|c| c.throttled() || c.disable_cache);
+        let mut v: Vec<(String, Value)> = vec![];
+        let mut add = |m: &str, p: Value| v.push((m.to_string(), p));
+        if need {
+            add("Network.enable", json!({"maxPostDataSize": 65536}));
+        } else if !fresh {
+            add("Network.disable", json!({}));
+        }
+        if let Some(c) = &c {
+            add(
+                "Network.setCacheDisabled",
+                json!({"cacheDisabled": c.disable_cache}),
+            );
+            add("Network.emulateNetworkConditions", c.emulate_params());
+        }
+        v.extend(self.ua_step(tab, fresh));
+        let emu = self
+            .b
+            .tab(tab)
+            .and_then(|t| t.emulation.clone())
+            .filter(|_| eff.responsive_toolbar);
+        v.extend(net::emulation_steps(emu.as_ref(), fresh));
+        v.extend(self.fetch_step(tab));
+        v
+    }
+
+    /// Developer Mode (or one of its toggles) or the global UA changed: bring every live tab in line.
+    /// Turning Developer Mode off also drops per-tab conditions and capture, and the console/CDP domains.
+    pub(super) fn dev_settings_changed(&mut self, old: &crate::model::DeveloperSettings) {
+        let eff = self.b.settings.effective();
+        platform::set_devtools_allowed(eff.devtools_shortcut);
+        self.views.set_devtools_all(eff.devtools_shortcut);
+        let dev = self.b.settings.developer_mode;
+        if !dev {
+            self.net.conds.clear();
+            for t in self.net.tabs.values_mut() {
+                t.capture = false;
+            }
+        }
+        if !eff.agent_control {
+            self.agents_leave();
+            self.agents_mark();
+        }
+        let tabs: Vec<String> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.views.get(&t.id).is_some())
+            .map(|t| t.id.clone())
+            .collect();
+        for t in tabs {
+            if eff.agent_control && !old.agent_control {
+                self.cdp0(&t, "Runtime.enable", json!({}));
+                self.cdp0(&t, "Log.enable", json!({}));
+            } else if !eff.agent_control && old.agent_control {
+                self.cdp0(&t, "Runtime.disable", json!({}));
+                self.cdp0(&t, "Log.disable", json!({}));
+            }
+            self.net_apply(&t, false);
+        }
+    }
+
+    /// The global default UA changed: re-send the effective UA to every live tab.
+    pub(super) fn ua_refresh_all(&mut self) {
+        let tabs: Vec<String> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.views.get(&t.id).is_some())
+            .map(|t| t.id.clone())
+            .collect();
+        for t in tabs {
+            if let Some((m, p)) = self.ua_step(&t, false) {
+                self.cdp0(&t, &m, p);
+            }
+        }
+    }
+
+    fn set_emulation(&mut self, ids: Vec<String>, req: Option<net::EmuReq>) {
+        for id in ids {
+            let Some(cur) = self.b.tab(&id).map(|t| t.emulation.clone()) else {
+                return self.toast("error", "unknown tab");
+            };
+            let new = match &req {
+                None => None,
+                Some(r) => match net::resolve_emulation(r, cur.as_ref()) {
+                    Ok(e) => Some(e),
+                    Err(e) => return self.toast("error", &e),
+                },
+            };
+            self.b.set_emulation(&id, new.clone());
+            if self.views.get(&id).is_some() {
+                let mut steps = net::emulation_steps(new.as_ref(), false);
+                steps.extend(self.ua_step(&id, false));
+                for (m, p) in steps {
+                    self.cdp0(&id, &m, p);
+                }
+            }
+        }
+    }
+
+    fn set_user_agent(
+        &mut self,
+        scope: UaScope,
+        ids: Option<Vec<String>>,
+        session_id: Option<String>,
+        ua: Option<String>,
+    ) {
+        let ua = match ua.filter(|u| !u.trim().is_empty()).map(|u| valid_ua(&u)) {
+            Some(Err(e)) => return self.toast("error", &e),
+            Some(Ok(u)) => Some(u),
+            None => None,
+        };
+        match scope {
+            UaScope::All => {
+                self.b.settings.user_agent = ua;
+                self.b.dirty = true;
+                self.ua_refresh_all();
+            }
+            UaScope::Tabs => {
+                for id in ids.unwrap_or_default() {
+                    if self.b.tab(&id).is_none() {
+                        return self.toast("error", "unknown tab");
+                    }
+                    let mut c = self.net.conds.get(&id).cloned().unwrap_or(Conds {
+                        preset: "none".into(),
+                        down_kbps: None,
+                        up_kbps: None,
+                        latency_ms: None,
+                        disable_cache: false,
+                        user_agent: None,
+                    });
+                    c.user_agent = ua.clone();
+                    self.net_conditions(c, &id);
+                }
+            }
+            UaScope::Session => {
+                let Some(sid) = session_id else {
+                    return self.toast("error", "session_id is required for scope 'session'");
+                };
+                let old = self
+                    .b
+                    .session(&sid)
+                    .map(|s| (s.user_agent.clone(), s.proxy.clone(), s.profile.clone()));
+                let r = self.b.update_session(&sid, None, None, Some(ua), None);
+                if r.is_ok() {
+                    self.session_net_changed(&sid, old);
+                }
+                self.report(r);
+            }
+        }
+    }
+
+    /// Fetch interception only while some rule applies to this tab (otherwise zero overhead).
+    fn fetch_step(&mut self, tab: &str) -> Option<(String, Value)> {
+        let sess = self
+            .b
+            .tab(tab)
+            .map(|t| t.session_id.clone())
+            .unwrap_or_default();
+        let no_rules = Vec::new();
+        let rules = if self.b.settings.effective().request_rules {
+            &self.net.rules
+        } else {
+            &no_rules
+        };
+        let pats = net::patterns_for(rules, tab, &sess);
+        if pats.is_empty() {
+            return self
+                .net
+                .fetch_on
+                .remove(tab)
+                .then(|| ("Fetch.disable".to_string(), json!({})));
+        }
+        self.net.fetch_on.insert(tab.to_string());
+        let p: Vec<Value> = pats
+            .iter()
+            .map(|p| json!({"urlPattern": p, "requestStage": "Request"}))
+            .collect();
+        Some(("Fetch.enable".to_string(), json!({"patterns": p})))
+    }
+
+    fn net_fetch(&mut self, tab: &str) {
+        if let Some((m, p)) = self.fetch_step(tab) {
+            self.cdp0(tab, &m, p);
+        }
+    }
+
+    fn net_refetch_all(&mut self) {
+        let ids: Vec<String> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.views.get(&t.id).is_some())
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            self.net_fetch(&id);
+        }
+    }
+
+    pub(super) fn net_prune(&mut self) {
+        let b = &self.b;
+        self.net.tabs.retain(|id, _| b.tab(id).is_some());
+        self.net.conds.retain(|id, _| b.tab(id).is_some());
+        // A boot whose view is gone (closed, suspended, dropped) can never finish.
+        let views = &self.views;
+        self.net.boot.retain(|id, _| views.get(id).is_some());
+        self.net.agent.retain(|id| views.get(id).is_some());
+        self.release_parked();
+    }
+
+    pub(super) fn net_fill_state(&self, st: &mut State) {
+        for t in &mut st.tabs {
+            t.net_capture = self.net.tabs.get(&t.id).is_some_and(|n| n.capture);
+            t.net_conditions_active = self.net.conds.get(&t.id).is_some_and(Conds::active);
+            t.net_conditions = self.net.conds.get(&t.id).map(Conds::to_json);
+        }
+        st.net_rules = self.net.rules.clone();
+    }
+
+    // ---------- events ----------
+
+    pub(super) fn cdp_event(&mut self, tab: String, session: String, method: String, json: String) {
+        let Ok(v) = serde_json::from_str::<Value>(&json) else {
+            return;
+        };
+        if self.agent_event(&tab, &session, &method, &v) || !session.is_empty() {
+            return;
+        }
+        if method == "Fetch.requestPaused" {
+            return self.fetch_paused(&tab, &v);
+        }
+        let now = now_ms();
+        let tn = self.net.tabs.entry(tab).or_default();
+        if method.starts_with("Network.") {
+            if !tn.capture {
+                return;
+            }
+            tn.event(&method, &v, now);
+        } else {
+            tn.console_event(&method, &v, now);
+        }
+        if tn.capture && (tn.has_dirty() || !tn.console_out.is_empty()) && self.net.due.is_none() {
+            self.net.due = Some(Instant::now() + Duration::from_millis(250));
+        }
+    }
+
+    /// Send `net_batch` for tabs with capture on (at most every 250 ms).
+    pub(super) fn net_flush(&mut self) {
+        self.net.due = None;
+        let mut out = vec![];
+        for (id, tn) in self.net.tabs.iter_mut() {
+            let entries = tn.take_dirty();
+            let logs = std::mem::take(&mut tn.console_out);
+            if tn.capture && !entries.is_empty() {
+                out.push(json!({"type": "net_batch", "tab_id": id, "entries": entries}));
+            }
+            if tn.capture && !logs.is_empty() {
+                out.push(json!({"type": "console", "tab_id": id, "entries": logs}));
+            }
+        }
+        for m in out {
+            self.send_json(&m);
+        }
+    }
+
+    fn fetch_paused(&mut self, tab: &str, v: &Value) {
+        let (Some(rid), Some(url)) = (v["requestId"].as_str(), v["request"]["url"].as_str()) else {
+            return;
+        };
+        let nid = v["networkId"].as_str().unwrap_or(rid).to_string();
+        let sess = self
+            .b
+            .tab(tab)
+            .map(|t| t.session_id.clone())
+            .unwrap_or_default();
+        let rule = net::rule_for(&self.net.rules, tab, &sess, url).cloned();
+        let capture = self.net.tabs.get(tab).is_some_and(|t| t.capture);
+        let Some(rule) = rule else {
+            return self.cdp0(tab, "Fetch.continueRequest", json!({"requestId": rid}));
+        };
+        match rule.action {
+            Action::Block => {
+                if capture {
+                    self.net
+                        .tabs
+                        .entry(tab.into())
+                        .or_default()
+                        .mark(&nid, false, &rule.id);
+                }
+                self.cdp0(
+                    tab,
+                    "Fetch.failRequest",
+                    json!({"requestId": rid, "errorReason": "BlockedByClient"}),
+                );
+            }
+            Action::Mock {
+                status,
+                headers,
+                body,
+            } => {
+                if capture {
+                    self.net
+                        .tabs
+                        .entry(tab.into())
+                        .or_default()
+                        .mark(&nid, true, &rule.id);
+                }
+                let mut h: Vec<Value> = headers
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                if !headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                {
+                    let json_like = body.trim_start().starts_with(['{', '[']);
+                    h.push(json!({"name": "Content-Type", "value": if json_like { "application/json" } else { "text/plain" }}));
+                }
+                self.cdp0(
+                    tab,
+                    "Fetch.fulfillRequest",
+                    json!({"requestId": rid, "responseCode": status, "responseHeaders": h,
+                           "body": net::b64(body.as_bytes())}),
+                );
+            }
+            Action::ModifyHeaders { set, remove } => {
+                let mut h: Vec<(String, String)> = v["request"]["headers"]
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                h.retain(|(k, _)| {
+                    !remove.iter().any(|r| r.eq_ignore_ascii_case(k))
+                        && !set.iter().any(|(s, _)| s.eq_ignore_ascii_case(k))
+                });
+                h.extend(set);
+                let h: Vec<Value> = h
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                self.cdp0(
+                    tab,
+                    "Fetch.continueRequest",
+                    json!({"requestId": rid, "headers": h}),
+                );
+            }
+            Action::Redirect { url } => {
+                self.cdp0(
+                    tab,
+                    "Fetch.continueRequest",
+                    json!({"requestId": rid, "url": url}),
+                );
+            }
+            Action::Delay { ms } => {
+                let (px, t, r) = (self.proxy.clone(), tab.to_string(), rid.to_string());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(ms.min(30_000)));
+                    let _ = px.send_event(Ev::FetchGo(t, r));
+                });
+            }
+        }
+    }
+
+    pub(super) fn fetch_go(&mut self, tab: &str, rid: &str) {
+        self.cdp0(tab, "Fetch.continueRequest", json!({"requestId": rid}));
+    }
+
+    // ---------- shared operations ----------
+
+    /// Tabs of private (temporary) sessions are never captured, replayed or exported.
+    pub(super) fn is_private_tab(&self, tab: &str) -> bool {
+        self.b
+            .tab(tab)
+            .and_then(|t| self.b.session(&t.session_id))
+            .is_some_and(|s| s.temporary)
+    }
+
+    /// The user takes a tab over or hands it back: nothing they do in between is kept where an agent can read it.
+    pub(super) fn net_forget_tab(&mut self, tab: &str) {
+        if self.net.tabs.get(tab).is_some_and(|t| t.capture) {
+            self.net_capture(tab, false);
+        }
+        if let Some(t) = self.net.tabs.get_mut(tab) {
+            t.clear();
+            t.console.clear();
+        }
+    }
+
+    fn net_capture(&mut self, tab: &str, on: bool) {
+        if on && self.is_private_tab(tab) {
+            return self.toast("error", "Network capture is unavailable in private windows");
+        }
+        self.net.tabs.entry(tab.into()).or_default().capture = on;
+        if self.views.get(tab).is_some() {
+            self.net_apply(tab, false);
+        }
+    }
+
+    /// Request detail (headers, curl, fetch, optional body). Secrets in headers/curl/fetch only if `secrets`.
+    fn net_detail(
+        &mut self,
+        tab: &str,
+        req_id: &str,
+        body: bool,
+        secrets: bool,
+        k: impl FnOnce(&mut App, Result<Value, String>) + 'static,
+    ) {
+        let Some(mut rec) = self.net.tabs.get(tab).and_then(|t| t.get(req_id)).cloned() else {
+            return k(
+                self,
+                Err("no such request (cleared, evicted, or capture was off)".into()),
+            );
+        };
+        if !secrets {
+            rec.req_headers = net::redact(&rec.req_headers);
+            rec.res_headers = net::redact(&rec.res_headers);
+        }
+        let mut v = json!({"entry": rec.e, "req_headers": rec.req_headers, "res_headers": rec.res_headers,
+                           "curl": net::curl(&rec), "fetch": net::fetch_js(&rec)});
+        if let Some(p) = &rec.post {
+            let n = p.char_indices().nth(1_000_000).map_or(p.len(), |x| x.0);
+            v["req_body"] = json!({"text": &p[..n], "truncated": n < p.len()});
+        }
+        if !body || rec.e.failed.is_some() || rec.e.status.is_none() {
+            return k(self, Ok(v));
+        }
+        self.cdp(
+            tab,
+            "Network.getResponseBody",
+            json!({"requestId": req_id}),
+            move |app, r| {
+                match r {
+                    Ok(b) => {
+                        let b64 = b["base64Encoded"].as_bool().unwrap_or(false);
+                        let (s, truncated) = net::cap_body(b["body"].as_str().unwrap_or(""), b64);
+                        v["body"] = if b64 {
+                            json!({"base64": s, "truncated": truncated})
+                        } else {
+                            json!({"text": s, "truncated": truncated})
+                        };
+                    }
+                    Err(e) => v["body_error"] = json!(e),
+                }
+                k(app, Ok(v));
+            },
+        );
+    }
+
+    fn net_har(&mut self, tab: &str, secrets: bool) -> Result<std::path::PathBuf, String> {
+        if self.is_private_tab(tab) {
+            return Err("Network data of private windows can't be exported".into());
+        }
+        let tn = self
+            .net
+            .tabs
+            .get(tab)
+            .ok_or("no network data for this tab")?;
+        let h = net::har(&tn.all(), secrets, env!("CARGO_PKG_VERSION"));
+        let dir = self.views.data_dir.with_file_name("exports");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let short: String = tab.chars().take(8).collect();
+        let path = dir.join(format!("har-{short}-{}.har", now_ms()));
+        let text = serde_json::to_string_pretty(&h).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    fn net_conditions(&mut self, c: Conds, tab: &str) {
+        if c.preset != "custom" && net::preset(&c.preset).is_none() {
+            return self.toast("error", "unknown throttling preset");
+        }
+        let keep = c.active();
+        self.net.conds.insert(tab.to_string(), c);
+        if self.views.get(tab).is_some() {
+            self.net_apply(tab, false);
+        }
+        if !keep {
+            self.net.conds.remove(tab); // the reset was just sent
+        }
+    }
+
+    fn net_rule_upsert(&mut self, rule: NetRule) -> Result<(), String> {
+        net::validate(&rule)?;
+        // Rules are persisted: never scope one to a private window.
+        let private = match &rule.scope {
+            net::Scope::Global => false,
+            net::Scope::Tab { id } => self.is_private_tab(id),
+            net::Scope::Session { id } => self.b.session(id).is_some_and(|s| s.temporary),
+        };
+        if private {
+            return Err("Request rules can't target private windows".into());
+        }
+        self.store.rule_upsert(&rule).map_err(|e| e.to_string())?;
+        match self.net.rules.iter_mut().find(|r| r.id == rule.id) {
+            Some(r) => *r = rule,
+            None => self.net.rules.push(rule),
+        }
+        self.net_refetch_all();
+        Ok(())
+    }
+
+    fn net_rule_delete(&mut self, id: &str) {
+        let _ = self.store.rule_delete(id);
+        self.net.rules.retain(|r| r.id != id);
+        self.net_refetch_all();
+    }
+
+    fn cookie_tab(&self, sid: &str) -> Result<String, String> {
+        let p = self
+            .b
+            .session(sid)
+            .ok_or("unknown session")?
+            .profile
+            .clone();
+        self.views
+            .tab_of_profile(&p)
+            .ok_or_else(|| "Open a tab in this session first".to_string())
+    }
+
+    fn cookies_list(
+        &mut self,
+        sid: &str,
+        url: Option<String>,
+        k: impl FnOnce(&mut App, Result<Value, String>) + 'static,
+    ) {
+        let tab = match self.cookie_tab(sid) {
+            Ok(t) => t,
+            Err(e) => return k(self, Err(e)),
+        };
+        let (m, p) = match url {
+            Some(u) => ("Network.getCookies", json!({"urls": [u]})),
+            None => ("Network.getAllCookies", json!({})),
+        };
+        self.cdp(&tab, m, p, move |app, r| {
+            k(app, r.map(|v| cookies_json(&v)))
+        });
+    }
+
+    /// set (Some) or delete (None) a cookie, then reply with the refreshed list.
+    fn cookie_edit(
+        &mut self,
+        sid: &str,
+        edit: Result<Cookie, (String, String, String)>,
+        k: impl FnOnce(&mut App, Result<Value, String>) + 'static,
+    ) {
+        let tab = match self.cookie_tab(sid) {
+            Ok(t) => t,
+            Err(e) => return k(self, Err(e)),
+        };
+        let (m, p) = match edit {
+            Ok(c) => ("Network.setCookie", c.to_cdp()),
+            Err((name, domain, path)) => (
+                "Network.deleteCookies",
+                json!({"name": name, "domain": domain, "path": path}),
+            ),
+        };
+        let sid = sid.to_string();
+        self.cdp(&tab, m, p, move |app, r| match r {
+            Err(e) => k(app, Err(e)),
+            Ok(_) => app.cookies_list(&sid, None, k),
+        });
+    }
+
+    // ---------- UI commands ----------
+
+    pub(super) fn net_cmd(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::NetCapture { id, on } => self.net_capture(&id, on),
+            Cmd::NetClear { id } => {
+                if let Some(t) = self.net.tabs.get_mut(&id) {
+                    t.clear();
+                }
+            }
+            Cmd::NetGet { id, req_id, body } => {
+                let tab = id.clone();
+                self.net_detail(&id, &req_id, body, true, move |app, r| match r {
+                    Ok(mut v) => {
+                        v["type"] = json!("net_detail");
+                        v["tab_id"] = json!(tab);
+                        app.send_json(&v);
+                    }
+                    Err(e) => app.toast("error", &e),
+                });
+            }
+            Cmd::NetExportHar {
+                id,
+                include_secrets,
+                confirm,
+            } => match if include_secrets && !confirm {
+                Err("Including secrets in a HAR needs confirmation".to_string())
+            } else {
+                self.net_har(&id, include_secrets)
+            } {
+                Ok(p) => self.toast("info", &format!("HAR saved: {}", p.display())),
+                Err(e) => self.toast("error", &e),
+            },
+            Cmd::NetReplay { id, req_id } => {
+                if self.is_private_tab(&id) {
+                    return self.toast("error", "Replay is unavailable in private windows");
+                }
+                let Some(rec) = self.net.tabs.get(&id).and_then(|t| t.get(&req_id)).cloned() else {
+                    return self.toast("error", "no such request");
+                };
+                let expr = format!("{}.then(r=>r.status)", net::fetch_js(&rec));
+                self.cdp(
+                    &id,
+                    "Runtime.evaluate",
+                    json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
+                    |app, r| match r {
+                        Ok(v) if v.get("exceptionDetails").is_none() => {
+                            app.toast("info", "Request replayed")
+                        }
+                        _ => app.toast("error", "Replay failed"),
+                    },
+                );
+            }
+            Cmd::NetConditions {
+                id,
+                preset,
+                down_kbps,
+                up_kbps,
+                latency_ms,
+                disable_cache,
+                user_agent,
+            } => self.net_conditions(
+                Conds {
+                    preset,
+                    down_kbps,
+                    up_kbps,
+                    latency_ms,
+                    disable_cache: disable_cache.unwrap_or(false),
+                    user_agent: user_agent.filter(|u| !u.trim().is_empty()),
+                },
+                &id,
+            ),
+            Cmd::NetRuleUpsert { rule } => {
+                if let Err(e) = self.net_rule_upsert(rule) {
+                    self.toast("error", &e);
+                }
+            }
+            Cmd::NetRuleDelete { rule_id } => self.net_rule_delete(&rule_id),
+            Cmd::NetRuleMove { rule_id, index } => {
+                if let Some(i) = self.net.rules.iter().position(|r| r.id == rule_id) {
+                    let r = self.net.rules.remove(i);
+                    self.net.rules.insert(index.min(self.net.rules.len()), r);
+                    let ids: Vec<String> = self.net.rules.iter().map(|r| r.id.clone()).collect();
+                    let _ = self.store.rules_reorder(&ids);
+                }
+            }
+            Cmd::SetEmulation { ids, emulation } => self.set_emulation(ids, emulation),
+            Cmd::SetUserAgent {
+                scope,
+                ids,
+                session_id,
+                user_agent,
+            } => self.set_user_agent(scope, ids, session_id, user_agent),
+            Cmd::CookiesList { session_id, url } => {
+                let sid = session_id.clone();
+                self.cookies_list(&session_id, url, move |app, r| app.cookies_msg(&sid, r));
+            }
+            Cmd::CookieSet { session_id, cookie } => {
+                let sid = session_id.clone();
+                self.cookie_edit(&session_id, Ok(cookie), move |app, r| {
+                    app.cookies_msg(&sid, r)
+                });
+            }
+            Cmd::CookieDelete {
+                session_id,
+                name,
+                domain,
+                path,
+            } => {
+                let sid = session_id.clone();
+                self.cookie_edit(&session_id, Err((name, domain, path)), move |app, r| {
+                    app.cookies_msg(&sid, r)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn cookies_msg(&self, sid: &str, r: Result<Value, String>) {
+        match r {
+            Ok(c) => self.send_json(&json!({"type": "cookies", "session_id": sid, "cookies": c})),
+            Err(e) => self.toast("error", &e),
+        }
+    }
+
+    // ---------- automation ----------
+
+    pub(super) fn auto_net(&mut self, n: Net, tx: Reply) {
+        let known = |app: &App, id: &str| app.b.tab(id).is_some();
+        // The switches in Settings hold for agents too.
+        let d = self.b.settings.effective();
+        let off = match &n {
+            Net::CookiesList { .. } | Net::CookieSet { .. } | Net::CookieDelete { .. } => {
+                (!d.cookie_tools).then_some("Cookie tools")
+            }
+            Net::RuleList {} | Net::RuleAdd { .. } => (!d.request_rules).then_some("Request rules"),
+            Net::List { .. } | Net::Get { .. } | Net::ExportHar { .. } => {
+                (!d.network_console_panels).then_some("Network tools")
+            }
+            _ => None,
+        };
+        if let Some(name) = off {
+            return reply(
+                &tx,
+                json!({"ok": false, "error": format!("{name} are off. The user can turn them on in Flux: Settings > Developer")}),
+            );
+        }
+        match n {
+            Net::List {
+                id,
+                text,
+                rtype,
+                status,
+                domain,
+                method,
+                limit,
+            } => {
+                if !known(self, &id) {
+                    return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
+                }
+                let f = Filter {
+                    text,
+                    rtype,
+                    status,
+                    domain,
+                    method,
+                };
+                let tn = self.net.tabs.get(&id);
+                let rows: Vec<Value> = tn
+                    .map(|t| t.list(&f, limit.unwrap_or(50).clamp(1, 500)))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| json!(r.e))
+                    .collect();
+                reply(
+                    &tx,
+                    json!({"ok": true, "capture": tn.is_some_and(|t| t.capture),
+                           "total": tn.map_or(0, |t| t.len()), "entries": rows}),
+                );
+            }
+            Net::Get {
+                id,
+                req_id,
+                body,
+                include_secrets,
+            } => {
+                self.net_detail(&id, &req_id, body, include_secrets, move |_, r| match r {
+                    Ok(mut v) => {
+                        v["ok"] = json!(true);
+                        reply(&tx, v)
+                    }
+                    Err(e) => reply(&tx, json!({"ok": false, "error": e})),
+                });
+            }
+            Net::ExportHar {
+                id,
+                include_secrets,
+            } => reply(
+                &tx,
+                match self.net_har(&id, include_secrets) {
+                    Ok(p) => json!({"ok": true, "path": p}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+            ),
+            Net::RuleList {} => reply(&tx, json!({"ok": true, "rules": self.net.rules})),
+            Net::RuleAdd { mut rule } => {
+                if rule.get("id").is_none() {
+                    rule["id"] = json!(new_id());
+                }
+                if rule.get("enabled").is_none() {
+                    rule["enabled"] = json!(true);
+                }
+                let r = serde_json::from_value::<NetRule>(rule)
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| self.net_rule_upsert(r.clone()).map(|_| r.id));
+                self.touch();
+                reply(
+                    &tx,
+                    match r {
+                        Ok(id) => json!({"ok": true, "rule_id": id}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    },
+                );
+            }
+            Net::Console { id, level, limit } => {
+                if !known(self, &id) {
+                    return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
+                }
+                let all: Vec<_> = self
+                    .net
+                    .tabs
+                    .get(&id)
+                    .map(|t| t.console.iter().cloned().collect())
+                    .unwrap_or_default();
+                let mut v: Vec<_> = all
+                    .into_iter()
+                    .filter(|m| level.as_deref().is_none_or(|l| l == m.level))
+                    .collect();
+                let n = limit.unwrap_or(50).clamp(1, 500);
+                v.drain(..v.len().saturating_sub(n));
+                reply(&tx, json!({"ok": true, "logs": v}));
+            }
+            Net::CookiesList { session_id, url } => {
+                self.cookies_list(&session_id, url, move |_, r| {
+                    reply(
+                        &tx,
+                        match r {
+                            Ok(c) => json!({"ok": true, "cookies": c}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        },
+                    )
+                });
+            }
+            Net::CookieSet { session_id, cookie } => {
+                self.cookie_edit(&session_id, Ok(cookie), move |_, r| {
+                    reply(
+                        &tx,
+                        r.map_or_else(
+                            |e| json!({"ok": false, "error": e}),
+                            |_| json!({"ok": true}),
+                        ),
+                    )
+                });
+            }
+            Net::CookieDelete {
+                session_id,
+                name,
+                domain,
+                path,
+            } => {
+                self.cookie_edit(&session_id, Err((name, domain, path)), move |_, r| {
+                    reply(
+                        &tx,
+                        r.map_or_else(
+                            |e| json!({"ok": false, "error": e}),
+                            |_| json!({"ok": true}),
+                        ),
+                    )
+                });
+            }
+            Net::Info { id } => self.agent_info(&id, tx),
+            Net::Refs { id, doc } => self.agent_refs(&id, doc, &tx),
+            Net::Dialog { id, action, text } => self.agent_dialog(&id, &action, text, tx),
+            Net::Cdp {
+                id,
+                session,
+                method,
+                params,
+            } => {
+                if !cdp_allowed(&method) {
+                    return reply(&tx, json!({"ok": false, "error": "cdp method not allowed"}));
+                }
+                if !self.ensure_live(&id) {
+                    return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
+                }
+                if method.starts_with("Input.") && self.b.active_tab_id.as_deref() != Some(&id) {
+                    self.b.activate(&id, now_ms());
+                    self.finish();
+                }
+                self.agent_prepare(&id);
+                if let Some(why) = self.net.agent.block(&id, &tx) {
+                    return reply(&tx, json!({"ok": false, "error": why}));
+                }
+                self.cdp_in(&id, &session, &method, params, move |_, r| {
+                    reply(
+                        &tx,
+                        match r {
+                            Ok(v) => json!({"ok": true, "result": v}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        },
+                    )
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_generation_is_not_alive() {
+        let mut n = NetState::default();
+        let boot = |gen, url: Option<&str>| Boot {
+            gen,
+            url: url.map(String::from),
+            deadline: Instant::now(),
+        };
+        n.boot.insert("t".into(), boot(1, Some("http://x/")));
+        assert!(n.alive("t", 1) && n.booting("t"));
+        n.boot.insert("t".into(), boot(2, None)); // view recreated
+        assert!(!n.alive("t", 1) && n.alive("t", 2) && !n.booting("t"));
+        n.boot.remove("t"); // view destroyed / finished
+        assert!(!n.alive("t", 2) && n.boot_due().is_none());
+    }
+}

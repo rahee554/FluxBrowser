@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
+<title>Download Flux Browser</title>
+<meta name="description" content="Get Flux Browser for 64-bit Windows 10 and 11, or build it from source.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flux Browser">
+<meta property="og:title" content="Download Flux Browser">
+<meta property="og:description" content="Get Flux Browser for 64-bit Windows 10 and 11, or build it from source.">
+<meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo.svg" alt="" width="28" height="28"><span>flux <i>browser</i></span></a>
+<nav aria-label="Main"><a href="index.html">Overview</a><a href="developers.html">Developers</a><a href="shortcuts.html">Shortcuts</a><a href="privacy.html">Privacy</a><a href="https://github.com/rahee554/FluxBrowser">GitHub</a><a class="get" href="download.html" aria-current="page">Download</a></nav>
+</div></header>
+<main id="main">
+<div class="wrap narrow page">
+<h1>Download Flux</h1>
+<p class="lead">Version 0.1, for 64-bit Windows 10 and 11.</p>
+<div class="actions"><a class="btn" href="https://github.com/rahee554/FluxBrowser/releases/latest">Get the latest release</a></div>
+<h2>Install</h2>
+<ol>
+<li>Download <code>FluxBrowserSetup</code> from the release. The zip is the same program without an installer.</li>
+<li>Windows SmartScreen warns because the file is not code-signed yet. Compare its SHA-256 checksum with <code>SHA256SUMS.txt</code> in the release, then choose More info, Run anyway.</li>
+<li>Flux installs for your account only and needs no administrator rights.</li>
+</ol>
+<p>Flux does not update itself yet. A new version installs over the old one and keeps your tabs and settings.</p>
+<h2>What you need</h2>
+<ul>
+<li>64-bit Windows 10 or 11. The glass look needs Windows 11 22H2 or later.</li>
+<li>The Microsoft Edge WebView2 runtime. Windows 11 has it. On Windows 10, <a href="https://developer.microsoft.com/microsoft-edge/webview2/">get it from Microsoft</a> if it is missing.</li>
+</ul>
+<h2>Build it yourself</h2>
+<p>You need Rust (stable, MSVC) and Node.js 20 or later.</p>
+<pre tabindex="0"><code>git clone https://github.com/rahee554/FluxBrowser
+cd FluxBrowser
+scripts\setup.ps1
+scripts\dev.ps1</code></pre>
+</div>
+</main>
+<footer><div class="wrap">
+<p>Flux Browser. Open source under the MIT or Apache-2.0 licence.</p>
+<p><a href="https://github.com/rahee554/FluxBrowser">Source code</a> <a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a> <a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a> <a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a> <a href="privacy.html">Privacy</a></p>
+</div></footer>
+</body>
+</html>

@@ -1,0 +1,1539 @@
+//! Narrow WebView2 / Win32 adapter: everything wry does not expose.
+use crate::{model::LoadError, Ev, PageMenu};
+use std::os::windows::ffi::OsStrExt;
+use tao::event_loop::EventLoopProxy;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+};
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
+};
+use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::Com::{
+    STATFLAG_NONAME, STATSTG, STGM_CREATE, STGM_SHARE_DENY_WRITE, STGM_WRITE, STREAM_SEEK_SET,
+};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, SHCreateMemStream, SHCreateStreamOnFileW, SetWindowSubclass,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, IsZoomed, SetWindowPos, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
+};
+use windows_core::Interface;
+use wry::{WebView, WebViewExtWindows};
+
+/// Pure accelerator map (virtual key + modifiers -> action). Unit-tested.
+pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
+    const TABS: [&str; 9] = [
+        "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9",
+    ];
+    // Same keys as Chrome and Edge. `ui/src/lib/shortcuts.ts` shows them and must list the same ids.
+    Some(match (vk, ctrl, shift, alt) {
+        // Tabs
+        (0x54 | 0x4E, true, false, false) => "new_tab", // Ctrl+T, Ctrl+N (one window: a new tab)
+        (0x54, true, true, false) => "reopen_closed",   // Ctrl+Shift+T
+        (0x57 | 0x73, true, false, false) => "close_tab", // Ctrl+W, Ctrl+F4
+        (0x57, true, true, false) => "close_window",    // Ctrl+Shift+W
+        (0x09 | 0x22, true, false, false) => "next_tab", // Ctrl+Tab, Ctrl+PageDown
+        (0x09, true, true, false) | (0x21, true, false, false) => "prev_tab", // Ctrl+Shift+Tab, Ctrl+PageUp
+        (k @ 0x31..=0x39, true, false, false) => TABS[(k - 0x31) as usize],   // Ctrl+1..9
+        (k @ 0x61..=0x69, true, false, false) => TABS[(k - 0x61) as usize], // the same on the number pad
+        (0x4E, true, true, false) => "new_temp",                            // Ctrl+Shift+N
+        (0x53, true, true, false) => "new_same",                            // Ctrl+Shift+S
+        (0x4B, true, true, false) => "duplicate",                           // Ctrl+Shift+K
+        (0x50, true, true, false) => "pin",                                 // Ctrl+Shift+P
+        (0x4D, true, false, false) => "mute",                               // Ctrl+M
+        (0x21, true, true, false) => "move_left",                           // Ctrl+Shift+PageUp
+        (0x22, true, true, false) => "move_right",                          // Ctrl+Shift+PageDown
+        (0x47, true, true, false) => "new_group",                           // Ctrl+Shift+G
+        (0x41, true, true, false) => "search_tabs",                         // Ctrl+Shift+A
+        // Address and navigation
+        (0x4C, true, false, false) | (0x44, false, false, true) => "focus_address", // Ctrl+L, Alt+D
+        (0x4B | 0x45, true, false, false) | (0xAA, false, false, false) => "focus_search", // Ctrl+K, Ctrl+E
+        (0x75, false, false, false) => "cycle_focus",                                      // F6
+        (0x25, false, false, true) | (0xA6, false, false, false) => "back", // Alt+Left, Back key
+        (0x27, false, false, true) | (0xA7, false, false, false) => "forward", // Alt+Right, Forward key
+        (0x24, false, false, true) | (0xAC, false, false, false) => "home",    // Alt+Home
+        (0x52, true, false, false) | (0x74 | 0xA8, false, false, false) => "reload", // Ctrl+R, F5
+        (0x52, true, true, false) | (0x74, true, false, false) | (0x74, false, true, false) => {
+            "hard_reload" // Ctrl+Shift+R, Ctrl+F5, Shift+F5
+        }
+        // Page
+        (0x46, true, false, false) => "find", // Ctrl+F
+        (0x72, false, false, false) | (0x47, true, false, false) => "find_next", // F3, Ctrl+G
+        (0x72, false, true, false) => "find_prev", // Shift+F3
+        (0x50, true, false, false) => "print", // Ctrl+P
+        (0x53, true, false, false) => "save_page", // Ctrl+S
+        (0x55, true, false, false) => "view_source", // Ctrl+U
+        (0xBB | 0x6B, true, _, false) => "zoom_in", // Ctrl+= / Ctrl++
+        (0xBD | 0x6D, true, _, false) => "zoom_out", // Ctrl+-
+        (0x30 | 0x60, true, false, false) => "zoom_reset", // Ctrl+0
+        // Library
+        (0x44, true, false, false) => "bookmark", // Ctrl+D
+        (0x42, true, true, false) => "toggle_bookmarks_bar", // Ctrl+Shift+B
+        (0x4F, true, true, false) => "bookmarks", // Ctrl+Shift+O
+        (0x48, true, false, false) => "history",  // Ctrl+H
+        (0x4A, true, false, false) => "downloads", // Ctrl+J
+        (0x2E, true, true, false) => "clear_data", // Ctrl+Shift+Delete
+        // Browser
+        (0x7A, false, false, false) => "fullscreen", // F11
+        (0x1B, false, true, false) => "task_manager", // Shift+Esc
+        (0x46, false, false, true) => "menu",        // Alt+F
+        (0xBC, true, false, false) => "settings",    // Ctrl+,
+        (0xBF, true, false, false) | (0x70, false, false, false) => "shortcuts", // Ctrl+/, F1
+        // Developer Mode (ignored by the UI while it is off)
+        (0x45, true, true, false) => "toggle_dock", // Ctrl+Shift+E
+        (0x4D, true, true, false) => "device_mode", // Ctrl+Shift+M
+        _ => return None,
+    })
+}
+
+fn down(vk: i32) -> bool {
+    // SAFETY: GetKeyState reads the calling thread's keyboard state for one virtual-key code. It takes no
+    // pointers and has no other preconditions; it is called only from the UI thread.
+    unsafe { GetKeyState(vk) < 0 }
+}
+
+/// Browser shortcuts for one view. The chrome and the pages share this, so a key does the same thing
+/// wherever the focus is. A key handled here never reaches the document.
+fn hook_keys(
+    controller: &ICoreWebView2Controller,
+    proxy: EventLoopProxy<Ev>,
+    chrome: bool,
+) -> windows_core::Result<()> {
+    let mut token = 0i64;
+    // SAFETY: `controller` is a live COM reference borrowed for this call on the UI thread. `kind`, `vk` and
+    // `token` are live out-params; the handler owns the proxy it captures.
+    unsafe {
+        controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let (ctrl, shift, alt) = (
+                    down(VK_CONTROL.0 as i32),
+                    down(VK_SHIFT.0 as i32),
+                    down(VK_MENU.0 as i32),
+                );
+                // F12 / Ctrl+Shift+I, J, C: WebView2's own while a page has focus, ours while the chrome has
+                // it, and nothing at all while DevTools are off.
+                if vk == 0x7B || (matches!(vk, 0x49 | 0x4A | 0x43) && ctrl && shift) {
+                    if chrome && devtools_allowed() {
+                        let _ = proxy.send_event(Ev::Shortcut("devtools"));
+                    }
+                    if chrome || !devtools_allowed() {
+                        args.SetHandled(true)?;
+                    }
+                    return Ok(());
+                }
+                if let Some(a) = map_shortcut(vk, ctrl, shift, alt) {
+                    args.SetHandled(true)?;
+                    let _ = proxy.send_event(Ev::Shortcut(a));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
+/// Hook accelerators, URL/history/favicon/crash events on a page webview (never gives it IPC).
+pub fn hook_page(
+    view: &WebView,
+    tab: String,
+    proxy: EventLoopProxy<Ev>,
+) -> windows_core::Result<()> {
+    let controller = view.controller();
+    let mut token = 0i64;
+    // SAFETY: `controller` is a COM reference owned by this function, obtained from `view`, which is borrowed
+    // for the whole call. Out-params (`token`, `kind`, `vk`, `s`, `b`, `f`) are live locals of the
+    // type each API expects. Every handler closure captures only owned values (moved clones of
+    // EventLoopProxy/String), so no Rust borrow is referenced after this block returns. COM calls
+    // are made on the UI thread that created the WebView2 controller.
+    unsafe {
+        hook_keys(&controller, proxy.clone(), false)?;
+        // Id of the navigation that began last. Rc: all handlers run on this thread.
+        let latest = std::rc::Rc::new(std::cell::Cell::new(0u64));
+
+        let wv = controller.CoreWebView2()?;
+        let (p, t) = (proxy.clone(), tab.clone());
+        wv.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |wv, _| {
+                if let Some(wv) = wv {
+                    let mut s = windows::core::PWSTR::null();
+                    wv.Source(&mut s)?;
+                    let _ = p.send_event(Ev::Url(t.clone(), take_pwstr(s)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
+            let (p, t) = (proxy.clone(), tab.clone());
+            let latest = latest.clone();
+            wv2.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, args| {
+                    let mut id = 0u64;
+                    if let Some(a) = args {
+                        a.NavigationId(&mut id)?;
+                    }
+                    if id == latest.get() {
+                        let _ = p.send_event(Ev::Ready(t.clone()));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        let (p, t) = (proxy.clone(), tab.clone());
+        wv.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |wv, _| {
+                if let Some(wv) = wv {
+                    let (mut b, mut f) = (windows_core::BOOL(0), windows_core::BOOL(0));
+                    wv.CanGoBack(&mut b)?;
+                    wv.CanGoForward(&mut f)?;
+                    let _ = p.send_event(Ev::Nav(t.clone(), b.as_bool(), f.as_bool()));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let (p, t) = (proxy.clone(), tab.clone());
+        wv.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut k = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+                    args.ProcessFailedKind(&mut k)?;
+                    if k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        || k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    {
+                        let _ = p.send_event(Ev::Crashed(t.clone()));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // Best effort: an older WebView2 runtime without one of these still browses.
+        hook_loads(&wv, &tab, &proxy, latest)?;
+        let _ = hook_audio(&wv, &tab, &proxy);
+        let (p, t) = (proxy.clone(), tab.clone());
+        let _ = wv.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = p.send_event(Ev::CloseTab(t.clone()));
+                Ok(())
+            })),
+            &mut token,
+        );
+        hook_ext_pages(&wv, &tab, &proxy);
+        let _ = hook_fullscreen(&wv, &tab, &proxy);
+        let _ = hook_find(&wv, &tab, &proxy);
+        if let Err(e) = hook_page_menu(&wv, &tab, &proxy) {
+            tracing::warn!("page context menu hook failed: {e}");
+        }
+        if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
+            let (p, t) = (proxy, tab);
+            wv15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |wv, _| {
+                    if let Some(wv) = wv {
+                        if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
+                            let mut s = windows::core::PWSTR::null();
+                            wv15.FaviconUri(&mut s)?;
+                            let u = take_pwstr(s);
+                            let _ = p.send_event(Ev::Favicon(
+                                t.clone(),
+                                if u.is_empty() { None } else { Some(u) },
+                            ));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A page of an extension opens another page of the same extension. We navigate the new tab ourselves, which
+/// skips Chromium's check that a website cannot open extension pages, so the opener is checked here.
+/// (A worker is reported as the page in front: see `ext::worker`.)
+fn hook_ext_pages(wv: &ICoreWebView2, tab: &str, proxy: &EventLoopProxy<Ev>) {
+    let (p, t) = (proxy.clone(), tab.to_string());
+    let mut token = 0i64;
+    // SAFETY: COM calls on the UI thread with a live `wv`; the closure owns what it uses and `pwstr` frees
+    // the strings WebView2 allocates.
+    unsafe {
+        let _ = wv.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let url = pwstr(|s| a.Uri(s));
+                // With a key it came from a worker: `Ev::NewWindow` handles it.
+                if !url.starts_with("chrome-extension://") || url.contains(crate::ext::worker::MARK)
+                {
+                    return Ok(());
+                }
+                let from = a
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()?
+                    .OriginalSourceFrameInfo()?;
+                if same_extension(&pwstr(|s| from.Source(s)), &url) {
+                    let _ = p.send_event(Ev::ExtPage(t.clone(), url));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+/// Both addresses are pages of one extension.
+fn same_extension(a: &str, b: &str) -> bool {
+    let id = |u: &str| {
+        Some(
+            u.strip_prefix("chrome-extension://")?
+                .split('/')
+                .next()?
+                .to_string(),
+        )
+    };
+    id(a).is_some_and(|x| crate::ext::crx::valid_id(&x) && Some(x) == id(b))
+}
+
+/// What a failed main-document navigation means for the tab (`None` = not our error page: cancelled,
+/// certificate errors keep WebView2's interstitial, anything the server answered including downloads).
+/// `online` is asked only for a DNS failure.
+pub fn load_error(
+    status: COREWEBVIEW2_WEB_ERROR_STATUS,
+    http_status: i32,
+    online: impl FnOnce() -> bool,
+) -> Option<LoadError> {
+    if http_status != 0 {
+        return None;
+    }
+    Some(match status {
+        // Aborted: replaced by another navigation, stopped, or turned into a download.
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED => return None,
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => LoadError::Offline,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => {
+            if online() {
+                LoadError::NotFound
+            } else {
+                LoadError::Offline
+            }
+        }
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => LoadError::Refused,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => LoadError::Timeout,
+        _ => LoadError::Failed,
+    })
+}
+
+/// Windows' own connectivity verdict (NCSI). Unknown counts as online.
+fn has_internet() -> bool {
+    // SAFETY: standard in-process COM creation on the UI thread (COM is initialised there by WebView2);
+    // both calls have no pointer arguments of ours and the interface is released on drop.
+    unsafe {
+        CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL)
+            .and_then(|m| m.IsConnectedToInternet())
+            .map_or(true, |c| c.as_bool())
+    }
+}
+
+/// The end of a page load, and `Tab.error`: a new navigation clears it, a failed one sets it. Only the latest navigation
+/// (`latest`, its id) counts: the end of a page that was already replaced must not bring its address back.
+fn hook_loads(
+    wv: &ICoreWebView2,
+    tab: &str,
+    px: &EventLoopProxy<Ev>,
+    latest: std::rc::Rc<std::cell::Cell<u64>>,
+) -> windows_core::Result<()> {
+    let (p1, t1, l1) = (px.clone(), tab.to_string(), latest.clone());
+    let (p2, t2) = (px.clone(), tab.to_string());
+    let mut tk = 0i64;
+    // SAFETY: `wv` is a live COM reference on the UI thread; out-params are live locals and the handlers
+    // own what they capture (the Rc is only touched on this thread).
+    unsafe {
+        wv.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut id = 0u64;
+                    args.NavigationId(&mut id)?;
+                    l1.set(id);
+                    let _ = p1.send_event(Ev::LoadError(t1.clone(), None));
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )?;
+        wv.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else {
+                    return Ok(());
+                };
+                let (mut id, mut ok) = (0u64, windows_core::BOOL(0));
+                args.NavigationId(&mut id)?;
+                args.IsSuccess(&mut ok)?;
+                if id != latest.get() {
+                    return Ok(());
+                }
+                let mut s = windows::core::PWSTR::null();
+                wv.Source(&mut s)?;
+                let done = Ev::Load(t2.clone(), false, take_pwstr(s));
+                if ok.as_bool() {
+                    let _ = p2.send_event(done);
+                    return Ok(());
+                }
+                let mut st = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                args.WebErrorStatus(&mut st)?;
+                let mut http = 0i32;
+                if let Ok(a2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                    let _ = a2.HttpStatusCode(&mut http);
+                }
+                if let Some(e) = load_error(st, http, has_internet) {
+                    tracing::info!("page load failed: status {}", st.0);
+                    let _ = p2.send_event(done);
+                    let _ = p2.send_event(Ev::LoadError(t2.clone(), Some(e)));
+                } else {
+                    let _ = p2.send_event(done);
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+/// Sound state of a tab (speaker icon, mute).
+fn hook_audio(wv: &ICoreWebView2, tab: &str, px: &EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    fn report(wv: Option<ICoreWebView2>, p: &EventLoopProxy<Ev>, t: &str) {
+        let Some(w8) = wv.and_then(|w| w.cast::<ICoreWebView2_8>().ok()) else {
+            return;
+        };
+        let (mut on, mut muted) = (windows_core::BOOL(0), windows_core::BOOL(0));
+        // SAFETY: `w8` is an owned COM reference used on the UI thread; both BOOLs are live out-params.
+        unsafe {
+            let _ = w8.IsDocumentPlayingAudio(&mut on);
+            let _ = w8.IsMuted(&mut muted);
+        }
+        let _ = p.send_event(Ev::Audio(t.to_string(), on.as_bool(), muted.as_bool()));
+    }
+    let w8: ICoreWebView2_8 = wv.cast()?;
+    let mut tk = 0i64;
+    let (p1, t1, p2, t2) = (px.clone(), tab.to_string(), px.clone(), tab.to_string());
+    // SAFETY: `w8` is an owned COM reference on the UI thread, `tk` is a live out-param and the handlers
+    // own everything they capture.
+    unsafe {
+        w8.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |wv, _| {
+                report(wv, &p1, &t1);
+                Ok(())
+            })),
+            &mut tk,
+        )?;
+        w8.add_IsMutedChanged(
+            &IsMutedChangedEventHandler::create(Box::new(move |wv, _| {
+                report(wv, &p2, &t2);
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+/// A page (video) asked for the whole screen: WebView2 only fills its own area, the app does the rest.
+fn hook_fullscreen(
+    wv: &ICoreWebView2,
+    tab: &str,
+    px: &EventLoopProxy<Ev>,
+) -> windows_core::Result<()> {
+    let (p, t, mut tk) = (px.clone(), tab.to_string(), 0i64);
+    // SAFETY: `wv` is a live COM reference on the UI thread; `tk` and `b` are live out-params and the
+    // handler owns everything it captures.
+    unsafe {
+        wv.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |wv, _| {
+                if let Some(wv) = wv {
+                    let mut b = windows_core::BOOL(0);
+                    wv.ContainsFullScreenElement(&mut b)?;
+                    let _ = p.send_event(Ev::PageFull(t.clone(), b.as_bool()));
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+fn find_of(wv: &ICoreWebView2) -> windows_core::Result<ICoreWebView2Find> {
+    // SAFETY: checked QueryInterface on a live COM reference; Find() returns an owned interface.
+    unsafe { wv.cast::<ICoreWebView2_28>()?.Find() }
+}
+
+fn hook_find(wv: &ICoreWebView2, tab: &str, px: &EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    fn report(f: Option<ICoreWebView2Find>, p: &EventLoopProxy<Ev>, t: &str) {
+        let Some(f) = f else { return };
+        let (mut i, mut n) = (-1i32, 0i32);
+        // SAFETY: `f` is the owned find object of a live view on the UI thread; `i` and `n` are out-params.
+        unsafe {
+            let _ = f.ActiveMatchIndex(&mut i);
+            let _ = f.MatchCount(&mut n);
+        }
+        let _ = p.send_event(Ev::Found(t.to_string(), i, n));
+    }
+    let f = find_of(wv)?;
+    let mut tk = 0i64;
+    let (p1, t1, p2, t2) = (px.clone(), tab.to_string(), px.clone(), tab.to_string());
+    // SAFETY: as in `hook_audio`.
+    unsafe {
+        f.add_MatchCountChanged(
+            &FindMatchCountChangedEventHandler::create(Box::new(move |f, _| {
+                report(f, &p1, &t1);
+                Ok(())
+            })),
+            &mut tk,
+        )?;
+        f.add_ActiveMatchIndexChanged(
+            &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |f, _| {
+                report(f, &p2, &t2);
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+/// Highlight every match of `text` (no WebView2 dialog: the find bar is ours).
+pub fn find_start(view: &WebView, text: &str) -> windows_core::Result<()> {
+    let f = find_of(&view.webview())?;
+    // SAFETY: owned COM references on the UI thread; the HSTRING outlives the synchronous call and COM
+    // keeps its own reference to the completion handler.
+    unsafe {
+        let env: ICoreWebView2Environment15 = view.environment().cast()?;
+        let o = env.CreateFindOptions()?;
+        o.SetFindTerm(&windows::core::HSTRING::from(text))?;
+        o.SetShouldHighlightAllMatches(true)?;
+        o.SetSuppressDefaultFindDialog(true)?;
+        f.Start(&o, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
+    }
+}
+
+pub fn find_step(view: &WebView, forward: bool) -> windows_core::Result<()> {
+    let f = find_of(&view.webview())?;
+    // SAFETY: owned COM reference on the UI thread, no pointers passed.
+    unsafe {
+        if forward {
+            f.FindNext()
+        } else {
+            f.FindPrevious()
+        }
+    }
+}
+
+pub fn find_stop(view: &WebView) {
+    if let Ok(f) = find_of(&view.webview()) {
+        // SAFETY: owned COM reference on the UI thread, no pointers passed.
+        let _ = unsafe { f.Stop() };
+    }
+}
+
+pub fn set_muted(view: &WebView, muted: bool) -> windows_core::Result<()> {
+    // SAFETY: checked QueryInterface; a synchronous call on the UI thread with a plain bool.
+    unsafe { view.webview().cast::<ICoreWebView2_8>()?.SetIsMuted(muted) }
+}
+
+/// The system "Save as" dialog for the page.
+pub fn save_as(view: &WebView) -> windows_core::Result<()> {
+    // SAFETY: checked QueryInterface; COM keeps its own reference to the completion handler.
+    unsafe {
+        view.webview().cast::<ICoreWebView2_25>()?.ShowSaveAsUI(
+            &ShowSaveAsUICompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )
+    }
+}
+
+/// Keep the user's mouse and keyboard away from a page (or let them back in). Input an agent sends goes to the page
+/// itself, not through this window, so it still works.
+pub fn lock_input(view: &WebView, locked: bool) {
+    let mut hwnd = HWND::default();
+    // SAFETY: `hwnd` is a live out-param; it receives wry's container window, which lives as long as `view`.
+    // EnableWindow only changes whether that window of ours takes input.
+    unsafe {
+        if view.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+            let _ = EnableWindow(hwnd, !locked);
+        }
+    }
+}
+
+/// Is a process with this id still running?
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: the handle is checked, used for one zero-timeout wait and closed once.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return false;
+        };
+        let ended = WaitForSingleObject(h, 0) == windows::Win32::Foundation::WAIT_OBJECT_0;
+        let _ = CloseHandle(h);
+        !ended
+    }
+}
+
+/// Cut `holes` (physical px relative to the page: x, y, w, h, corner radius) out of the page's window, so
+/// the chrome below shows through and gets the mouse there. An empty list restores the full window.
+pub fn cut_holes(view: &WebView, holes: &[[i32; 5]]) {
+    let mut hwnd = HWND::default();
+    // SAFETY: `hwnd` is a live out-param; it receives wry's container window, which lives as long as `view`.
+    // Every region made here is owned by this function: the hole regions are deleted after use, and `full`
+    // is handed to the system by a successful SetWindowRgn (and deleted by us when that fails).
+    unsafe {
+        if view.controller().ParentWindow(&mut hwnd).is_err() || hwnd.is_invalid() {
+            return;
+        }
+        if holes.is_empty() {
+            SetWindowRgn(hwnd, None, true);
+            return;
+        }
+        // Larger than any window: Windows clips the region to the window itself.
+        let full = CreateRectRgn(0, 0, 32_000, 32_000);
+        for &[x, y, w, h, r] in holes {
+            // The right and bottom edges of a rounded region are exclusive by one more pixel.
+            let hole = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, r * 2, r * 2);
+            CombineRgn(Some(full), Some(full), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+        }
+        if SetWindowRgn(hwnd, Some(full), true) == 0 {
+            let _ = DeleteObject(full.into());
+        }
+    }
+}
+
+fn pwstr(f: impl FnOnce(*mut windows::core::PWSTR) -> windows_core::Result<()>) -> String {
+    let mut s = windows::core::PWSTR::null();
+    if f(&mut s).is_err() {
+        return String::new();
+    }
+    take_pwstr(s)
+}
+
+fn flag(f: impl FnOnce(*mut windows_core::BOOL) -> windows_core::Result<()>) -> bool {
+    let mut b = windows_core::BOOL(0);
+    f(&mut b).is_ok() && b.as_bool()
+}
+
+/// First line of a selection, shortened for a menu label.
+fn menu_text(sel: &str) -> String {
+    let one = sel.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 30 {
+        format!("{}…", one.chars().take(30).collect::<String>())
+    } else {
+        one
+    }
+}
+
+/// WebView2's own page menu stays (Back, Save as, Copy, spelling, Inspect while DevTools are on), completed with what
+/// Chrome and Edge have: links and images open in tabs, a search for selected text, and the page source. Items that
+/// lead nowhere in this browser are left out. Ours act in Rust: the page never learns about them.
+fn hook_page_menu(
+    wv: &ICoreWebView2,
+    tab: &str,
+    px: &EventLoopProxy<Ev>,
+) -> windows_core::Result<()> {
+    let w11: ICoreWebView2_11 = wv.cast()?;
+    let (px, tab, mut tk) = (px.clone(), tab.to_string(), 0i64);
+    // SAFETY: COM references are owned or valid for the callback they arrive in, on the UI thread. Out-params
+    // are live locals, `take_pwstr` frees returned strings, and the HSTRING labels outlive the synchronous
+    // CreateContextMenuItem calls. The item handlers own what they capture.
+    unsafe {
+        w11.add_ContextMenuRequested(
+            &ContextMenuRequestedEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else {
+                    return Ok(());
+                };
+                let env: ICoreWebView2Environment9 =
+                    wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+                let (items, target) = (args.MenuItems()?, args.ContextMenuTarget()?);
+                let count = || {
+                    let mut n = 0u32;
+                    items.Count(&mut n).map(|()| n)
+                };
+                let name = |i: u32| {
+                    let it = items.GetValueAtIndex(i)?;
+                    let mut k = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+                    it.Kind(&mut k)?;
+                    windows_core::Result::Ok((pwstr(|s| it.Name(s)), k))
+                };
+                for i in (0..count()?).rev() {
+                    let (n, k) = name(i)?;
+                    let useless = match n.as_str() {
+                        "openLinkInNewWindow" => true, // there is one window: it would be a tab as well
+                        "moreTools" => true,
+                        // Edge's "Import passwords". "Writing direction" has the same name, as a submenu.
+                        "other" => k == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                        _ => false,
+                    };
+                    if useless {
+                        items.RemoveValueAtIndex(i)?;
+                    }
+                }
+                // Position of a native item, or the end.
+                let at = |want: &str| -> windows_core::Result<u32> {
+                    let n = count()?;
+                    for i in 0..n {
+                        if name(i)?.0 == want {
+                            return Ok(i);
+                        }
+                    }
+                    Ok(n)
+                };
+                let line = |at: u32| -> windows_core::Result<()> {
+                    let sep = env.CreateContextMenuItem(
+                        &windows::core::HSTRING::new(),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+                    )?;
+                    items.InsertValueAtIndex(at, &sep)
+                };
+                let add = |at: u32, label: &str, act: PageMenu| -> windows_core::Result<()> {
+                    let item = env.CreateContextMenuItem(
+                        &windows::core::HSTRING::from(label),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    )?;
+                    let (p, t, mut tk) = (px.clone(), tab.clone(), 0i64);
+                    item.add_CustomItemSelected(
+                        &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                            let _ = p.send_event(Ev::PageMenu(t.clone(), act.clone()));
+                            Ok(())
+                        })),
+                        &mut tk,
+                    )?;
+                    items.InsertValueAtIndex(at, &item)
+                };
+                let opens = |u: &str| {
+                    crate::webviews::allowed_nav(u) && u.to_ascii_lowercase().starts_with("http")
+                };
+                let (link, editable) = (
+                    flag(|b| target.HasLinkUri(b)),
+                    flag(|b| target.IsEditable(b)),
+                );
+                let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
+                target.Kind(&mut kind)?;
+                if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+                    let src = pwstr(|s| target.SourceUri(s));
+                    if opens(&src) {
+                        add(
+                            at("saveImageAs")?,
+                            "Open image in new tab",
+                            PageMenu::Open(src),
+                        )?;
+                    }
+                }
+                if link {
+                    let url = pwstr(|s| target.LinkUri(s));
+                    if opens(&url) {
+                        add(0, "Open link in new tab", PageMenu::Open(url.clone()))?;
+                        add(1, "Open link in private tab", PageMenu::OpenPrivate(url))?;
+                        line(2)?;
+                    }
+                }
+                let selected = flag(|b| target.HasSelection(b));
+                if selected && !editable {
+                    let sel = pwstr(|s| target.SelectionText(s));
+                    let q: String = sel.trim().chars().take(500).collect();
+                    if !q.is_empty() {
+                        let label =
+                            format!("Search the web for “{}”", menu_text(&q).replace('&', "&&"));
+                        // After the copy commands, as in Chrome.
+                        let copy = at("copy")?;
+                        let next = at("copyLinkToHighlight")?;
+                        let end = count()?;
+                        let pos = if next < end {
+                            next + 1
+                        } else {
+                            (copy + 1).min(end)
+                        };
+                        add(pos, &label, PageMenu::Search(q))?;
+                    }
+                }
+                if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE
+                    && !link
+                    && !selected
+                    && !editable
+                {
+                    let page = pwstr(|s| target.PageUri(s));
+                    if opens(&page) {
+                        let i = at("inspectElement")?;
+                        add(i, "View page source", PageMenu::Source)?;
+                    }
+                }
+                // No separator at an end or beside another one.
+                let mut below = true;
+                for i in (0..count()?).rev() {
+                    let sep = name(i)?.1 == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
+                    if sep && (below || i == 0) {
+                        items.RemoveValueAtIndex(i)?;
+                    }
+                    below = sep;
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+/// The browser UI is not a web page: right-click shows our own menus, and text fields keep only the
+/// editing commands (no Refresh, Save as or Print of the UI itself).
+fn hook_chrome_menu(wv: &ICoreWebView2) -> windows_core::Result<()> {
+    const KEEP: [&str; 8] = [
+        "undo",
+        "redo",
+        "cut",
+        "copy",
+        "paste",
+        "pasteAndMatchStyle",
+        "selectAll",
+        "emoji",
+    ];
+    let w11: ICoreWebView2_11 = wv.cast()?;
+    let mut tk = 0i64;
+    // SAFETY: as in `hook_page_menu`; the handler captures nothing.
+    unsafe {
+        w11.add_ContextMenuRequested(
+            &ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let target = args.ContextMenuTarget()?;
+                if !flag(|b| target.IsEditable(b)) {
+                    return args.SetHandled(true);
+                }
+                let items = args.MenuItems()?;
+                let mut n = 0u32;
+                items.Count(&mut n)?;
+                for i in (0..n).rev() {
+                    let name = pwstr(|s| items.GetValueAtIndex(i).and_then(|it| it.Name(s)));
+                    if !KEEP.contains(&name.as_str()) {
+                        items.RemoveValueAtIndex(i)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )
+    }
+}
+
+/// Mark this view's WebView2 profile for deletion (ICoreWebView2Profile8::Delete). WebView2 removes the
+/// folder when the browser process exits (or at a later start if files are locked).
+pub fn delete_profile(view: &WebView) -> windows_core::Result<()> {
+    // SAFETY: `view.webview()` returns an ICoreWebView2 valid while the borrowed `view` lives. `cast` is a
+    // checked QueryInterface that returns Err if unsupported; the resulting interfaces are owned
+    // and released on drop. Profile8::Delete takes no Rust pointers and runs on the UI thread.
+    unsafe {
+        let wv13: ICoreWebView2_13 = view.webview().cast()?;
+        let p8: ICoreWebView2Profile8 = wv13.Profile()?.cast()?;
+        p8.Delete()
+    }
+}
+
+/// A JPEG of the visible page, in memory only: it may show a private tab. `done` runs on the UI thread.
+pub fn picture(
+    view: &WebView,
+    done: impl FnOnce(Option<Vec<u8>>) + 'static,
+) -> windows_core::Result<()> {
+    // SAFETY: `stream` is an owned memory stream; the clone in the handler keeps it alive until `done` ran. `Stat`
+    // fills the live out-param, and `Read` gets a buffer of exactly the length passed with it.
+    unsafe {
+        let stream = SHCreateMemStream(None).ok_or_else(windows_core::Error::from_thread)?;
+        let s2 = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+            let read = || -> windows_core::Result<Vec<u8>> {
+                let mut st = STATSTG::default();
+                s2.Stat(&mut st, STATFLAG_NONAME)?;
+                s2.Seek(0, STREAM_SEEK_SET, None)?;
+                let mut buf = vec![0u8; st.cbSize as usize];
+                let mut n = 0u32;
+                s2.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n))
+                    .ok()?;
+                buf.truncate(n as usize);
+                Ok(buf)
+            };
+            done(r.and_then(|()| read()).ok().filter(|b| !b.is_empty()));
+            Ok(())
+        }));
+        view.webview().CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+            &stream,
+            &handler,
+        )
+    }
+}
+
+/// Let Windows draw its blurred desktop behind the window (acrylic). False where Windows cannot.
+pub fn set_glass(hwnd: isize, on: bool) -> bool {
+    let h = HWND(hwnd as *mut _);
+    let kind = if on {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    // SAFETY: our own live window; the call copies the value it is pointed to, with its exact size.
+    unsafe {
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const kind).cast(),
+            size_of_val(&kind) as u32,
+        )
+        .is_ok()
+            && on
+    }
+}
+
+/// ICoreWebView2::CapturePreview (PNG) into `path`. `done` runs on the UI thread once the file is
+/// complete (or the capture failed). The view should be visible/live or the capture may be blank.
+pub fn capture(
+    view: &WebView,
+    path: &std::path::Path,
+    done: impl FnOnce(std::result::Result<(), String>) + 'static,
+) -> std::result::Result<(), String> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer owned by this function; SHCreateStreamOnFileW only
+    // reads it during the call. `stream` is an owned IStream and `s2` is a clone that keeps it alive
+    // inside the completion handler until `done` runs. `&stream` and `&handler` borrow locals that
+    // outlive the synchronous CapturePreview call; COM takes its own references to them.
+    unsafe {
+        let stream = SHCreateStreamOnFileW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            (STGM_CREATE | STGM_WRITE | STGM_SHARE_DENY_WRITE).0,
+        )
+        .map_err(|e| e.to_string())?;
+        let s2 = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+            drop(s2); // closes the file before `done` observes it
+            done(r.map_err(|e| e.to_string()));
+            Ok(())
+        }));
+        view.webview()
+            .CapturePreview(
+                if path.extension().is_some_and(|e| e == "jpg") {
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
+                } else {
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
+                },
+                &stream,
+                &handler,
+            )
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Chrome webview: our own shortcuts live in the UI, so WebView2's built-in accelerators are off.
+/// A crashed chrome process asks the loop to reload it.
+pub fn hook_chrome(view: &WebView, proxy: EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    // SAFETY: `view.controller()` and `CoreWebView2()` return owned COM references valid while `view` lives.
+    // `cast` is a checked QueryInterface (errors propagate via `?`). The handler moves `proxy` in as
+    // an owned value, and `token` is a live out-param. Runs on the UI thread.
+    unsafe {
+        let wv = view.controller().CoreWebView2()?;
+        let st: ICoreWebView2Settings3 = wv.Settings()?.cast()?;
+        st.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        hook_keys(&view.controller(), proxy.clone(), true)?;
+        if let Err(e) = hook_chrome_menu(&wv) {
+            tracing::warn!("chrome context menu hook failed: {e}");
+        }
+        let mut token = 0i64;
+        wv.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut k = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+                    args.ProcessFailedKind(&mut k)?;
+                    let (mut reason, mut code) = (COREWEBVIEW2_PROCESS_FAILED_REASON(0), 0i32);
+                    if let Ok(a2) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                        let _ = a2.Reason(&mut reason);
+                        let _ = a2.ExitCode(&mut code);
+                    }
+                    tracing::warn!(
+                        "chrome ProcessFailed: kind={} reason={} exit_code={code:#x}",
+                        k.0,
+                        reason.0
+                    );
+                    if k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        || k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    {
+                        let all = k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                        let _ = proxy.send_event(Ev::ChromeCrashed(all));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+/// ICoreWebView2_8::IsDocumentPlayingAudio; false when unsupported.
+pub fn playing_audio(view: &WebView) -> bool {
+    // SAFETY: `cast` to ICoreWebView2_8 is a checked QueryInterface (let-else returns false on failure). The
+    // BOOL `b` is a live local out-param and the call is synchronous on the UI thread.
+    unsafe {
+        let Ok(w8) = view.webview().cast::<ICoreWebView2_8>() else {
+            return false;
+        };
+        let mut b = windows_core::BOOL(0);
+        w8.IsDocumentPlayingAudio(&mut b).is_ok() && b.as_bool()
+    }
+}
+
+/// Memory saver: lower (or restore) the page's memory target (ICoreWebView2_19). Best effort.
+pub fn set_memory_low(view: &WebView, low: bool) {
+    // SAFETY: Checked QueryInterface to ICoreWebView2_19 (`if let Ok`); the owned interface is used only
+    // inside this block. The call is synchronous on the UI thread and its result is best-effort.
+    unsafe {
+        if let Ok(w19) = view.webview().cast::<ICoreWebView2_19>() {
+            let _ = w19.SetMemoryUsageTargetLevel(if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
+        }
+    }
+}
+
+/// ICoreWebView2_3::TrySuspend (needs a hidden view). Page state is kept.
+pub fn try_suspend(view: &WebView) {
+    // SAFETY: Checked QueryInterface to ICoreWebView2_3 (`if let Ok`). `h` is an owned handler passed by
+    // reference; COM keeps its own reference until the async completion. Runs on the UI thread.
+    unsafe {
+        if let Ok(w3) = view.webview().cast::<ICoreWebView2_3>() {
+            let h = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = w3.TrySuspend(&h);
+        }
+    }
+}
+
+pub fn resume(view: &WebView) {
+    // SAFETY: Checked QueryInterface to ICoreWebView2_3 (`if let Ok`); the owned interface is used only
+    // inside this block. Resume takes no pointers and runs synchronously on the UI thread.
+    unsafe {
+        if let Ok(w3) = view.webview().cast::<ICoreWebView2_3>() {
+            let _ = w3.Resume();
+        }
+    }
+}
+
+/// Delete browsing data written since `start_epoch_s` (0 = ever) from this view's profile.
+pub fn clear_data(
+    view: &WebView,
+    cookies: bool,
+    cache: bool,
+    start_epoch_s: f64,
+    done: impl FnOnce(bool) + 'static,
+) -> windows_core::Result<()> {
+    let mut kinds = 0;
+    if cookies {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
+    }
+    if cache {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE.0;
+    }
+    // SAFETY: checked QueryInterfaces on a live view on the UI thread; `done` is moved into the handler,
+    // which COM keeps until it completes.
+    unsafe {
+        let p: ICoreWebView2Profile2 = view
+            .webview()
+            .cast::<ICoreWebView2_13>()?
+            .Profile()?
+            .cast()?;
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |r| {
+            done(r.is_ok());
+            Ok(())
+        }));
+        let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(kinds);
+        p.ClearBrowsingDataInTimeRange(kinds, start_epoch_s, f64::MAX, &h)
+    }
+}
+
+/// Remove cached HTTP/media files (and optionally CacheStorage) written before `end_epoch_s` from this
+/// view's profile. Never cookies, local storage, IndexedDB, service workers or passwords: only these
+/// two data kinds are ever passed. `done` runs on the UI thread.
+pub fn clear_cache(
+    view: &WebView,
+    cache_storage: bool,
+    end_epoch_s: f64,
+    done: impl FnOnce(std::result::Result<(), String>) + 'static,
+) -> std::result::Result<(), String> {
+    // SAFETY: `cast` calls are checked QueryInterfaces whose errors are propagated. `done` is moved into the
+    // 'static handler, `kinds` is a plain value, and `p2`/`h` are owned locals that outlive the
+    // synchronous ClearBrowsingDataInTimeRange call; COM holds the handler until it completes.
+    unsafe {
+        let wv13: ICoreWebView2_13 = view.webview().cast().map_err(|e| e.to_string())?;
+        let p2: ICoreWebView2Profile2 = wv13
+            .Profile()
+            .and_then(|p| p.cast())
+            .map_err(|e| e.to_string())?;
+        let mut kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+        if cache_storage {
+            kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(
+                kinds.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE.0,
+            );
+        }
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |r| {
+            done(r.map_err(|e| e.to_string()));
+            Ok(())
+        }));
+        p2.ClearBrowsingDataInTimeRange(kinds, 0.0, end_epoch_s, &h)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Raw CDP call on a page view (main thread only); `session` = an attached iframe target, "" = the page. `done` runs on the UI thread with the result JSON
+/// or an error message.
+pub fn cdp_call(
+    view: &WebView,
+    session: &str,
+    method: &str,
+    params: &str,
+    done: impl FnOnce(std::result::Result<String, String>) + 'static,
+) -> std::result::Result<(), String> {
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+        done(match hr {
+            Err(e) if json.is_empty() => Err(e.to_string()),
+            Err(_) => Err(json),
+            Ok(()) => Ok(json),
+        });
+        Ok(())
+    }));
+    // SAFETY: The HSTRING temporaries are owned and live until the end of the call expression. `handler` is
+    // an owned 'static boxed closure (`done` moved in) borrowed for the synchronous call; COM keeps its
+    // own reference until completion. Must run on the UI thread (see the doc comment above).
+    unsafe {
+        let (method, params) = (
+            windows::core::HSTRING::from(method),
+            windows::core::HSTRING::from(params),
+        );
+        if session.is_empty() {
+            view.webview()
+                .CallDevToolsProtocolMethod(&method, &params, &handler)
+        } else {
+            view.webview().cast::<ICoreWebView2_11>().and_then(|w| {
+                w.CallDevToolsProtocolMethodForSession(
+                    &windows::core::HSTRING::from(session),
+                    &method,
+                    &params,
+                    &handler,
+                )
+            })
+        }
+    }
+    .map_err(|e| e.to_string())
+}
+
+static DEVTOOLS_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runtime DevTools switch (Developer Mode + `devtools_shortcut`); read by the key handler and new views.
+pub fn set_devtools_allowed(on: bool) {
+    DEVTOOLS_ALLOWED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn devtools_allowed() -> bool {
+    DEVTOOLS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Enable or disable WebView2's DevTools (F12, context-menu Inspect) for one view.
+pub fn set_devtools_view(view: &WebView, on: bool) {
+    // SAFETY: `webview()` is the live ICoreWebView2 of `view`; Settings() returns an owned interface or Err
+    // (ignored); SetAreDevToolsEnabled takes a plain bool. Runs on the UI thread.
+    unsafe {
+        if let Ok(s) = view.webview().Settings() {
+            let _ = s.SetAreDevToolsEnabled(on);
+        }
+    }
+}
+
+/// Open the DevTools window of a page view (caller checked Developer Mode).
+pub fn open_devtools(view: &WebView) {
+    set_devtools_view(view, true);
+    // SAFETY: `webview()` is the live ICoreWebView2 of `view`; OpenDevToolsWindow has no pointer arguments.
+    unsafe {
+        let _ = view.webview().OpenDevToolsWindow();
+    }
+}
+
+/// Forward the given CDP events of this view to the event loop as `Ev::Cdp(tab, session, method, params json)`.
+/// The returned receivers must stay alive as long as the view does.
+pub fn cdp_subscribe(
+    view: &WebView,
+    tab: &str,
+    events: &[&str],
+    proxy: &EventLoopProxy<Ev>,
+) -> Vec<ICoreWebView2DevToolsProtocolEventReceiver> {
+    let mut out = vec![];
+    for name in events {
+        // SAFETY: GetDevToolsProtocolEventReceiver returns an owned receiver or Err (handled by `let Ok ... else`).
+        // `name` is a &str valid for the call and the HSTRING is an owned temporary. Runs on the UI thread.
+        let r = unsafe {
+            let wv = view.webview();
+            wv.GetDevToolsProtocolEventReceiver(&windows::core::HSTRING::from(*name))
+        };
+        let Ok(rx) = r else { continue };
+        let (p, t, n) = (proxy.clone(), tab.to_string(), name.to_string());
+        let h = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut s = windows::core::PWSTR::null();
+                // SAFETY: `args` is a borrowed COM interface supplied by WebView2 for the duration of this callback.
+                // `s` is a null PWSTR out-param; ownership of the string it receives passes to the webview2_com
+                // `take_pwstr` helper on the next line.
+                unsafe { args.ParameterObjectAsJson(&mut s)? };
+                let mut from = windows::core::PWSTR::null();
+                if let Ok(a) = args.cast::<ICoreWebView2DevToolsProtocolEventReceivedEventArgs2>() {
+                    // SAFETY: as above; `a` is an owned interface to the same arguments.
+                    let _ = unsafe { a.SessionId(&mut from) };
+                }
+                let from = take_pwstr(from);
+                let _ = p.send_event(Ev::Cdp(t.clone(), from, n.clone(), take_pwstr(s)));
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: `rx` is an owned receiver from GetDevToolsProtocolEventReceiver, `h` is an owned handler and
+        // `token` a live out-param. Runs on the UI thread. COM keeps `h` alive for the subscription, and
+        // `rx` is returned to the caller so the subscription lives as long as the caller keeps it.
+        if unsafe { rx.add_DevToolsProtocolEventReceived(&h, &mut token) }.is_ok() {
+            out.push(rx);
+        }
+    }
+    out
+}
+
+/// Parse a Runtime.evaluate reply: exception -> Err(text), else the by-value result (undefined -> null).
+pub fn cdp_result(v: &serde_json::Value) -> std::result::Result<serde_json::Value, String> {
+    if let Some(ex) = v.get("exceptionDetails") {
+        let msg = ex
+            .pointer("/exception/description")
+            .or_else(|| ex.get("text"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("script error");
+        return Err(msg.to_string());
+    }
+    Ok(v.pointer("/result/value")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null))
+}
+
+// SAFETY: Win32 window procedure invoked by the system; `hwnd`, `msg`, `w` and `l` are valid for this
+// message. Only the WM_NCCALCSIZE branch dereferences `l`: when `w` is nonzero, lParam points to an
+// NCCALCSIZE_PARAMS owned by the system for the duration of this call, and it is read and written
+// only here. Every other message goes to DefSubclassProc, which is sound for this subclass chain.
+unsafe extern "system" fn edge_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_NCCALCSIZE && w.0 != 0 && !IsZoomed(hwnd).as_bool() {
+        // Let Windows compute the (invisible) resize borders on left/right/bottom, but keep the
+        // original top so content reaches the very top edge. Maximized falls through to tao's work-area fit.
+        let p = l.0 as *mut NCCALCSIZE_PARAMS;
+        let top = (*p).rgrc[0].top;
+        let r = DefWindowProcW(hwnd, msg, w, l);
+        (*p).rgrc[0].top = top;
+        return r;
+    }
+    DefSubclassProc(hwnd, msg, w, l)
+}
+
+/// Frameless windows: keep the thick frame's invisible side/bottom resize borders, content flush at the top.
+pub fn install_edge_resize(hwnd: isize) {
+    // SAFETY: PRECONDITION (caller): `hwnd` must be a live top-level window owned by the UI thread; it is not
+    // validated here. The block passes it only to SetWindowSubclass and SetWindowPos, and `edge_proc`
+    // matches the subclass signature. Subclass id 0xD07 is unique per window.
+    unsafe {
+        let h = HWND(hwnd as _);
+        let _ = SetWindowSubclass(h, Some(edge_proc), 0xD07, 0);
+        // Re-run WM_NCCALCSIZE now that the subclass is in place.
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub enum Nav {
+    Back,
+    Forward,
+    Stop,
+}
+
+pub fn navigate(view: &WebView, op: Nav) -> windows_core::Result<()> {
+    // SAFETY: `view.webview()` returns an ICoreWebView2 valid while `view` lives. GoBack, GoForward and Stop are
+    // synchronous COM calls on the UI thread that take no pointers from Rust.
+    unsafe {
+        let wv = view.webview();
+        match op {
+            Nav::Back => wv.GoBack(),
+            Nav::Forward => wv.GoForward(),
+            Nav::Stop => wv.Stop(),
+        }
+    }
+}
+
+/// Working set of the Flux process in MB.
+pub fn app_mem_mb() -> Option<f64> {
+    // SAFETY: GetCurrentProcess returns a pseudo-handle valid in this process (no CloseHandle needed). `c` is a
+    // default-initialised PROCESS_MEMORY_COUNTERS and `cb` is its exact size, as the API requires.
+    unsafe {
+        let mut c = PROCESS_MEMORY_COUNTERS::default();
+        let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut c, cb).ok()?;
+        Some((c.WorkingSetSize as f64 / 1_048_576.0 * 10.0).round() / 10.0)
+    }
+}
+
+/// Summed working set (MB) of this app's WebView2 processes (browser, renderers, GPU, utilities). Shared pages
+/// are counted once per process, so this over-reports versus Task Manager's private memory.
+/// Second value: private memory of the same processes and of this one.
+pub fn browser_mem_mb() -> Option<(f64, f64)> {
+    let pids = crate::procs::tree_pids();
+    let mut bytes = 0usize;
+    // SAFETY: GetCurrentProcess is a pseudo-handle that needs no close. Each OpenProcess handle `h` is owned here
+    // and closed right after its use; `c` is a local whose size is passed with it.
+    unsafe {
+        let mut private = crate::procs::mem_mb(GetCurrentProcess())?;
+        for pid in pids {
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut c = PROCESS_MEMORY_COUNTERS::default();
+                let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                if GetProcessMemoryInfo(h, &mut c, cb).is_ok() {
+                    bytes += c.WorkingSetSize;
+                }
+                private += crate::procs::mem_mb(h).unwrap_or(0.0);
+                let _ = CloseHandle(h);
+            }
+        }
+        Some((
+            (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+            private.round(),
+        ))
+    }
+}
+
+/// Process id of the WebView2 browser process behind a view.
+pub fn browser_pid(view: &WebView) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: `view.webview()` returns an ICoreWebView2 valid while `view` lives. `pid` is a live u32 out-param
+    // and the call is synchronous on the UI thread.
+    unsafe { view.webview().BrowserProcessId(&mut pid).ok()? };
+    (pid != 0).then_some(pid)
+}
+
+/// Wait (at most `total` overall) for the given processes to exit; returns how many are still running.
+pub fn wait_exit(pids: &[u32], total: std::time::Duration) -> usize {
+    let end = std::time::Instant::now() + total;
+    let mut alive = 0;
+    for &pid in pids {
+        // SAFETY: OpenProcess returns an owned handle with SYNCHRONIZE access only (let-else skips failures). It is
+        // passed to WaitForSingleObject and closed with CloseHandle in the same iteration and is not used
+        // afterwards. A reused pid can only yield a handle to a different process; this affects the count
+        // returned, not memory safety.
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+                continue; // already gone
+            };
+            let ms = end
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u32;
+            if WaitForSingleObject(h, ms).0 != 0 {
+                alive += 1;
+            }
+            let _ = CloseHandle(h);
+        }
+    }
+    alive
+}
+
+/// Fresh cache folder size (automation `get_state`, benchmarks).
+pub fn cache_now(root: Option<&std::path::Path>) -> Option<f64> {
+    root.map(crate::perf::cache_size_mb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_shortcut as m;
+
+    #[test]
+    fn load_errors_map_to_tab_error() {
+        use super::load_error;
+        use crate::model::LoadError;
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        let on = |s| load_error(s, 0, || true);
+        assert_eq!(
+            on(COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED),
+            Some(LoadError::Offline)
+        );
+        let dns = COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED;
+        assert_eq!(on(dns), Some(LoadError::NotFound));
+        assert_eq!(load_error(dns, 0, || false), Some(LoadError::Offline));
+        for s in [
+            COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+            COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+        ] {
+            assert_eq!(on(s), Some(LoadError::Refused));
+        }
+        assert_eq!(
+            on(COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT),
+            Some(LoadError::Timeout)
+        );
+        assert_eq!(
+            on(COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR),
+            Some(LoadError::Failed)
+        );
+        assert_eq!(on(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED), None);
+        assert_eq!(on(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED), None);
+        // The server answered (error status or a download): no error page.
+        assert_eq!(
+            load_error(
+                COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+                200,
+                || true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn shortcuts() {
+        let c = |vk| m(vk, true, false, false);
+        let cs = |vk| m(vk, true, true, false);
+        let a = |vk| m(vk, false, false, true);
+        let k = |vk| m(vk, false, false, false);
+        let is = |got: Option<&str>, want: &str| assert_eq!(got, Some(want));
+        is(c(0x54), "new_tab");
+        is(cs(0x54), "reopen_closed");
+        is(c(0x57), "close_tab");
+        is(c(0x73), "close_tab");
+        is(c(0x09), "next_tab");
+        is(cs(0x09), "prev_tab");
+        is(c(0x22), "next_tab");
+        is(c(0x21), "prev_tab");
+        is(c(0x31), "tab_1");
+        is(c(0x39), "tab_9");
+        is(c(0x69), "tab_9");
+        is(cs(0x21), "move_left");
+        is(cs(0x22), "move_right");
+        is(cs(0x4E), "new_temp");
+        is(c(0x44), "bookmark");
+        is(cs(0x4B), "duplicate");
+        is(cs(0x42), "toggle_bookmarks_bar");
+        is(cs(0x4F), "bookmarks");
+        is(c(0x48), "history");
+        is(c(0x4A), "downloads");
+        is(cs(0x2E), "clear_data");
+        is(c(0x4C), "focus_address");
+        is(a(0x44), "focus_address");
+        is(c(0x45), "focus_search");
+        is(a(0x25), "back");
+        is(a(0x27), "forward");
+        is(a(0x24), "home");
+        is(k(0x74), "reload");
+        is(c(0x74), "hard_reload");
+        is(cs(0x52), "hard_reload");
+        is(c(0x46), "find");
+        is(k(0x72), "find_next");
+        is(m(0x72, false, true, false), "find_prev");
+        is(c(0x50), "print");
+        is(c(0x55), "view_source");
+        is(cs(0x50), "pin");
+        is(c(0x53), "save_page");
+        is(cs(0xBB), "zoom_in");
+        is(c(0x6D), "zoom_out");
+        is(c(0x30), "zoom_reset");
+        is(k(0x7A), "fullscreen");
+        is(k(0x75), "cycle_focus");
+        is(m(0x1B, false, true, false), "task_manager");
+        is(cs(0x4D), "device_mode");
+        is(cs(0x45), "toggle_dock");
+        is(c(0xBC), "settings");
+        // Keys that belong to the page: plain typing, Esc, Ctrl+B (bold), Ctrl+A/C/V/X/Z, AltGr (Ctrl+Alt).
+        for vk in [0x42, 0x41, 0x43, 0x56, 0x58, 0x5A] {
+            assert_eq!(c(vk), None);
+        }
+        assert_eq!(k(0x54), None);
+        assert_eq!(k(0x1B), None);
+        assert_eq!(m(0x45, true, false, true), None);
+        assert_eq!(m(0xBB, true, false, true), None);
+    }
+
+    #[test]
+    fn menu_text_is_one_short_line() {
+        assert_eq!(super::menu_text(" a\n b "), "a b");
+        assert_eq!(super::menu_text(&"é".repeat(50)).chars().count(), 31);
+    }
+
+    #[test]
+    fn only_the_same_extension_may_open_its_pages() {
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let u = |id: &str| format!("chrome-extension://{id}/x.html");
+        assert!(super::same_extension(&u(&a), &u(&a)));
+        assert!(!super::same_extension(&u(&b), &u(&a)));
+        assert!(!super::same_extension("https://site.example/", &u(&a)));
+        assert!(!super::same_extension("", &u(&a)));
+        assert!(!super::same_extension(
+            "chrome-extension://",
+            "chrome-extension://"
+        ));
+    }
+
+    #[test]
+    fn cdp() {
+        use super::*;
+        assert_eq!(
+            cdp_result(&serde_json::json!({"result":{"type":"number","value":3}})).unwrap(),
+            3
+        );
+        assert!(
+            cdp_result(&serde_json::json!({"result":{"type":"undefined"}}))
+                .unwrap()
+                .is_null()
+        );
+        let e = cdp_result(
+            &serde_json::json!({"result":{},"exceptionDetails":{"text":"Uncaught","exception":{"description":"Error: boom"}}}),
+        );
+        assert_eq!(e.unwrap_err(), "Error: boom");
+    }
+}

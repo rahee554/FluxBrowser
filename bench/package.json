@@ -1,0 +1,7 @@
+{
+  "name": "flux-bench",
+  "private": true,
+  "type": "module",
+  "scripts": { "bench": "node run.mjs" },
+  "dependencies": { "playwright-core": "^1.50.0" }
+}

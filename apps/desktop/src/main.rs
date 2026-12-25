@@ -1,0 +1,647 @@
+//! Flux core: window + event loop. All logic lives in the modules below.
+// No console window in release builds (debug keeps it for logs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod app;
+mod assets;
+mod automation;
+mod browser;
+mod cookie;
+mod downloads;
+mod ext;
+mod fetch;
+mod ipc;
+mod model;
+mod net;
+mod newtab;
+mod notify;
+mod pagectl;
+mod perf;
+mod permissions;
+mod platform;
+mod procs;
+mod shield;
+mod single;
+mod store;
+mod webviews;
+mod zoom;
+
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
+    window::{Icon, WindowBuilder},
+};
+
+/// Items this browser adds to a page's right-click menu.
+#[derive(Clone)]
+pub enum PageMenu {
+    Open(String),
+    OpenPrivate(String),
+    Search(String),
+    Source,
+}
+
+const TITLE: &str = "Flux Browser";
+
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Startup timeline: logs milliseconds since process start (RUST_LOG=info shows it in flux.log).
+pub fn mark(what: &str) {
+    let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3;
+    tracing::info!(target: "startup", "{what} at {ms:.1} ms");
+    if what == "chrome UI ready" {
+        tracing::info!("bench: startup_chrome_ready {ms:.0}");
+    }
+}
+
+/// Largest image of the brand .ico as a window icon.
+fn window_icon() -> Option<Icon> {
+    let bytes = include_bytes!("../../../assets/brand/app-icon.ico");
+    let dir = ico::IconDir::read(std::io::Cursor::new(bytes)).ok()?;
+    let img = dir
+        .entries()
+        .iter()
+        .max_by_key(|e| e.width())?
+        .decode()
+        .ok()?;
+    Icon::from_rgba(img.rgba_data().to_vec(), img.width(), img.height()).ok()
+}
+
+/// How long a busy or locked database is retried before giving up.
+const DB_RETRY: Duration = Duration::from_secs(8);
+
+#[derive(Debug, PartialEq)]
+enum DbFault {
+    /// The file is damaged or not a database: the only case in which it is moved aside.
+    Corrupt,
+    /// Someone else holds it for now.
+    Busy,
+    /// Anything else (disk full, permissions, I/O): leave every file alone.
+    Other,
+}
+
+fn db_fault(e: &rusqlite::Error) -> DbFault {
+    use rusqlite::ErrorCode as C;
+    match e.sqlite_error_code() {
+        Some(C::DatabaseCorrupt | C::NotADatabase) => DbFault::Corrupt,
+        Some(C::DatabaseBusy | C::DatabaseLocked) => DbFault::Busy,
+        _ => DbFault::Other,
+    }
+}
+
+/// Open and load the database. A corrupt one is moved aside (with WAL/SHM) and replaced by a fresh one
+/// (third value true). Every other failure leaves the files untouched; the error is text for the user.
+fn open_store(
+    root: &std::path::Path,
+) -> Result<(store::Store, Option<browser::Browser>, bool), String> {
+    let db = flux_mcp::db_file(root);
+    let name = db
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let try_open = || -> rusqlite::Result<(store::Store, Option<model::State>)> {
+        let s = store::Store::open(&db)?;
+        let st = s.load()?;
+        Ok((s, st))
+    };
+    let end = Instant::now() + DB_RETRY;
+    let e = loop {
+        match try_open() {
+            Ok((s, st)) => return Ok((s, st.map(browser::Browser::from_state), false)),
+            Err(e) if db_fault(&e) == DbFault::Busy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(250))
+            }
+            Err(e) => break e,
+        }
+    };
+    let failed = |what: String| {
+        format!(
+            "{what}\n\nNothing was deleted. The data is in:\n{}",
+            root.display()
+        )
+    };
+    if db_fault(&e) != DbFault::Corrupt {
+        return Err(failed(format!(
+            "Flux could not open its database and has to close: {e}.\n\nClose other programs that \
+             may be using the file, check free disk space and permissions, then start Flux again."
+        )));
+    }
+    let ts = model::now_ms();
+    tracing::error!("database unreadable ({e}); moving aside as .corrupt-{ts}");
+    let aside = |ext: &str| root.join(format!("{name}.corrupt-{ts}{ext}"));
+    let stuck = |r: std::io::Error| {
+        failed(format!(
+            "Flux's database is damaged and could not be renamed: {r}.\n\nClose other programs \
+             that may be using the file, then start Flux again."
+        ))
+    };
+    std::fs::rename(&db, aside("")).map_err(stuck)?;
+    for ext in ["-wal", "-shm"] {
+        let from = root.join(format!("{name}{ext}"));
+        if !from.exists() {
+            continue;
+        }
+        if let Err(r) = std::fs::rename(&from, aside(ext)) {
+            // A leftover WAL must not meet a new database. -shm is only an index.
+            if ext == "-wal" {
+                let _ = std::fs::rename(aside(""), &db);
+                return Err(stuck(r));
+            }
+        }
+    }
+    let s = store::Store::open(&db)
+        .map_err(|e| failed(format!("Flux could not create a new database: {e}.")))?;
+    Ok((s, None, true))
+}
+
+/// Native message box: release builds have no console and there is no window yet.
+fn error_box(text: &str) {
+    use windows::{core::HSTRING, Win32::UI::WindowsAndMessaging as wm};
+    // SAFETY: both strings are NUL-terminated and outlive this blocking call; no owner window.
+    unsafe {
+        wm::MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from(TITLE),
+            wm::MB_OK | wm::MB_ICONERROR | wm::MB_SETFOREGROUND,
+        );
+    }
+}
+
+/// Events handed from webview callbacks (UI thread, but outside the loop) back into the loop.
+pub enum Ev {
+    Ipc(String),
+    Title(String, String),
+    Load(String, bool, String),
+    /// DOMContentLoaded: the page is usable; the spinner stops here, not at the later full `load`.
+    Ready(String),
+    Url(String, String),
+    Nav(String, bool, bool),
+    Favicon(String, Option<String>),
+    Crashed(String),
+    /// The main document of a tab failed to load, or a new navigation cleared that.
+    LoadError(String, Option<model::LoadError>),
+    /// `window.close()` in a page, or an extension closing the tab.
+    CloseTab(String),
+    /// Page notifications shown as Windows toasts (notify.rs), by toast number.
+    NotificationClicked(u32),
+    NotificationClosed(u32),
+    /// Site permissions read from the profiles; `None` = something changed, read them again.
+    Permissions(Option<Vec<permissions::Item>>),
+    NewWindow(String, String),
+    /// An extension opened one of its own pages (welcome, setup): tab it came from, address.
+    ExtPage(String, String),
+    BlockedNav(String),
+    Shortcut(&'static str),
+    Toast(&'static str, String),
+    /// Picture of the page behind a menu or message.
+    Behind(String, Option<Vec<u8>>),
+    Auto(Box<automation::Req>),
+    /// The chrome view's process died. `true` = the whole browser process: every view is gone.
+    ChromeCrashed(bool),
+    /// Tab audio changed: (tab, playing, muted).
+    Audio(String, bool, bool),
+    /// The page entered or left element fullscreen (a video).
+    PageFull(String, bool),
+    /// Find in page: (tab, active match index from WebView2, match count).
+    Found(String, i32, i32),
+    /// Our own items of the page context menu.
+    /// The tab, and what the user chose in its right-click menu.
+    PageMenu(String, PageMenu),
+    /// The downloads list changed.
+    Downloads,
+    /// Profile ids the startup background sweep removed.
+    Swept(Vec<String>),
+    /// CDP event from a page view: (tab id, iframe session or "", method, params json).
+    Cdp(String, String, String, String),
+    /// Completion of an async CDP call (continuation id, result json or error).
+    CdpDone(u64, Result<String, String>),
+    /// A `delay` rule elapsed: continue the paused Fetch request (tab id, request id).
+    FetchGo(String, String),
+    /// Shields: blocked request, rewrite, list update (docs/PRIVACY.md).
+    Shield(shield::ShieldEv),
+    /// Cache dir scan finished: (size MB, size before a trim when this scan follows one).
+    CacheSize(f64, Option<f64>),
+    /// Memory saver (docs/MEMORY.md): snapshot script answered (tab, json), thumbnail captured (tab, data URL),
+    /// download started/ended (tab, +1/-1), native process sample, WebView2 process -> tab map.
+    Snap(String, String),
+    /// Screenshot file of a tab about to sleep (None = capture failed). Decoded one loop turn later,
+    /// once WebView2 has let go of the file.
+    Thumb(String, Option<std::path::PathBuf>),
+    Download(String, i32),
+    /// Download finished: Ok(saved file name) or Err(reason). Shown as a toast.
+    DownloadDone(Result<String, String>),
+    /// A tab tried to download a Web Store .crx: install it ourselves (extension id).
+    ExtStore(String),
+    Sample(Box<procs::Sample>),
+    ProcMap(Vec<procs::ProcInfo>),
+    /// Chrome extensions: background installs, profile syncs, popup view (docs/EXTENSIONS.md).
+    Ext(ext::ExtEv),
+}
+
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+fn should_rotate(len: u64) -> bool {
+    len > MAX_LOG_BYTES
+}
+
+/// flux.log, moved to flux.1.log whenever it would pass the limit (at startup and while running).
+struct LogFile {
+    dir: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    len: u64,
+}
+
+impl LogFile {
+    fn open(dir: std::path::PathBuf) -> Self {
+        let mut l = Self {
+            dir,
+            file: None,
+            len: 0,
+        };
+        l.reopen();
+        if should_rotate(l.len) {
+            l.rotate();
+        }
+        l
+    }
+
+    fn reopen(&mut self) {
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("flux.log"))
+            .ok();
+        self.len = self
+            .file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len());
+    }
+
+    fn rotate(&mut self) {
+        self.file = None; // close before renaming
+                          // rename overwrites an old flux.1.log on Windows.
+        let _ = std::fs::rename(self.dir.join("flux.log"), self.dir.join("flux.1.log"));
+        self.reopen();
+        self.len = 0; // if the rename failed, try again only after another MAX_LOG_BYTES
+    }
+
+    fn write(&mut self, b: &[u8]) {
+        if self.len > 0 && should_rotate(self.len + b.len() as u64) {
+            self.rotate();
+        }
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.write_all(b);
+            self.len += b.len() as u64;
+        }
+    }
+}
+
+struct Tee(Arc<Mutex<LogFile>>);
+impl Write for Tee {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(b);
+        // A panic while writing must not silence the log: the panic hook writes here too.
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).write(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn init_logging(root: &std::path::Path) {
+    let dir = root.join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let t = std::thread::current();
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        tracing::error!(
+            "panic in thread '{}' at {loc}: {msg}",
+            t.name().unwrap_or("?")
+        );
+        prev(info);
+    }));
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,wry=warn".into());
+    let log = Arc::new(Mutex::new(LogFile::open(dir)));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(move || Tee(log.clone()))
+        .init();
+}
+
+fn default_root() -> std::path::PathBuf {
+    flux_mcp::user_root(&dirs::data_local_dir().unwrap_or_else(std::env::temp_dir))
+}
+
+/// `FLUX_AUTOMATION=1` turns agent control on, but only in a profile of its own (tests, an agent's own
+/// browser). In the user's normal profile nothing but the switch in Settings does.
+pub(crate) fn agent_profile(root: &std::path::Path) -> bool {
+    std::env::var("FLUX_AUTOMATION").as_deref() == Ok("1") && !is_default_root(root)
+}
+
+/// `FLUX_DEBUG_PORT=1` opens the debugging port in such a profile for one run. It is never saved (OD-022).
+pub(crate) fn agent_debug_port(root: &std::path::Path) -> bool {
+    agent_profile(root) && std::env::var("FLUX_DEBUG_PORT").as_deref() == Ok("1")
+}
+
+fn is_default_root(root: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // Also the folder this browser does not use at the moment: neither name is ever a test profile.
+    let local = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+    ["FluxBrowser", "Dotlane"]
+        .iter()
+        .any(|n| real(root) == real(&local.join(n)))
+}
+
+fn main() {
+    // The MCP server for AI agents is this same program, talking over stdio (docs/MCP.md).
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
+        return flux_mcp::run();
+    }
+    START.get_or_init(Instant::now);
+    // FLUX_DATA_DIR relocates everything (WebView2 profiles, sqlite, logs, screenshots).
+    let root = std::env::var_os("FLUX_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(default_root);
+    // Before anything writes to the data root (the log included).
+    let guarded = match single::acquire(&root) {
+        single::Start::AlreadyRunning => return,
+        single::Start::Run { guarded } => guarded,
+    };
+    init_logging(&root);
+    if is_default_root(&root) {
+        // WebView2 reads extra engine switches from here, and one of them opens an unprotected debugging port
+        // on every page and session. Never in the user's own profile.
+        std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+    }
+    if !guarded {
+        tracing::warn!("another instance may still be using this data folder; starting anyway");
+    }
+    notify::set_app_id();
+    assets::set_background_file(root.join("background"));
+    if let Err(e) = run(root) {
+        tracing::error!("fatal: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = root.join("WebView2");
+    std::fs::create_dir_all(&data_dir)?;
+    let (store, browser, recovered) = open_store(&root).inspect_err(|m| error_box(m))?;
+    mark("state loaded");
+    let mut browser = browser.unwrap_or_default();
+    browser.settings.migrate();
+    if agent_profile(&root) {
+        browser.settings.developer_mode = true;
+        browser.settings.developer = model::DeveloperSettings::all();
+    }
+    let rect: Option<store::WindowRect> = store
+        .kv_get("window")
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok());
+
+    let el = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = el.create_proxy();
+    let mut wb = WindowBuilder::new()
+        .with_title(TITLE)
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
+        .with_window_icon(window_icon())
+        .with_background_color(webviews::BG)
+        .with_transparent(true)
+        .with_inner_size(PhysicalSize::new(1280u32, 800u32));
+    if let Some(r) = rect.filter(|r| r.w >= 400 && r.h >= 300) {
+        wb = wb
+            .with_inner_size(PhysicalSize::new(r.w, r.h))
+            .with_maximized(r.maximized);
+        // Only restore the position if it is still on a connected monitor.
+        let on_screen = el.available_monitors().any(|m| {
+            let (p, s) = (m.position(), m.size());
+            r.x >= p.x - 8
+                && r.y >= p.y - 8
+                && r.x < p.x + s.width as i32 - 100
+                && r.y < p.y + s.height as i32 - 100
+        });
+        if on_screen {
+            wb = wb.with_position(PhysicalPosition::new(r.x, r.y));
+        }
+    }
+    // Without a window on screen, for agents. Never unless agent control is on: nobody could close it.
+    let headless = std::env::var("FLUX_HEADLESS").as_deref() == Ok("1")
+        && browser.settings.effective().agent_control;
+    if headless {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        wb = wb
+            .with_maximized(false)
+            .with_skip_taskbar(true)
+            .with_focused(false)
+            .with_position(PhysicalPosition::new(app::OFF_SCREEN, app::OFF_SCREEN));
+    }
+    let win = wb.build(&el)?;
+    mark("window created");
+    let hwnd = win.hwnd();
+    single::mark_window(&root, hwnd);
+    platform::install_edge_resize(win.hwnd());
+    let mut app = app::App::new(win, proxy, store, browser, data_dir)?;
+    if recovered {
+        app.startup_toast = Some(
+            "Your saved tabs could not be read, so Flux started fresh. The old database was kept beside the new one, with .corrupt in its name."
+                .into(),
+        );
+    }
+    app.apply_look();
+    if headless {
+        app.go_headless();
+    }
+    app.sync_agents();
+    mark("app ready, event loop starting");
+
+    let tick = Duration::from_secs(5);
+    let mut next = Instant::now() + tick;
+    let mut app = Some(app);
+    el.run(move |event, _, flow| {
+        let Some(a) = app.as_mut() else {
+            *flow = ControlFlow::Exit;
+            return;
+        };
+        *flow = ControlFlow::WaitUntil(a.flush_due().map_or(next, |d| d.min(next)));
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => a.quit = true,
+            Event::WindowEvent {
+                event: WindowEvent::Focused(f),
+                ..
+            } => {
+                a.focus_changed(f);
+                if f && single::asked_to_show(a.window()) {
+                    a.user_opened();
+                }
+            }
+            Event::MainEventsCleared => {
+                a.flush_if_due();
+                if a.quit {
+                    let t = Instant::now();
+                    single::unmark_window(&root, hwnd);
+                    a.shutdown();
+                    // Close every WebView and wait for the WebView2 browser process(es) to exit, so a quick
+                    // relaunch does not attach to a half-dead browser holding the user-data-dir.
+                    let pids = a.browser_pids();
+                    drop(app.take());
+                    let left = platform::wait_exit(&pids, Duration::from_secs(5));
+                    tracing::info!(
+                        "shutdown took {:?} ({left} browser process(es) still alive)",
+                        t.elapsed()
+                    );
+                    *flow = ControlFlow::Exit;
+                } else {
+                    *flow = ControlFlow::WaitUntil(a.flush_due().map_or(next, |d| d.min(next)));
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => a.resized(),
+            Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => a.moved(),
+            Event::UserEvent(ev) => a.event(ev),
+            Event::NewEvents(_) if Instant::now() >= next => {
+                next = Instant::now() + tick;
+                a.tick();
+            }
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("flux-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn corrupt_copies(root: &std::path::Path) -> usize {
+        std::fs::read_dir(root)
+            .unwrap()
+            .filter(|e| {
+                let n = e.as_ref().unwrap().file_name();
+                n.to_string_lossy().contains(".corrupt-")
+            })
+            .count()
+    }
+
+    #[test]
+    fn rotates_only_above_limit() {
+        assert!(!should_rotate(MAX_LOG_BYTES));
+        assert!(should_rotate(MAX_LOG_BYTES + 1));
+    }
+
+    #[test]
+    fn log_rotates_while_running() {
+        let dir = temp_root("log");
+        let mut l = LogFile::open(dir.clone());
+        let chunk = vec![b'a'; MAX_LOG_BYTES as usize];
+        l.write(&chunk);
+        assert!(!dir.join("flux.1.log").exists());
+        l.write(b"next\n");
+        let len = |n: &str| std::fs::metadata(dir.join(n)).unwrap().len();
+        assert_eq!(len("flux.1.log"), MAX_LOG_BYTES);
+        assert_eq!(len("flux.log"), 5);
+        drop(l);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_corruption_and_locks_are_classified_as_such() {
+        let fault = |code| {
+            db_fault(&rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                None,
+            ))
+        };
+        use rusqlite::ffi::*;
+        assert_eq!(fault(SQLITE_CORRUPT), DbFault::Corrupt);
+        assert_eq!(fault(SQLITE_NOTADB), DbFault::Corrupt);
+        assert_eq!(fault(SQLITE_BUSY), DbFault::Busy);
+        assert_eq!(fault(SQLITE_LOCKED), DbFault::Busy);
+        for code in [SQLITE_FULL, SQLITE_IOERR, SQLITE_CANTOPEN, SQLITE_READONLY] {
+            assert_eq!(fault(code), DbFault::Other);
+        }
+        assert_eq!(db_fault(&rusqlite::Error::InvalidQuery), DbFault::Other);
+    }
+
+    #[test]
+    fn corrupt_database_is_moved_aside() {
+        let root = temp_root("corrupt");
+        std::fs::write(root.join("flux.db"), vec![b'x'; 4096]).unwrap();
+        let (s, b, recovered) = open_store(&root).unwrap();
+        assert!(recovered && b.is_none());
+        assert!(corrupt_copies(&root) >= 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unopenable_database_is_left_alone() {
+        let root = temp_root("unopenable");
+        std::fs::create_dir(root.join("flux.db")).unwrap();
+        let msg = open_store(&root).err().unwrap();
+        assert!(msg.contains("Nothing was deleted"), "{msg}");
+        assert!(root.join("flux.db").is_dir());
+        assert_eq!(corrupt_copies(&root), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn locked_database_is_waited_for_not_replaced() {
+        let root = temp_root("locked");
+        let mut s = store::Store::open(&root.join("flux.db")).unwrap();
+        s.save(&browser::Browser::default().state(model::Metrics::default()))
+            .unwrap();
+        drop(s);
+        let lock = rusqlite::Connection::open(root.join("flux.db")).unwrap();
+        lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+            .unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(lock);
+        });
+        let (s, b, recovered) = open_store(&root).unwrap();
+        assert!(!recovered && b.is_some());
+        assert_eq!(corrupt_copies(&root), 0);
+        holder.join().unwrap();
+        drop(s);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

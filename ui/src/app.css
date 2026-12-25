@@ -1,0 +1,149 @@
+/* Design tokens. Light/dark pairs use light-dark(); color-scheme follows the OS unless data-theme forces one. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#e9e9ed, #121316);
+  --surface: light-dark(#ffffff, #1f2025);
+  --surface-2: light-dark(#ececef, #2a2b30);
+  --surface-3: light-dark(#e1e1e6, #34363c);
+  --raised: light-dark(#ffffff, #25262b);
+  --border: light-dark(#dcdce1, #303238);
+  --border-strong: light-dark(#c6c6cd, #44464e);
+  --border-input: light-dark(#85878f, #6c6f78);
+  --text: light-dark(#1b1c20, #e9e9ec);
+  --text-muted: light-dark(#5d5f68, #a3a5ad);
+  --text-faint: light-dark(#5a5c65, #9d9fa7);
+  --accent: light-dark(#2f5fc8, #7ba1f7);
+  --on-accent: light-dark(#ffffff, #121316);
+  --accent-soft: light-dark(#2f5fc81c, #7ba1f72b);
+  --danger: light-dark(#b53030, #f58583);
+  --ok: light-dark(#2e7d41, #5bb26a);
+  --scheme-secure: var(--text-muted);
+  --scheme-insecure: light-dark(#a83c3c, #f59a98);
+  --warn: light-dark(#8a5a00, #e8b04a);
+  --dot-neutral: light-dark(#a3a5ae, #6f727c);
+  --shadow: 0 8px 24px light-dark(#0f101a24, #00000066), 0 1px 3px light-dark(#0f101a1f, #00000080);
+  --focus: 0 0 0 2px var(--accent);
+  accent-color: var(--accent);
+
+  --radius-sm: 6px;
+  --radius: 8px;
+  --dur: 120ms;
+  --dur-slow: 180ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);      /* arrivals: decelerate into place */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);  /* moves between two states */
+  --dot-size: 8px;
+  --group-line: 2px;
+  --bar-h: 40px;
+  --strip-h: 34px;
+  --sidebar-w: 260px;
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* Liquid glass (Settings.glass): Windows draws the blurred desktop behind the window; bars and panels are tinted panes over it.
+   !important: the accent colour sets the same tokens inline. */
+:root[data-glass] {
+  --bg: color-mix(in srgb, var(--accent) 6%, light-dark(#eceef4a6, #0f1014bd)) !important;
+  --surface: light-dark(#ffffff94, #ffffff12) !important;
+  --surface-2: light-dark(#0f101a12, #ffffff1a) !important;
+  --surface-3: light-dark(#0f101a1f, #ffffff29) !important;
+  --raised: light-dark(#ffffffc7, #2b2d36bf);
+  --border: light-dark(#0f101a1f, #ffffff1c);
+  --border-strong: light-dark(#0f101a33, #ffffff33);
+  --text-muted: light-dark(#474a54, #b9bbc4);
+  --text-faint: light-dark(#474a54, #b1b3bc);
+  --pane: light-dark(#f6f7fbcc, #20222ac2);
+  --radius: 14px;
+}
+:root[data-glass] body { background: none; }
+:root[data-glass] .popup {
+  background: linear-gradient(160deg, light-dark(#ffffff59, #ffffff14), transparent 45%), var(--pane);
+  backdrop-filter: blur(28px) saturate(1.8); border-color: light-dark(#ffffffb3, #ffffff2e);
+  box-shadow: inset 0 1px 0 light-dark(#ffffff, #ffffff33), var(--shadow);
+}
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+/* Without glass the window is opaque. */
+html, body { overflow: hidden; }
+body { background: var(--bg); }
+body { font: 13px/1.35 var(--font); color: var(--text); -webkit-font-smoothing: antialiased; user-select: none; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: default; }
+input { user-select: text; }
+svg { flex: none; }
+
+/* The transparent outline becomes visible in Windows high-contrast themes, where box-shadow is dropped. */
+:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus); }
+.tab:focus-visible { box-shadow: none; }
+.tab:focus-visible .in { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); background-clip: content-box; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+.icon-btn {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm);
+  color: var(--text-muted); transition: background var(--dur), color var(--dur);
+}
+.icon-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.icon-btn:active:not(:disabled) { background: var(--surface-3); }
+.icon-btn:disabled { opacity: 0.45; }
+.icon-btn.on { background: var(--accent-soft); color: var(--accent); }
+
+.btn {
+  flex: none; height: 28px; padding: 0 12px; white-space: nowrap; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--raised); transition: background var(--dur);
+}
+.btn:hover:not(:disabled) { background: var(--surface-2); }
+.btn:disabled { opacity: 0.5; }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.btn.danger { background: var(--danger); border-color: transparent; color: var(--on-accent); }
+.btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 88%, var(--text)); }
+.btn.quiet { border-color: transparent; background: none; color: var(--text-muted); }
+.btn.quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.field {
+  height: 28px; width: 100%; padding: 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--border-input);
+  background: var(--raised); transition: border-color var(--dur), box-shadow var(--dur);
+}
+.field:focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* On/off switch: <button class="swt" role="switch" aria-checked> with an empty <i>. */
+.swt { flex: none; width: 36px; height: 20px; padding: 0; border-radius: 10px; background: var(--border-input); position: relative; transition: background var(--dur); }
+.swt i { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform var(--dur) var(--ease); }
+.swt[aria-checked="true"] { background: var(--accent); }
+.swt[aria-checked="true"] i { transform: translateX(16px); background: var(--on-accent); }
+.swt:disabled { opacity: 0.45; }
+.popup { background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.muted { color: var(--text-muted); }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+@keyframes fade { from { opacity: 0; } }
+/* A modal's backdrop only catches clicks: the page behind it stays visible and undimmed. */
+.scrim { position: fixed; inset: 0; display: grid; place-items: start center; }
+/* Drawn over a page through a cutout (ipc.svelte.ts). The cut must match the element from its first frame, so it does not animate. */
+.cut { animation: none !important; }
+/* A shadow would end at the cut, as a dark rim. */
+.popup.cut { box-shadow: none; }
+:root[data-glass] .popup.cut { box-shadow: inset 0 1px 0 light-dark(#ffffff, #ffffff33); }
+kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  /* A loading indicator is status, not decoration: it keeps spinning (the rule above would freeze it). */
+  .fav-spin { animation-duration: 0.8s !important; animation-iteration-count: infinite !important; }
+}
+@media (forced-colors: active) {
+  .icon-btn.on, .btn, .swt { border: 1px solid ButtonText; }
+  .swt i { background: ButtonText; }
+  .swt[aria-checked="true"] { background: Highlight; }
+  .tab.active .in, [aria-current="true"], [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

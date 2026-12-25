@@ -1,0 +1,157 @@
+# Changelog
+
+All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versioning: [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-25
+
+First public release.
+
+### The browser
+- Tabs with groups, pinning, search and private tabs. Tabs you leave alone are paused to save memory and come back where you
+  left them. Everything returns after a restart.
+- Ad and tracker blocking built in, with a switch for each site.
+- Extensions from the Chrome Web Store, or from a `.crx` or `.zip` file, after you have seen what they ask for.
+- Bookmarks, history, downloads with progress, find, zoom per site, print, full screen, site permissions, notifications and a
+  task manager.
+- A liquid glass look (Windows 11 22H2 or later), light and dark themes, accent colours and a new tab page of your own.
+- The right-click menu of a page has what Chrome and Edge have: open links and pictures in tabs, save, copy, print, search for
+  the selected text, page source (Ctrl+U), and the engine's own Inspect while DevTools are on.
+
+### Developer Mode (off by default)
+- Native DevTools, device mode, request rules, network conditions, cookie tools, isolated sessions, user agent per tab, proxy per
+  session, unpacked extensions and a debugging port for Playwright and Puppeteer scripts. Each has its own switch.
+- Agent control: an MCP server with 79 tools inside the browser, a lock on the tab an agent uses, take over at any time, runs
+  without a window, temporary browsers and ready-made scripts.
+
+### New name
+- The browser was called DotLane. The program is now `flux.exe`, its variables start with `FLUX_`, and its data folder is `%LOCALAPPDATA%\FluxBrowser`. A profile from before stays in use where it is.
+
+### Known limits
+- Windows 10 and 11, 64-bit only. Not code-signed. No automatic update.
+- Some extensions work only partly. Extension themes are not supported.
+- Clicking a Windows notification is not yet confirmed to open the site in every case.
+
+## Development notes before 0.1.0
+
+The browser was called DotLane then.
+
+Added (2026-12-25, UI-4):
+- Liquid glass look (Settings, Appearance; on by default, Windows 11 22H2 or later). Menus and messages over a page have smooth corners.
+
+Changed (2026-12-25, OD-021, implementation in progress):
+- One browser. The separate `flux-dev` build, the `dev` Cargo feature, `ui/dist-dev` and `FluxDevSetup` are removed.
+  Developer Mode is a Settings switch. Each developer feature has its own switch; agent control (automation API) is one.
+- MCP server runs as `flux.exe --mcp`.
+- `FLUX_AUTOMATION=1` works only with `FLUX_DATA_DIR` set to another folder.
+- Settings keys `automation` and `dev_features` are ignored. Old settings files still load.
+
+Verification (2026-12-25, main session, real app and tests):
+- Live: Settings opens in about 40-60 ms; 40 tabs opened and switched (average 30 ms, no reloads); a killed page process
+  reloads itself; Dark Reader and uBlock Origin Lite installed from the store with progress; Dark Reader popup names the
+  site; Picture-in-Picture toolbar click delivered; file download with progress; element fullscreen in and out; error pages
+  for an unknown host and a refused connection, cleared on retry; site permission set and list; notification shown.
+- Not verified live: clicking a Windows notification (desktop was locked); native messaging.
+- Tests: general 159 passed; dev 169 passed; flux-mcp 9 passed. `clippy -D warnings` clean for both builds.
+
+### Added (Developer Mode)
+- A tab an agent controls shows a lock and takes no input from you. "Take over" in the address bar stops the agent there.
+- Agents can work without a window (`--headless`) and in a temporary browser of their own (`--isolated`).
+- Built-in scripts for agents: sign in, search, fill by label, cookie banners, tables, links, articles, page check, pictures
+  at several sizes. Agents can save and record their own.
+- New agent tools: storage, highlight, make_locator, drop, record. Background tabs, window size, JPEG pictures, search in a
+  snapshot, contrast and forced colours.
+- Debugging port: your own Playwright and Puppeteer scripts can connect. A switch of its own, off by default, applied at
+  start. Flux's interface runs in a separate process that the port cannot reach (OD-022).
+
+### Changed (Developer Mode)
+- Agent tools refuse arguments they do not know, and name the ones they take.
+- "Separate accounts" is now "Isolated sessions". The Dev panel shows the session of the tab, opens a new isolated tab, and
+  opens the current page again in a session of its own.
+- Agent control: a snapshot ref is refused after the page was replaced; typing continues at the end of a field; a dialog or a
+  page that did not load is reported at once.
+
+### Security (agent control)
+- Agents cannot change developer settings in any request shape, approve an extension, send Flux's own files or network
+  paths to a site, or save pages of private tabs to disk. "Leave site?" is only answered while an agent is at work.
+- Text from pages is marked as untrusted in every tool that returns it.
+
+### Fixed
+- Importing a session, and cookie tools for a session without an open page, work again.
+- The end of a page that was already replaced no longer brings back its address or stops the loading sign.
+- "Memory in use" (Settings and the toolbar chip) counts every Flux process; before, it left out the web pages.
+- Two downloads with the same name at the same time no longer share a file; a download cut off by a page crash is shown
+  as stopped.
+- The address bar follows the tab when you switch tabs.
+
+### Removed
+- Developer dock Network and Console panels (OD-017). Use WebView2's own DevTools: F12, or "Open DevTools" in the dock.
+
+### Changed
+- Extensions: MV3 installs get a worker wrapper (`ext/worker.rs`). `tabs.query` and `windows.*` answer like a one-window browser,
+  and a toolbar click reaches `action.onClicked`. Unpacked extensions are not changed.
+- Silent extension updates need: both versions from the store, a newer version, and no new permission or host.
+- Extension package and filter-list downloads use the global proxy, HTTPS only. A SOCKS proxy stops the download.
+- `ext_load_unpacked` is refused unless Developer Mode is on.
+
+### Added
+- Start page: wallpapers, gradients, solid colours, own picture, clock, bookmarks, most visited, recently closed.
+- Accent colours. Offline and connection error pages with retry. Downloads button with progress.
+- Site permissions list in Settings (WebView2's saved choices).
+- Extensions installed as MV3 can open their own pages (welcome, options) as tabs; websites cannot open them.
+- Alt+Enter in the address bar opens the typed address in a new tab.
+- Website notifications as Windows toasts; a click opens or focuses the site's tab.
+- Tab open and close animation, off with reduced motion.
+- Two editions from one codebase: general Flux and Flux Dev (`--features dev`, binary `flux-dev`, own data root, title, UI
+  dir `ui/dist-dev`, icon and installer `FluxDevSetup`). Developer features are compiled out of the general build, including the
+  automation API, DevTools (F12 / Ctrl+Shift+I do nothing), emulation, per-session UA/proxy, cookie file IO and the dev IPC commands.
+- Smart cache cleaning: `--disk-cache-size`, a 10 minute trim of cached files older than `keep_minutes` per live profile (never
+  cookies, storage, IndexedDB, service workers, passwords), optional CacheStorage trim, `metrics.cache_mb` / `cache_freed_mb`.
+  Test: `e2e_cache`.
+- Memory saver: background tabs are trimmed (memory target Low) then frozen (TrySuspend) per mode (off/balanced/max/custom);
+  tab states `trimmed` and `frozen`; old `{enabled, level}` settings migrate.
+- Idle with snapshot: a hidden tab is put to sleep after `idle_s` (or on demand / RAM pressure): scroll (window + scroll
+  containers), changed form fields (never password, file, `autocomplete=off`), `history.state` are captured by script (<= 64 KB,
+  stored in SQLite), a ~240 px JPEG thumbnail is taken, the WebView is destroyed (`idle`). Waking reloads the URL and restores the
+  snapshot after load (input/change events dispatched). Never for audio, loading, pinned, keep-awake, never-freeze hosts, open
+  downloads, live WebRTC calls or (dev) capture; if the snapshot fails the tab is frozen instead.
+- RAM pressure: `ram_cap_mb` (process-tree private working set) or system RAM under 15% free puts least recently used eligible
+  tabs to sleep (at most every 10 s).
+- Task manager (Shift+Esc): 2 s sampling of Flux's process tree (private working set, CPU %), renderer -> tab mapping through
+  WebView2 `GetProcessExtendedInfos` + main frame ids, shared renderers listed once, saved-memory estimate; IPC `task_manager`,
+  `tab_lifecycle`, `keep_awake`, `free_memory_now`, `end_process` (only our own tree, never the browser/UI processes),
+  `clear_cache_keep_logins`. `suspend_tabs` is now an alias of idle. Test: `e2e_mem`.
+- `scripts/build-release.ps1 -Edition general|dev|both`; CI builds and tests both editions.
+- Native page-focused shortcuts (new_temp, new_same, duplicate, pin, focus_search, toggle_sidebar, cycle_focus, move_left/right,
+  new_group, shortcuts, toggle_device, settings, toggle_dock) forwarded to the UI and swallowed from the page.
+- `tab_patch` IPC deltas for title/url/loading/favicon/nav events (UI opts in with `ready.patches`); startup timeline in the log.
+- Shields: first requests wait (max 2 s) for the cached engine to load, so nothing slips through unfiltered at launch.
+- Benchmark: `BENCH_TAG` result suffix; skipped (not failed) in debug builds. Hashed UI assets served with immutable caching.
+- Isolated, shared, and temporary sessions, each backed by its own WebView2 profile; cookies, localStorage,
+  and IndexedDB isolation verified by an end-to-end test, including after restart.
+- Frameless window with a single top bar; tab display modes (normal, compact, dots).
+- Sidebar with workspaces, groups, sessions, tabs, and recently closed tabs.
+- Settings modal; light and dark themes.
+- Tab restore after restart (SQLite metadata store, WAL, versioned migrations).
+- Strict IPC layer between the Svelte chrome and Rust (origin check, `deny_unknown_fields`).
+- Page screenshots via WebView2.
+- Local automation API (127.0.0.1, per-run token, audit log; off by default).
+- `flux-mcp` MCP server (stdio, 51 tools).
+- Open-source project files: licenses (MIT OR Apache-2.0), contributing guide, code of conduct, security
+  policy, issue/PR templates, CI, roadmap.
+- UI banner shown when the mock backend is active.
+- Network tools: capture, rules (block, mock, modify_headers, redirect, delay), conditions, HAR, cookies, console,
+  replay, page control; MCP tools `net_replay`, `set_session_user_agent`, `set_session_proxy` (51 tools in total).
+- Per-session default User-Agent and per-session proxy (own WebView2 environment and data folder per proxy);
+  global proxy setting (applies after restart). SQLite migration v3.
+- Session export/import (`.flux-session`, Argon2id + XChaCha20-Poly1305, encrypted by default), cookies.txt and
+  JSON cookie import/export, native file picker (`pick_file`); per-tab device emulation with presets (persisted;
+  SQLite migration v4); global/tab/session User-Agent scopes with defined precedence; 6 new MCP tools.
+  See docs/SESSION_IO.md.
+
+### Fixed
+- A booting tab no longer flips to Active when its about:blank placeholder finishes; blank tabs no longer stay Loading.
+- Network rules, capture and conditions now apply to a tab's very first request (views start at about:blank, CDP
+  setup is awaited, then the URL loads).

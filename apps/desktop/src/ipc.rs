@@ -1,0 +1,846 @@
+//! UI <-> Rust wire types (docs/IPC.md). Unknown commands/fields are rejected by serde.
+use crate::app::sessionio::{CookieFormat, FileFilter, Include, PickPurpose, Secret, UaScope};
+use crate::model::{SessionMode, SettingsPatch, State};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Distinguishes "absent" (outer None) from explicit `null` (Some(None)).
+pub fn some<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cmd {
+    /// `patches: true` = the UI applies `tab_patch` messages; otherwise every change is a full state push.
+    Ready {
+        #[serde(default)]
+        patches: bool,
+    },
+    Layout {
+        top: f64,
+        left: f64,
+        right: f64,
+        bottom: f64,
+    },
+    /// Areas (window px) where the chrome draws over the page: cut out of the page window.
+    Cutout {
+        rects: Vec<Hole>,
+    },
+    /// Take a picture of the visible page for what is drawn over it (answered with `behind`).
+    Behind {},
+    /// Give the keyboard back to the active page.
+    FocusPage {},
+    /// Legacy: hide the whole page view. The UI uses `Cutout`.
+    Overlay {
+        open: bool,
+    },
+    /// Legacy: accepted, does nothing.
+    OverlayCommit {},
+    SavePage {
+        id: String,
+    },
+    MuteTabs {
+        ids: Vec<String>,
+        muted: bool,
+    },
+    ClearBrowsingData {
+        range: crate::model::HistoryRange,
+        history: bool,
+        downloads: bool,
+        cookies: bool,
+        cache: bool,
+    },
+    DownloadAction {
+        id: u32,
+        action: crate::downloads::Action,
+    },
+    DownloadsClear {},
+    FindStop {
+        id: String,
+    },
+    NewTab {
+        url: Option<String>,
+        mode: Option<SessionMode>,
+        session_id: Option<String>,
+        group_id: Option<String>,
+        /// Load it behind the current tab instead of switching to it.
+        #[serde(default)]
+        background: bool,
+    },
+    /// The user takes a tab over from an agent, or hands it back. Never accepted from an agent.
+    AgentPause {
+        id: String,
+        paused: bool,
+    },
+    /// Size of the window in logical px (agents).
+    WindowSize {
+        width: u32,
+        height: u32,
+    },
+    CloseTabs {
+        ids: Vec<String>,
+    },
+    ReopenClosed {},
+    ActivateTab {
+        id: String,
+    },
+    Navigate {
+        id: String,
+        url: String,
+    },
+    Back {
+        id: String,
+    },
+    Forward {
+        id: String,
+    },
+    Reload {
+        id: String,
+        /// Ignore the cache.
+        #[serde(default)]
+        hard: bool,
+    },
+    Stop {
+        id: String,
+    },
+    /// Page zoom: step -1 / 1 moves through the zoom levels; 0 resets to 100%.
+    PageZoom {
+        id: String,
+        step: i8,
+    },
+    /// Source of the page in a new tab of the same session.
+    ViewSource {
+        id: String,
+    },
+    PrintPage {
+        id: String,
+    },
+    ToggleFullscreen {},
+    /// Bookmark the tab's page, or remove it if already bookmarked.
+    ToggleBookmark {
+        id: String,
+    },
+    RemoveBookmark {
+        id: String,
+    },
+    ClearHistory {
+        range: crate::model::HistoryRange,
+    },
+    MoveTab {
+        id: String,
+        index: usize,
+        #[serde(default, deserialize_with = "some")]
+        group_id: Option<Option<String>>,
+    },
+    DuplicateTabs {
+        ids: Vec<String>,
+    },
+    SuspendTabs {
+        ids: Vec<String>,
+    },
+    WakeTabs {
+        ids: Vec<String>,
+    },
+    ReloadTabs {
+        ids: Vec<String>,
+    },
+    PinTabs {
+        ids: Vec<String>,
+        pinned: bool,
+    },
+    RenameTab {
+        id: String,
+        title: Option<String>,
+    },
+    AssignGroup {
+        ids: Vec<String>,
+        group_id: Option<String>,
+    },
+    CreateGroup {
+        name: String,
+        color: String,
+        tab_ids: Option<Vec<String>>,
+    },
+    UpdateGroup {
+        id: String,
+        name: Option<String>,
+        color: Option<String>,
+        collapsed: Option<bool>,
+        index: Option<usize>,
+    },
+    DeleteGroup {
+        id: String,
+        close_tabs: bool,
+    },
+    CreateSession {
+        name: String,
+        color: Option<String>,
+        temporary: Option<bool>,
+    },
+    UpdateSession {
+        id: String,
+        name: Option<String>,
+        color: Option<String>,
+        /// Absent = unchanged; null or "" = clear.
+        #[serde(default, deserialize_with = "some")]
+        user_agent: Option<Option<String>>,
+        #[serde(default, deserialize_with = "some")]
+        proxy: Option<Option<String>>,
+    },
+    DeleteSession {
+        id: String,
+    },
+    ClearSessionData {
+        id: String,
+    },
+    CreateWorkspace {
+        name: String,
+    },
+    UpdateWorkspace {
+        id: String,
+        name: String,
+    },
+    DeleteWorkspace {
+        id: String,
+    },
+    SwitchWorkspace {
+        id: String,
+    },
+    SetSettings {
+        settings: Box<SettingsPatch>,
+    },
+    Devtools {
+        id: String,
+    },
+    Screenshot {
+        ids: Vec<String>,
+    },
+    Find {
+        id: String,
+        text: String,
+        forward: bool,
+    },
+    Window {
+        action: WindowAction,
+    },
+    OpenExternal {
+        id: String,
+        /// Optional echo of the url from `confirm_external`; if present it must match the stored one.
+        url: Option<String>,
+    },
+    // ---- network tools (docs/NETWORK.md) ----
+    NetCapture {
+        id: String,
+        on: bool,
+    },
+    NetClear {
+        id: String,
+    },
+    NetGet {
+        id: String,
+        req_id: String,
+        body: bool,
+    },
+    NetExportHar {
+        id: String,
+        include_secrets: bool,
+        /// Required when `include_secrets` is true.
+        #[serde(default)]
+        confirm: bool,
+    },
+    NetReplay {
+        id: String,
+        req_id: String,
+    },
+    NetConditions {
+        id: String,
+        preset: String,
+        down_kbps: Option<f64>,
+        up_kbps: Option<f64>,
+        latency_ms: Option<f64>,
+        disable_cache: Option<bool>,
+        user_agent: Option<String>,
+    },
+    NetRuleUpsert {
+        rule: crate::net::NetRule,
+    },
+    NetRuleDelete {
+        rule_id: String,
+    },
+    NetRuleMove {
+        rule_id: String,
+        index: usize,
+    },
+    CookiesList {
+        session_id: String,
+        url: Option<String>,
+    },
+    CookieSet {
+        session_id: String,
+        cookie: crate::net::Cookie,
+    },
+    CookieDelete {
+        session_id: String,
+        name: String,
+        domain: String,
+        path: String,
+    },
+    // ---- emulation, User-Agent, session import/export (docs/SESSION_IO.md) ----
+    SetEmulation {
+        ids: Vec<String>,
+        /// null = off.
+        emulation: Option<crate::net::EmuReq>,
+    },
+    SetUserAgent {
+        scope: UaScope,
+        ids: Option<Vec<String>>,
+        session_id: Option<String>,
+        /// null / absent / "" = clear.
+        user_agent: Option<String>,
+    },
+    SessionExport {
+        id: String,
+        path: Option<String>,
+        passphrase: Option<Secret>,
+        #[serde(default)]
+        plaintext: bool,
+        include: Option<Include>,
+    },
+    SessionImport {
+        path: String,
+        passphrase: Option<Secret>,
+        into_session_id: Option<String>,
+        /// Required with `into_session_id` (merging into an existing session).
+        #[serde(default)]
+        confirm: bool,
+    },
+    CookiesExport {
+        session_id: String,
+        format: CookieFormat,
+        path: Option<String>,
+    },
+    CookiesImport {
+        session_id: String,
+        format: CookieFormat,
+        path: String,
+    },
+    PickFile {
+        purpose: PickPurpose,
+        filters: Option<Vec<FileFilter>>,
+    },
+    /// Choose the picture of the start page.
+    PickBackground {},
+    PermissionsList {},
+    PermissionSet {
+        origin: String,
+        kind: crate::permissions::PermissionKind,
+        state: crate::permissions::PermissionChange,
+    },
+    // ---- Shields (docs/PRIVACY.md) ----
+    ShieldSite {
+        host: String,
+        enabled: bool,
+    },
+    ShieldUpdateLists {},
+    ShieldSession {
+        session_id: String,
+        /// null = follow the global switch.
+        enabled: Option<bool>,
+    },
+    // ---- Chrome extensions (docs/EXTENSIONS.md) ----
+    /// Web Store link or 32-letter id.
+    ExtInstallStore {
+        input: String,
+    },
+    /// `path` null = ask with a file dialog (.crx / .zip).
+    ExtInstallFile {
+        path: Option<String>,
+    },
+    ExtLoadUnpacked {
+        path: Option<String>,
+    },
+    /// Answer to `State.ext_prompt`.
+    ExtConfirm {
+        /// `ext_prompt.key`
+        key: String,
+        accept: bool,
+    },
+    ExtSetEnabled {
+        id: String,
+        enabled: bool,
+    },
+    ExtSetSession {
+        id: String,
+        session_id: String,
+        enabled: bool,
+    },
+    ExtPin {
+        id: String,
+        pinned: bool,
+    },
+    ExtRemove {
+        id: String,
+    },
+    /// Check the Web Store for newer versions now.
+    ExtUpdate {},
+    /// The pointer rests on an extension button: get an empty popup view ready.
+    ExtPopupWarm {},
+    /// Open the popup under the toolbar button: `x` = right edge, `y` = bottom (logical px).
+    ExtPopup {
+        id: String,
+        x: f64,
+        y: f64,
+        /// Opened with the keyboard: the popup takes it.
+        #[serde(default)]
+        focus: bool,
+    },
+    ExtClosePopup {},
+    ExtOptions {
+        id: String,
+    },
+    // ---- memory & task manager (docs/MEMORY.md) ----
+    TabLifecycle {
+        ids: Vec<String>,
+        action: LifeAction,
+    },
+    KeepAwake {
+        id: String,
+        on: bool,
+    },
+    FreeMemoryNow {},
+    EndProcess {
+        pid: u32,
+    },
+    TaskManager {
+        on: bool,
+    },
+    ClearCacheKeepLogins {},
+}
+
+impl Cmd {
+    /// The single Developer Mode gate (docs/SECURITY.md). `Err(name)` = a developer command whose
+    /// toggle is off in `d` (= `Settings::effective()`): drop it, log only `name`. Public commands pass.
+    pub fn dev_gate(&self, d: &crate::model::DeveloperSettings) -> Result<(), &'static str> {
+        let (name, on) = match self {
+            Cmd::Devtools { .. } => ("devtools", d.devtools_shortcut),
+            Cmd::AgentPause { .. } => ("agent_pause", d.agent_control),
+            Cmd::WindowSize { .. } => ("window_size", d.agent_control),
+            Cmd::NetCapture { .. } => ("net_capture", d.network_console_panels),
+            Cmd::NetClear { .. } => ("net_clear", d.network_console_panels),
+            Cmd::NetGet { .. } => ("net_get", d.network_console_panels),
+            Cmd::NetExportHar { .. } => ("net_export_har", d.network_console_panels),
+            Cmd::NetReplay { .. } => ("net_replay", d.network_console_panels),
+            Cmd::NetConditions { user_agent, .. } if user_agent.is_some() => {
+                ("net_conditions", d.network_console_panels && d.per_tab_ua)
+            }
+            Cmd::NetConditions { .. } => ("net_conditions", d.network_console_panels),
+            Cmd::NetRuleUpsert { .. } => ("net_rule_upsert", d.request_rules),
+            Cmd::NetRuleDelete { .. } => ("net_rule_delete", d.request_rules),
+            Cmd::NetRuleMove { .. } => ("net_rule_move", d.request_rules),
+            Cmd::CookiesList { .. } => ("cookies_list", d.cookie_tools),
+            Cmd::CookieSet { .. } => ("cookie_set", d.cookie_tools),
+            Cmd::CookieDelete { .. } => ("cookie_delete", d.cookie_tools),
+            Cmd::CookiesExport { .. } => ("cookies_export", d.cookie_tools),
+            Cmd::CookiesImport { .. } => ("cookies_import", d.cookie_tools),
+            Cmd::SetEmulation { .. } => ("set_emulation", d.responsive_toolbar),
+            // Scope `all` is the public global UA (same field as SettingsPatch.user_agent).
+            Cmd::SetUserAgent { scope, .. } => (
+                "set_user_agent",
+                matches!(scope, UaScope::All) || d.per_tab_ua,
+            ),
+            Cmd::ExtLoadUnpacked { .. } => ("ext_load_unpacked", d.load_unpacked_extensions),
+            Cmd::UpdateSession {
+                user_agent, proxy, ..
+            } => (
+                "update_session",
+                (user_agent.is_none() || d.per_tab_ua) && (proxy.is_none() || d.isolated_accounts),
+            ),
+            _ => return Ok(()),
+        };
+        if on {
+            Ok(())
+        } else {
+            Err(name)
+        }
+    }
+}
+
+/// A rounded rectangle in window coordinates (logical px).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Hole {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub r: f64,
+}
+
+pub const MAX_HOLES: usize = 32;
+
+/// Drop malformed rectangles and cap the list (the values end up in Win32 region calls).
+pub fn valid_holes(v: Vec<Hole>) -> Vec<Hole> {
+    let ok = |n: f64| n.is_finite() && (-20_000.0..=20_000.0).contains(&n);
+    v.into_iter()
+        .filter(|h| [h.x, h.y, h.w, h.h, h.r].into_iter().all(ok))
+        .filter(|h| h.w >= 1.0 && h.h >= 1.0 && h.r >= 0.0)
+        .take(MAX_HOLES)
+        .collect()
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LifeAction {
+    Trim,
+    Freeze,
+    Idle,
+    Wake,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    /// Bring the window of a headless run on screen, or put it away again.
+    Show,
+    Hide,
+    Drag,
+    DragResizeN,
+    DragResizeNw,
+    DragResizeNe,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Msg<'a> {
+    State {
+        state: &'a State,
+        /// Fields left empty because they did not change: the UI keeps its previous value.
+        stale: &'a [&'a str],
+    },
+    Metrics {
+        metrics: &'a crate::model::Metrics,
+    },
+    FindResult {
+        id: &'a str,
+        index: i32,
+        count: i32,
+    },
+    Permissions {
+        items: &'a [crate::permissions::Item],
+    },
+    Downloads {
+        items: &'a [crate::downloads::View],
+    },
+    /// Small delta for high-frequency tab events (title/url/loading/favicon/nav).
+    TabPatch {
+        id: &'a str,
+        fields: serde_json::Map<String, serde_json::Value>,
+    },
+    Shortcut {
+        action: &'a str,
+    },
+    Toast {
+        level: &'a str,
+        text: &'a str,
+    },
+    ConfirmExternal {
+        id: &'a str,
+        url: &'a str,
+    },
+    FilePicked {
+        purpose: &'a str,
+        path: Option<&'a str>,
+    },
+    Processes {
+        sampled_at: i64,
+        system: crate::procs::Sys,
+        rows: &'a [crate::procs::Row],
+        saved_mb_est: f64,
+    },
+}
+
+pub fn parse(body: &str) -> Result<Cmd, serde_json::Error> {
+    serde_json::from_str(body)
+}
+
+/// Origins the chrome view can have. wry on Windows maps `flux://ui/` to `http://flux.ui/`.
+pub fn is_chrome_origin(uri: &str) -> bool {
+    ["http://flux.ui", "flux://ui"].iter().any(|p| {
+        uri == *p
+            || uri
+                .strip_prefix(p)
+                .is_some_and(|r| r.starts_with(['/', '?', '#']))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holes_are_bounded() {
+        let h = |x: f64, w: f64| Hole {
+            x,
+            y: 0.0,
+            w,
+            h: 10.0,
+            r: 4.0,
+        };
+        let got = valid_holes(vec![
+            h(0.0, 5.0),
+            h(f64::NAN, 5.0),
+            h(1e9, 5.0),
+            h(0.0, 0.0),
+        ]);
+        assert_eq!(got, vec![h(0.0, 5.0)]);
+        assert_eq!(valid_holes(vec![h(0.0, 5.0); 100]).len(), MAX_HOLES);
+        assert!(
+            parse(r#"{"cmd":"cutout","rects":[{"x":1,"y":2,"w":3,"h":4,"r":5,"z":1}]}"#).is_err()
+        );
+        assert!(parse(r#"{"cmd":"cutout","rects":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn parses_valid() {
+        assert!(matches!(
+            parse(r#"{"cmd":"overlay_commit"}"#),
+            Ok(Cmd::OverlayCommit {})
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"ext_install_store","input":"abc"}"#),
+            Ok(Cmd::ExtInstallStore { .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"ext_install_file","path":null}"#),
+            Ok(Cmd::ExtInstallFile { path: None })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"ext_popup","id":"a","x":1.5,"y":2}"#),
+            Ok(Cmd::ExtPopup { .. })
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"cmd":"permission_set","origin":"https://a.com","kind":"camera","state":"ask"}"#
+            ),
+            Ok(Cmd::PermissionSet { .. })
+        ));
+        assert!(
+            parse(r#"{"cmd":"permission_set","origin":"a","kind":"x","state":"ask"}"#).is_err()
+        );
+        assert!(matches!(
+            parse(r#"{"cmd":"pick_background"}"#),
+            Ok(Cmd::PickBackground {})
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"ext_popup_warm"}"#),
+            Ok(Cmd::ExtPopupWarm {})
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"ready"}"#),
+            Ok(Cmd::Ready { patches: false })
+        ));
+        let c = parse(r#"{"cmd":"new_tab","url":"x.com","mode":"temporary"}"#).unwrap();
+        assert!(matches!(
+            c,
+            Cmd::NewTab {
+                mode: Some(SessionMode::Temporary),
+                ..
+            }
+        ));
+        let c = parse(r#"{"cmd":"move_tab","id":"a","index":1,"group_id":null}"#).unwrap();
+        assert!(matches!(
+            c,
+            Cmd::MoveTab {
+                group_id: Some(None),
+                ..
+            }
+        ));
+        let c = parse(r#"{"cmd":"move_tab","id":"a","index":1}"#).unwrap();
+        assert!(matches!(c, Cmd::MoveTab { group_id: None, .. }));
+        assert!(parse(r#"{"cmd":"set_settings","settings":{"perf_mode":"eco"}}"#).is_ok());
+        assert!(matches!(
+            parse(r#"{"cmd":"tab_lifecycle","ids":["a"],"action":"idle"}"#),
+            Ok(Cmd::TabLifecycle {
+                action: LifeAction::Idle,
+                ..
+            })
+        ));
+        assert!(parse(r#"{"cmd":"end_process","pid":-1}"#).is_err());
+        assert!(parse(r#"{"cmd":"free_memory_now"}"#).is_ok());
+        let c = parse(r#"{"cmd":"window","action":"toggle_maximize"}"#).unwrap();
+        assert!(matches!(
+            c,
+            Cmd::Window {
+                action: WindowAction::ToggleMaximize
+            }
+        ));
+        assert!(parse(r#"{"cmd":"open_external","id":"x"}"#).is_ok());
+        let c = parse(r#"{"cmd":"update_session","id":"s","name":"n"}"#).unwrap();
+        assert!(matches!(c, Cmd::UpdateSession { .. }));
+        assert!(parse(r#"{"cmd":"shield_site","host":"a.com","enabled":false}"#).is_ok());
+        assert!(parse(r#"{"cmd":"shield_update_lists"}"#).is_ok());
+        assert!(parse(r#"{"cmd":"shield_session","session_id":"s","enabled":null}"#).is_ok());
+        assert!(parse(r#"{"cmd":"set_settings","settings":{"shields":{"enabled":false,"lists":[{"id":"easylist","enabled":true}]},"privacy":{"gpc":false}}}"#).is_ok());
+        let c = parse(r#"{"cmd":"session_export","id":"s","passphrase":"hunter2hunter2","include":{"cookies":true}}"#).unwrap();
+        assert!(
+            !format!("{c:?}").contains("hunter2"),
+            "passphrase must not reach Debug output"
+        );
+        assert!(parse(r#"{"cmd":"session_import","path":"C:/x.flux-session"}"#).is_ok());
+        assert!(parse(r#"{"cmd":"pick_file","purpose":"export","filters":[{"name":"x","extensions":["txt"]}]}"#).is_ok());
+    }
+
+    #[test]
+    fn rejects_bad() {
+        assert!(parse(r#"{"cmd":"rm_rf"}"#).is_err());
+        assert!(parse(r#"{"cmd":"ext_remove"}"#).is_err());
+        assert!(parse(r#"{"cmd":"ext_popup","id":"a","x":1}"#).is_err());
+        assert!(parse(r#"{"cmd":"ext_confirm","key":"t","accept":true,"x":1}"#).is_err());
+        assert!(parse(r#"{"cmd":"shield_site","host":"a.com"}"#).is_err());
+        assert!(parse(r#"{"cmd":"set_settings","settings":{"privacy":{"nope":true}}}"#).is_err());
+        assert!(parse(r#"{"cmd":"ready","extra":1}"#).is_err());
+        assert!(parse(r#"{"cmd":"close_tabs"}"#).is_err());
+        assert!(parse(r#"{"cmd":"close_tabs","ids":"a"}"#).is_err());
+        assert!(parse(r#"{"cmd":"set_settings","settings":{"bogus":1}}"#).is_err());
+        assert!(parse(r#"{"cmd":"new_tab","mode":"weird"}"#).is_err());
+        assert!(parse(r#"{"cmd":"window","action":"explode"}"#).is_err());
+        assert!(parse(r#"{"cmd":"window"}"#).is_err());
+        assert!(parse("not json").is_err());
+        assert!(parse(r#"{"t":"back"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_dev() {
+        let c =
+            parse(r#"{"cmd":"update_session","id":"s","user_agent":null,"proxy":"http://h:1"}"#)
+                .unwrap();
+        assert!(matches!(
+            c,
+            Cmd::UpdateSession {
+                user_agent: Some(None),
+                proxy: Some(Some(_)),
+                ..
+            }
+        ));
+        let c = parse(r#"{"cmd":"update_session","id":"s","name":"n"}"#).unwrap();
+        assert!(matches!(
+            c,
+            Cmd::UpdateSession {
+                user_agent: None,
+                proxy: None,
+                ..
+            }
+        ));
+        assert!(parse(r#"{"cmd":"net_capture","id":"x","on":true}"#).is_ok());
+        assert!(
+            parse(r#"{"cmd":"net_conditions","id":"x","preset":"slow3g","user_agent":null}"#)
+                .is_ok()
+        );
+        assert!(parse(r#"{"cmd":"net_rule_upsert","rule":{"id":"1","scope":{"kind":"global"},"enabled":true,"pattern":"*","action":{"kind":"block"}}}"#).is_ok());
+        assert!(
+            parse(r#"{"cmd":"net_rule_upsert","rule":{"id":"1","scope":{"kind":"x"}}}"#).is_err()
+        );
+        assert!(parse(
+            r#"{"cmd":"cookie_delete","session_id":"s","name":"a","domain":"d","path":"/"}"#
+        )
+        .is_ok());
+        assert!(
+            parse(r#"{"cmd":"set_emulation","ids":["a"],"emulation":{"preset":"iphone-15"}}"#)
+                .is_ok()
+        );
+        assert!(parse(r#"{"cmd":"set_emulation","ids":["a"],"emulation":null}"#).is_ok());
+        assert!(parse(r#"{"cmd":"set_user_agent","scope":"all","user_agent":null}"#).is_ok());
+        assert!(parse(r#"{"cmd":"cookies_export","session_id":"s","format":"netscape"}"#).is_ok());
+        assert!(parse(
+            r#"{"cmd":"cookies_import","session_id":"s","format":"json","path":"C:/c.json"}"#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_bad_dev() {
+        assert!(parse(r#"{"cmd":"set_user_agent","scope":"everything"}"#).is_err());
+        assert!(parse(r#"{"cmd":"set_emulation","ids":["a"],"emulation":{"bogus":1}}"#).is_err());
+        assert!(parse(r#"{"cmd":"cookies_export","session_id":"s","format":"xml"}"#).is_err());
+        assert!(
+            parse(r#"{"cmd":"session_export","id":"s","include":{"cookies":true,"x":1}}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn developer_commands_refused_when_off() {
+        use crate::model::DeveloperSettings;
+        let off = DeveloperSettings::none();
+        let on = DeveloperSettings {
+            cookie_tools: true,
+            load_unpacked_extensions: true,
+            per_tab_ua: true,
+            ..Default::default()
+        };
+        for b in [
+            r#"{"cmd":"devtools","id":"x"}"#,
+            r#"{"cmd":"ext_load_unpacked","path":null}"#,
+            r#"{"cmd":"net_capture","id":"x","on":true}"#,
+            r#"{"cmd":"net_clear","id":"x"}"#,
+            r#"{"cmd":"net_get","id":"x","req_id":"r","body":false}"#,
+            r#"{"cmd":"net_export_har","id":"x","include_secrets":false}"#,
+            r#"{"cmd":"net_replay","id":"x","req_id":"r"}"#,
+            r#"{"cmd":"net_conditions","id":"x","preset":"slow3g"}"#,
+            r#"{"cmd":"net_rule_delete","rule_id":"1"}"#,
+            r#"{"cmd":"net_rule_move","rule_id":"1","index":0}"#,
+            r#"{"cmd":"cookies_list","session_id":"s"}"#,
+            r#"{"cmd":"cookie_delete","session_id":"s","name":"a","domain":"d","path":"/"}"#,
+            r#"{"cmd":"set_emulation","ids":["a"],"emulation":null}"#,
+            r#"{"cmd":"set_user_agent","scope":"tabs","ids":["a"],"user_agent":"x"}"#,
+            r#"{"cmd":"set_user_agent","scope":"session","session_id":"s","user_agent":"x"}"#,
+            r#"{"cmd":"cookies_export","session_id":"s","format":"json"}"#,
+            r#"{"cmd":"cookies_import","session_id":"s","format":"json","path":"C:/c.json"}"#,
+            r#"{"cmd":"update_session","id":"s","proxy":"http://h:1"}"#,
+            r#"{"cmd":"update_session","id":"s","user_agent":"x"}"#,
+        ] {
+            let c = parse(b).unwrap();
+            assert!(c.dev_gate(&off).is_err(), "{b} must be refused");
+            assert!(c.dev_gate(&on).is_ok(), "{b} must pass when enabled");
+        }
+        // Public commands are never gated.
+        for b in [
+            r#"{"cmd":"set_user_agent","scope":"all","user_agent":null}"#,
+            r#"{"cmd":"update_session","id":"s","name":"n"}"#,
+            r#"{"cmd":"new_tab"}"#,
+            r#"{"cmd":"session_export","id":"s"}"#,
+        ] {
+            assert!(parse(b).unwrap().dev_gate(&off).is_ok(), "{b}");
+        }
+        // Sub-toggles are separate: cookie tools do not unlock unpacked extensions.
+        let only = DeveloperSettings {
+            cookie_tools: true,
+            load_unpacked_extensions: false,
+            ..DeveloperSettings::none()
+        };
+        assert!(parse(r#"{"cmd":"cookies_list","session_id":"s"}"#)
+            .unwrap()
+            .dev_gate(&only)
+            .is_ok());
+        assert!(parse(r#"{"cmd":"ext_load_unpacked","path":null}"#)
+            .unwrap()
+            .dev_gate(&only)
+            .is_err());
+    }
+
+    #[test]
+    fn origin_check() {
+        assert!(is_chrome_origin("http://flux.ui/index.html"));
+        assert!(is_chrome_origin("flux://ui/"));
+        assert!(!is_chrome_origin("http://flux.ui.evil.com/"));
+        assert!(!is_chrome_origin("https://example.com/"));
+        assert!(!is_chrome_origin("http://flux.uix/"));
+        assert!(!is_chrome_origin("https://flux.ui/"));
+    }
+}

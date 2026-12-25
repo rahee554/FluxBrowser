@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shield frames/workers</title>
+<script>
+  window.w = 'pending';
+  const w = new Worker('/shield-worker.js');
+  w.onmessage = e => { window.w = e.data; };
+</script>
+<iframe src="http://localhost:8795/shield-frame-inner.html"></iframe>

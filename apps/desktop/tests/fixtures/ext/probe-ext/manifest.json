@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Flux API Probe",
+  "version": "1.0",
+  "description": "Measures which chrome.* APIs work in WebView2 (docs/research/extension-compat-2026-12.md). Test fixture only.",
+  "permissions": [
+    "tabs", "activeTab", "scripting", "storage", "unlimitedStorage", "contextMenus", "notifications", "alarms",
+    "cookies", "downloads", "webNavigation", "webRequest", "webRequestBlocking", "declarativeNetRequest",
+    "declarativeNetRequestFeedback", "bookmarks", "history", "identity", "sidePanel", "offscreen",
+    "nativeMessaging", "management", "tabGroups", "sessions", "userScripts", "topSites", "idle", "search",
+    "readingList", "browsingData", "privacy", "fontSettings", "tts", "system.display", "debugger",
+    "pageCapture", "tabCapture", "declarativeContent", "proxy", "power"
+  ],
+  "optional_permissions": ["geolocation"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1/*"], "js": ["cs-iso.js"], "run_at": "document_start" },
+    { "matches": ["http://127.0.0.1/*"], "js": ["cs-main.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["http://127.0.0.1/*"], "css": ["cs.css"] }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "API Probe" },
+  "options_page": "page.html",
+  "devtools_page": "devtools.html",
+  "side_panel": { "default_path": "page.html" },
+  "omnibox": { "keyword": "dlp" },
+  "commands": {
+    "probe-command": { "suggested_key": { "default": "Alt+Shift+Y" }, "description": "Probe command" },
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+U" } }
+  },
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "static", "enabled": true, "path": "rules.json" }]
+  },
+  "web_accessible_resources": [{ "resources": ["page.html"], "matches": ["http://127.0.0.1/*"] }]
+}

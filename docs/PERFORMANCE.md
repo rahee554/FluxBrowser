@@ -1,0 +1,135 @@
+# Performance
+
+Status: first measured results recorded below (2026-11-03, one machine). Do not quote figures that are not in this file or in benchmarks/results/.
+
+## Principles
+
+- Don't load all tabs at startup. Metadata is restored; WebViews are created on activation.
+- Don't recreate WebViews when regrouping or reordering.
+- Don't block the event loop.
+- Metrics are app-wide only. No fabricated per-tab numbers.
+
+## Policy presets (planned)
+
+| Preset | Max live WebViews | Inactivity before suspend |
+|---|---|---|
+| eco | 3 | 5 min |
+| balanced | 6 | 20 min |
+| performance | 15 | off |
+
+Pinned tabs are exempt from suspension. Suspension destroys the WebView and keeps tab metadata.
+
+## Metrics panel (planned)
+
+- App memory (MB)
+- Browser process memory (MB)
+- Live WebView count
+- Tab and session counts
+
+Metrics are app-wide. No per-tab memory figures are shown.
+
+## Benchmark methodology (planned)
+
+Record every result with:
+
+1. Build: `cargo build --release`, commit hash, Wry/Tao/WebView2 runtime versions.
+2. Machine: CPU, RAM, Windows build, display scale.
+3. Scenario: number of tabs, number of sessions, URLs (local fixture server preferred), actions performed.
+4. Procedure: fixed warm-up, N repeated runs, median and range reported, not single runs.
+5. Measured values: startup to first paint, memory at idle with N live WebViews, time to activate a suspended tab.
+6. Tool: a script or harness committed to the repo so the run can be repeated.
+
+Claims in README, release notes, or UI copy must link to a recorded result.
+
+## Results
+
+Full run: [benchmarks/results/2026-11-03.md](../benchmarks/results/2026-11-03.md). Release build (fat LTO, codegen-units=1),
+3 iterations, median (range), local fixture server, performance preset.
+
+Machine: Intel Core i9-10850K (10C/20T), 31.9 GB RAM, Windows 11 Pro build 26300.9818, WebView2 runtime 156.0.4314.58.
+
+| Metric | Median | Range |
+|---|---|---|
+| Cold start, spawn to automation API ready (empty data dir) | 1076 ms | 791-1086 |
+| Cold start, spawn to first tab loaded | 1283 ms | 976-1300 |
+| Warm start, spawn to API ready | 939 ms | 818-5490 (one slow outlier) |
+| Warm start, spawn to first tab loaded | 1139 ms | 1003-5699 |
+| Memory, 1 tab (flux + WebView2 process tree working set) | 425 MB, 8 processes | 422-471 |
+| Memory, 10 tabs, 1 shared session | 945 MB, 17 processes | 941-1000 |
+| Memory, 10 tabs, 10 isolated sessions | 995 MB, 17 processes | 995-996 |
+| Tab switch (activate_tab round trip) | 33 ms | 2-39 |
+| Idle CPU, 10 tabs, 10 s | 4.9 % of one core | 2.4-7.7 |
+| Suspend wake (activate suspended tab to page loaded) | 228 ms | 153-272 |
+
+Caveats: working set counts shared pages once per process, so the sums over-report real private memory. Wake time is for a
+tiny local page. Tab-switch time includes the automation round trip. Not measured: comparison against Edge or other browsers,
+real-world sites, battery/power. The app's own `metrics.browser_mem_mb` (same process-tree walk, in-process) tracks the
+external measurement within about 6 percent (e.g. 399 vs 425 MB incl. the 26 MB host process at 1 tab).
+
+Reproduce: `cargo test --release -p flux --test bench -- --ignored --nocapture` (`BENCH_ITERS` sets iterations; writes
+`benchmarks/results/<date>.md`; needs a desktop session). Uses `scripts/proc-tree.ps1` and `scripts/machine-info.ps1`.
+
+## Speed pass (2026-11-03): baseline vs after
+
+Same machine, 3 iterations, median (range). Raw files: [baseline](../benchmarks/results/2026-11-03-baseline.md),
+[after](../benchmarks/results/2026-11-03-after.md). Baseline = code before the speed changes (shortcut map and shield wait excepted).
+
+| Metric | Baseline | After |
+|---|---|---|
+| Cold start, spawn to API ready | 944 ms (777-1142) | 895 ms (786-911) |
+| Cold start, spawn to first tab loaded | 1124 ms (1047-1584) | 1213 ms (1088-1261) |
+| Warm start, spawn to API ready | 491 ms (467-15025, one outlier) | 632 ms (443-945) |
+| Warm start, spawn to first tab loaded | 794 ms (625-15523) | 886 ms (613-1279) |
+| Memory, 1 tab | 446 MB | 447 MB |
+| Memory, 10 tabs shared | 971 MB | 989 MB |
+| Tab switch round trip | 23.5 ms | 18.9 ms |
+| Idle CPU, 10 tabs | 5.6 % | 4.8 % |
+| Suspend wake | 162 ms | 129 ms |
+
+Reading: all differences are inside the run-to-run range (single machine, 3 iterations, other processes active); no speed claim
+is made. Kept because they are free or correctness: `tab_patch` (replaces a full state JSON per title/loading event once the UI
+opts in), immutable caching of hashed UI assets and a cached UI directory lookup, the bounded Shields engine wait.
+
+Startup timeline (`startup:` lines in flux.log, ms since process start; cold / warm): state loaded 15 / 3, window created
+46 / 31, first tab view created 486 / 386, chrome UI ready 554 / 422. About 350-440 ms of the budget is synchronous WebView2
+environment + chrome view creation inside `App::new`; SQLite open + load is 3-15 ms, the profile sweep and the Shields engine
+load already run on background threads. Nothing left to defer without touching WebView2 itself.
+
+Shields on first load: the engine is deserialized from `shield/engine.bin` on a worker thread. Before this change a request issued
+before it finished passed unfiltered. Now, while a cached engine is loading, the first request waits up to 2 s (typically a few
+ms); with no cache (fresh install) or a failed load there is no wait, requests pass until the first list build completes.
+
+Evaluated and dropped:
+- Preconnect: WebView2 exposes no preconnect API; a `fetch` HEAD would leak a request to the origin outside the tab's session. Skipped.
+- WebView2 browser-argument flags: none shown to help without weakening isolation or security, none added. Sandbox and site isolation untouched.
+- Precompressed UI: assets are served from disk through a custom protocol (no network), so gzip saves nothing; sizes are
+  index.js 200 KB, index.css 52 KB, html 0.7 KB (uncompressed).
+- SQLite: already WAL + `synchronous=NORMAL`; saves are one transaction per 150 ms debounce window. No change.
+- Tab switching: the live-tab policy is unchanged; no pre-warm added (needs UI hover signal).
+
+## Editions, memory saver and cache (2026-11-04)
+
+Release exe sizes (fat LTO, stripped, same machine): general `flux.exe` 10,185,728 bytes (9.71 MiB); Dev `flux-dev.exe`
+10,809,344 bytes (10.31 MiB), i.e. the developer features cost about 0.6 MiB (+6 %). Dependencies dominate the size, so
+compiling the dev features out mainly buys attack surface (no automation listener, no DevTools, no dev IPC), not megabytes.
+
+Memory saver, 10 tabs of the fixture page in one shared session, `perf_mode=performance` (so the old discard policy stays out
+of the way), process-tree working set (flux + msedgewebview2 descendants) right after switching the saver mode vs 120 s later
+(`cargo test --release -p flux --features dev --test bench memory_saver -- --ignored --nocapture`, one run per mode):
+
+| Mode | Before | After 120 s | Change | Tab states after |
+|---|---|---|---|---|
+| off | 962 MB | 996 MB | +35 MB (+4 %) | 1 active, 9 background |
+| balanced (trim 30 s, freeze 5 min) | 970 MB | 619 MB | -351 MB (-36 %) | 1 active, 9 trimmed |
+| max (trim 10 s, freeze 60 s) | 987 MB | 529 MB | -458 MB (-46 %) | 1 active, 9 frozen |
+
+Single run per mode on one machine with other processes active: read the sizes as "roughly a third to a half", not as exact.
+The fixture page is light (storage.html); heavy pages (video, big SPAs) trim more in absolute terms.
+
+Smart cache cleaning (`e2e_cache`, 24 x 512 KB cacheable responses): HTTP cache 13.3 MB before a forced trim (keep 0 min), 2.6 MB
+after; cookie, localStorage, IndexedDB and the fixture login unchanged.
+
+Release benchmark after the edition split (`BENCH_ITERS=8`, dev build, `benchmarks/results/*-editions.md`): cold start to API ready
+480 ms (459-581), to first tab loaded 747 ms; warm (relaunch, same data dir) 401 ms (388-462), to first tab 604 ms (525-714).
+The earlier 15 s warm-start outliers did not recur in 8 iterations (worst warm start 462 ms); 10 tabs 970 MB (957-985), 1 tab
+445 MB, tab switch 18 ms, idle CPU 3.4 %.

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Flux recording</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f8,#121316);--card:light-dark(#fff,#1d1f25);--line:light-dark(#d9dce5,#2c2e35);--text:light-dark(#1c1c20,#eceef2);--soft:light-dark(#5d5f68,#a3a5ad);--accent:light-dark(#3b6fe0,#7aa2ff);--bad:light-dark(#b42318,#ff8a80)}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(260px,360px) 1fr;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+nav{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}header{display:flex;align-items:center;gap:12px;padding:14px 16px}h1{font-size:16px;margin:0;flex:1}
+ol{list-style:none;margin:0;padding:0 8px 12px;overflow:auto}button{font:inherit;color:inherit;cursor:pointer}
+li button{display:block;width:100%;text-align:left;border:0;border-radius:8px;background:none;padding:8px 10px;overflow-wrap:anywhere}li button:hover{background:var(--card)}li button[aria-current]{background:var(--card);box-shadow:inset 3px 0 var(--accent)}
+b{color:var(--soft);font-weight:600;margin-right:4px}small{display:block;color:var(--soft)}.bad small{color:var(--bad)}
+#play{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 14px}main{display:grid;place-items:center;padding:20px;min-width:0;min-height:0}main img{max-width:100%;max-height:calc(100vh - 40px);border:1px solid var(--line);border-radius:8px}
+@media(max-width:760px){body{grid-template:auto 45vh/1fr}main{order:-1}}
+</style></head>
+<body><nav><header><h1>Flux recording</h1><button id="play">Play</button></header><ol>
+<!--STEPS-->
+</ol></nav><main><img id="big" alt=""></main>
+<script>
+const b=[...document.querySelectorAll('li button')],big=document.getElementById('big'),play=document.getElementById('play');let at=0,timer=0;
+function show(i){at=Math.max(0,Math.min(b.length-1,i));b.forEach((x,k)=>k===at?x.setAttribute('aria-current','step'):x.removeAttribute('aria-current'));const p=b[at].nextElementSibling;big.src=p.src;big.alt=p.alt;b[at].scrollIntoView({block:'nearest'})}
+function stop(){clearInterval(timer);timer=0;play.textContent='Play'}
+b.forEach((x,i)=>x.onclick=()=>{stop();show(i)});
+play.onclick=()=>{if(timer)return stop();if(at===b.length-1)show(0);play.textContent='Pause';timer=setInterval(()=>{if(at===b.length-1)return stop();show(at+1)},900)};
+addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowRight'){stop();show(at+1);e.preventDefault()}if(e.key==='ArrowUp'||e.key==='ArrowLeft'){stop();show(at-1);e.preventDefault()}});show(0);
+</script></body></html>

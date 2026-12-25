@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>audio fixture</title>
+<h1>Audio fixture</h1><p id=s>idle</p>
+<script>
+window.play=async()=>{const c=new AudioContext();await c.resume();const o=c.createOscillator(),g=c.createGain();g.gain.value=0.2;o.connect(g).connect(c.destination);o.start();window.ctx=c;s.textContent='playing:'+c.state;return c.state};
+</script>

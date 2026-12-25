@@ -1,0 +1,54 @@
+import type { Group, Session, State, Tab } from "./types";
+import { send } from "./ipc.svelte";
+import { ui } from "./ui.svelte";
+
+const empty: State = {
+  workspaces: [], active_workspace_id: "", groups: [], tabs: [], sessions: [], active_tab_id: null,
+  recently_closed: [],
+  settings: {
+    theme: "system", tab_mode: "normal", default_session_mode: "shared", perf_mode: "balanced", https_upgrade: true,
+    max_live_webviews: 8, suspend_after_min: 15, dot_size: 8, group_line_px: 2,
+    search_url: "",
+  },
+  metrics: { app_mem_mb: null, browser_mem_mb: null, live_webviews: 0 },
+};
+
+/** Single source of truth: replaced wholesale by every `state` snapshot from Rust. */
+export const app = $state<{ s: State }>({ s: empty });
+
+export const PALETTE = ["#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#e8a23a", "#5bb26a", "#2fa8a0", "#8a93a3"];
+
+const COLOURS = ["Blue", "Violet", "Pink", "Red", "Amber", "Green", "Teal", "Grey"];
+export const colourName = (c: string) => COLOURS[PALETTE.indexOf(c)] ?? "Custom";
+
+/** Tabs of the active workspace in display order: pinned first (stable), rest in strip order. */
+export function visibleTabs(s: State): Tab[] {
+  const t = s.tabs.filter((x) => x.workspace_id === s.active_workspace_id);
+  return [...t.filter((x) => x.pinned), ...t.filter((x) => !x.pinned)];
+}
+export const sessionOf = (s: State, id: string): Session | undefined => s.sessions.find((x) => x.id === id);
+export const groupOf = (s: State, id: string | null): Group | undefined => (id ? s.groups.find((x) => x.id === id) : undefined);
+export const activeTab = (s: State): Tab | undefined => s.tabs.find((t) => t.id === s.active_tab_id);
+/** Pages the chrome draws itself: the start page and Settings. They have no native view. */
+export const isChromePage = (u?: string) => !u || u === "about:blank" || u === "about:settings";
+/** Only a tab that is actually loading shows the indicator. A restored tab that has not been opened yet is idle, not loading. */
+export const isBusy = (t?: Tab) => !!t && !isChromePage(t.url) && t.state === "loading";
+/** What an agent is doing with a tab, for the lock mark. */
+export const agentMark = (id: string | undefined) => (id ? app.s.agent?.tabs?.[id] : undefined);
+export const AGENT_NOTE = { working: "An agent is controlling this tab", paused: "You took this tab over from an agent" };
+export const tabTitle = (t: Tab) => t.custom_title || (isChromePage(t.url) ? (t.url === "about:settings" ? "Settings" : "New tab") : t.title || t.url);
+export const hostOf = (u: string) => { try { return new URL(u).host || u; } catch { return u; } };
+
+/** New tab using the default session mode from settings. */
+export function newTab(url?: string) {
+  send({ cmd: "new_tab", url, mode: app.s.settings.default_session_mode });
+}
+
+/** Settings opens as a tab, like a web page. An open Settings tab is focused instead of a second one. */
+export function openSettings(sec?: string) {
+  if (sec) ui.settingsSec = sec;
+  const t = visibleTabs(app.s).find((x) => x.url === "about:settings"), a = activeTab(app.s);
+  if (t) send({ cmd: "activate_tab", id: t.id });
+  else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url: "about:settings" });
+  else send({ cmd: "new_tab", url: "about:settings", mode: app.s.tabs.length ? "shared" : app.s.settings.default_session_mode });
+}

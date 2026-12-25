@@ -1,0 +1,77 @@
+# Memory & app management (both editions)
+
+Goal: free memory aggressively **without losing page state** (scroll, forms, logins, video position
+where the site restores it). Builds on the memory saver in docs/EDITIONS.md.
+
+## Tab lifecycle (lightest → heaviest), all reversible
+| State | How | State kept | Cost to return |
+|---|---|---|---|
+| `active` | visible | — | — |
+| `background` | hidden | everything | instant |
+| `trimmed` | `MemoryUsageTargetLevel=Low` (ICoreWebView2_19) | everything (JS keeps running) | instant |
+| `frozen` | `TrySuspend` (ICoreWebView2_3): JS/timers/network paused | everything in memory | ~instant (`Resume`) |
+| `idle` (hibernated) | snapshot form fields + scroll (+ `history.state`) via script, screenshot thumbnail, then destroy webview | url, history entry, scroll, form values, session cookies/storage | reload + restore snapshot |
+| `discarded` | destroy webview (legacy suspend) | url + session data only | reload |
+
+Rules: never freeze/idle tabs that are playing audio/video, loading, pinned (unless user says),
+capturing (dev), have an open download, or are in a WebRTC call. Forms with unsaved input go to
+`frozen` at most (never `idle`) unless snapshot succeeded.
+
+## Policies (Settings → Performance → Memory saver)
+- Off / Balanced (trim 30 s, freeze 5 min, idle 30 min) / Max (trim 10 s, freeze 60 s, idle 10 min) / Custom.
+- Memory pressure: when system available RAM < 15% or app total > user cap (default off), idle
+  least-recently-used tabs until under the cap.
+- Per-site "never freeze" list; per-tab "keep awake" toggle (context menu).
+
+## Task manager (both editions; Shift+Esc)
+Table, refreshed every 2 s, sortable:
+- **Rows**: Browser (chrome UI + core), each live tab (title, account, state), extensions (when
+  added), GPU process, utility processes, "Freed by memory saver" summary row.
+- **Columns**: memory (private working set MB), CPU %, state, network (dev only), PID (dev only).
+- Per-tab memory: WebView2 `GetProcessInfos` / `ICoreWebView2_?::GetProcessExtendedInfos`
+  (renderer process ↔ frames/webviews) where available; if a renderer is shared by several tabs,
+  show the process total with "shared by N tabs" — never invent per-tab numbers.
+- **Actions**: Freeze, Idle, Wake, Reload, Close, End process (renderer — tab shows "crashed, reload"),
+  "Free memory now" (apply Max policy once), "Clear cache (keep logins)".
+- Header: total app memory, system RAM used/total, saver savings estimate (sum of memory of tabs at
+  the moment they were idled/discarded — labelled as estimate).
+
+## IPC (append-only additions)
+UI → Rust: `{cmd:"tab_lifecycle", ids, action:"trim"|"freeze"|"idle"|"wake"}`,
+`{cmd:"keep_awake", id, on}`, `{cmd:"free_memory_now"}`, `{cmd:"end_process", pid}`,
+`{cmd:"task_manager", on}` (start/stop 2 s sampling), `set_settings {memory_saver: {mode, trim_s,
+freeze_s, idle_s, ram_cap_mb|null, never_freeze: string[]}}`.
+Rust → UI: `{type:"processes", sampled_at, system:{total_mb, avail_mb}, rows:[{kind:"browser"|"tab"|"gpu"|"utility"|"extension",
+pid, mem_mb, cpu, tab_ids?:string[], title?, state?}], saved_mb_est}`.
+`TabState` gains `"trimmed" | "frozen" | "idle"`; `Tab.keep_awake: boolean`; `Tab.thumb?: string` (data URL, idle only).
+
+## UI
+- Dot states: trimmed = normal dot; frozen = dot with snow/pause tint (muted ring); idle = hollow dot
+  (existing "suspended" look) + thumbnail on hover.
+- Tab context menu: Freeze, Idle (free memory), Keep awake ✓. Bulk bar: Freeze / Idle selected.
+- Toolbar memory chip (optional, off by default in general): app memory, click → task manager.
+
+## Status (implemented)
+- **Idle**: `perfcmd.rs` runs `perf::SNAP_JS` in the hidden page, validates it (`snap_parse`: object, `v:1`, <= 64 KB, `rtc` = 0),
+  takes the thumbnail (`CapturePreview` with the view shown far outside the window, because a hidden view never completes the
+  capture; scaled to 240 px and JPEG-encoded with WIC), stores `snap:<tab id>` in SQLite `app_state`, then marks the tab `idle`
+  (the view is destroyed by the next sync). Waking creates the view; the snapshot is applied on the first finished load of the
+  same document (fragment ignored) and deleted. A redirect elsewhere drops it. Not persisted: `Tab.thumb`, `keep_awake`.
+  Snapshot failure (script error / over cap) -> the tab is frozen instead; a WebRTC call or any block -> nothing happens
+  (retry after 60 s). WebRTC is detected by `perf::INIT_JS` (document-start wrapper counting connected/connecting
+  `RTCPeerConnection`s in the top frame; calls inside iframes are not seen). Downloads: `DownloadStarting`/`StateChanged` per tab.
+- **Timers**: `idle_s` applies in Balanced (30 min), Max (10 min) and Custom; Off = never. Manual freeze/trim stays even with the
+  saver off. The older `suspend_after_min` / `max_live_webviews` discard (no snapshot) is unchanged; Dev/Perf presets still use it.
+- **Pressure**: `ram_cap_mb` always; the 15% free-RAM rule only when the saver is not Off. Sampled every 10 s (`procs::once`) or
+  2 s with the task manager open; LRU eligible tabs are slept until the estimated need is met.
+- **Task manager**: `procs.rs` (Toolhelp tree, `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`, `GetProcessTimes` deltas / cores).
+  Browser row = Flux + WebView2 browser process + chrome UI renderer (pid = Flux's, never endable). Renderer -> tab through
+  `ICoreWebView2_20::FrameId` matched with `FrameInfo2::FrameId` of `GetProcessExtendedInfos`; shared renderer = one row with all
+  `tab_ids`. Extension renderers (`chrome-extension://` frames) are kind `extension`. `end_process` only accepts pids of the last
+  sample that are still in Flux's descendant tree and not in a browser row. Automation (dev): `{"cmd":"processes"}` returns
+  the last rows. `saved_mb_est` = memory of tabs at the moment they were idled, for tabs idle now (estimate; a shared renderer's
+  total is split evenly).
+- **Clear cache (keep logins)**: DISK_CACHE + CACHE_STORAGE for every live profile via the profile API, plus cache folders of
+  profiles with no live view removed from disk; toast with the freed MB.
+- Shift+Esc in a page -> shortcut `task_manager`. UI: idle thumbnail shows on hover in the quick switcher and task manager.
+- Tests: unit (`perf`, `procs`, `ipc`), e2e `apps/desktop/tests/e2e_mem.rs`.

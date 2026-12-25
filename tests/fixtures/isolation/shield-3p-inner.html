@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+  // Runs in a third-party frame (localhost embedded in 127.0.0.1): can it keep a cookie?
+  try { document.cookie = 'tp=1; SameSite=None; Secure; Path=/'; } catch (e) {}
+  parent.postMessage({ tpcookie: document.cookie }, '*');
+</script>

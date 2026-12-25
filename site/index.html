@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
+<title>Flux Browser: built for speed, engineered for automation</title>
+<meta name="description" content="A lightweight, Rust-powered browser for developers, AI agents and intelligent web automation. For Windows 10 and 11.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flux Browser">
+<meta property="og:title" content="Flux Browser: built for speed, engineered for automation">
+<meta property="og:description" content="A lightweight, Rust-powered browser for developers, AI agents and intelligent web automation. For Windows 10 and 11.">
+<meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo.svg" alt="" width="28" height="28"><span>flux <i>browser</i></span></a>
+<nav aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="developers.html">Developers</a><a href="shortcuts.html">Shortcuts</a><a href="privacy.html">Privacy</a><a href="https://github.com/rahee554/FluxBrowser">GitHub</a><a class="get" href="download.html">Download</a></nav>
+</div></header>
+<main id="main">
+<div class="wrap hero">
+<h1>Built for speed. <span>Engineered for automation.</span></h1>
+<p class="lead">Flux is a lightweight browser for Windows, written in Rust. Use it as a quiet everyday browser, or flip one switch and hand it to your developer tools and AI agents.</p>
+<div class="actions"><a class="btn" href="download.html">Download for Windows</a><a class="btn alt" href="https://github.com/rahee554/FluxBrowser">View the source</a></div>
+<picture><source media="(prefers-color-scheme: dark)" srcset="img/hero-dark.webp"><img class="shot" src="img/hero-light.webp" alt="Flux Browser with its new tab page: a clock, a search box and three bookmarks over drawn mountains" width="1280" height="800"></picture>
+</div>
+
+<section class="wrap" aria-labelledby="modes">
+<h2 id="modes">One browser, two modes</h2>
+<p class="lead">You start in Public mode. Developer Mode is a switch in Settings that adds tools and takes nothing away.</p>
+<div class="modes">
+<div class="glass"><h3>Public mode</h3><p class="when">On from the start</p>
+<ul><li>Tabs, groups, bookmarks, history and downloads</li><li>Ad and tracker blocking</li><li>Memory saver for tabs you are not using</li><li>Extensions from the Chrome Web Store</li><li>Private tabs</li><li>Themes, wallpapers and liquid glass</li></ul></div>
+<div class="glass dev"><h3>Developer Mode</h3><p class="when">Off until you switch it on</p>
+<ul><li>Everything in Public mode</li><li>The engine&rsquo;s own DevTools</li><li>Phone and tablet sizes, request rules, cookie tools</li><li>Isolated sessions: one site, several sign-ins</li><li>Control by AI agents over MCP</li><li>A debugging port for your Playwright scripts</li></ul></div>
+</div>
+<p class="muted">Each developer tool has its own switch. What is off does not run.</p>
+</section>
+
+<section class="wrap split">
+<div><h2>Light by design</h2>
+<p>Flux uses the WebView2 engine that Windows already has, so it does not bring a second copy of Chromium.</p>
+<p>Tabs you leave alone use less memory and are then paused. They come back where you left them, and all your tabs return after a restart. You choose the balance, set a memory limit, or list sites that always stay awake.</p></div>
+<img class="shot" src="img/settings.webp" alt="Performance settings: memory in use, a balance between Eco and Performance, and the memory saver" width="720" height="450" loading="lazy">
+</section>
+
+<section class="wrap split flip">
+<div><h2>Glass that shows what is behind it</h2>
+<p>The bars, menus and messages are panes of glass over your desktop and the page. Text stays readable in light and dark, and one switch turns the glass off.</p>
+<p class="muted">Glass needs Windows 11 22H2 or later. Without it, Flux uses solid colours.</p></div>
+<img class="shot" src="img/glass.webp" alt="The main menu open over a map, with the colours of the map showing softly through it" width="1280" height="800" loading="lazy">
+</section>
+
+<section class="wrap split">
+<div><h2>Your extensions come along</h2>
+<p>Install from the Chrome Web Store or from a file. Flux checks the signature and shows what the extension may do before you add it.</p>
+<p>Ads and trackers are already blocked without one, with Brave&rsquo;s open-source engine and the EasyList, EasyPrivacy, uBlock Origin and Peter Lowe lists.</p>
+<p class="muted">Not every extension works. <a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/EXTENSIONS.md">See what is supported</a>.</p></div>
+<img class="shot" src="img/extensions.webp" alt="A dialog that asks whether to add the Dark Reader extension and lists what it can do" width="720" height="450" loading="lazy">
+</section>
+
+<section class="wrap split flip">
+<div><h2>A new tab page of your own</h2>
+<p>Pick a wallpaper, a gradient or your own picture. Show a clock, your bookmarks and the sites you visit most, or nothing at all.</p>
+<p>A private tab keeps its pages out of your history and deletes its cookies when you close it.</p></div>
+<img class="shot" src="img/newtab.webp" alt="The new tab page with a panel to choose wallpaper, colour and accent" width="1280" height="800" loading="lazy">
+</section>
+
+<section class="band" aria-labelledby="agents"><div class="wrap">
+<h2 id="agents">Give your agent a real browser</h2>
+<p class="lead">The MCP server is inside Flux. There is no Node process to run and no second browser to install.</p>
+<pre tabindex="0"><code>claude mcp add flux -- "C:\path\to\flux.exe" --mcp</code></pre>
+<dl class="facts">
+<div><dt>79 tools</dt><dd>Open, read, click, type, fill in forms, upload, mock requests and take pictures.</dd></div>
+<div><dt>You see it working</dt><dd>A tab an agent uses is locked and marked. Take over stops the agent there at once.</dd></div>
+<div><dt>No window needed</dt><dd>Run it headless, or as an empty browser that deletes itself at the end.</dd></div>
+<div><dt>Scripts included</dt><dd>Sign in, search, read tables, check a page, take pictures at many screen sizes.</dd></div>
+</dl>
+<div class="actions"><a class="btn" href="developers.html">How agent control works</a></div>
+</div></section>
+
+<section class="wrap end">
+<h2>Try version 0.1</h2>
+<p class="lead">Flux is early software: expect rough edges. It has no account, no sync and no telemetry in its own code.</p>
+<div class="actions"><a class="btn" href="download.html">Download for Windows</a><a class="btn alt" href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Help build it</a></div>
+</section>
+</main>
+<footer><div class="wrap">
+<p>Flux Browser. Open source under the MIT or Apache-2.0 licence.</p>
+<p><a href="https://github.com/rahee554/FluxBrowser">Source code</a> <a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a> <a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a> <a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a> <a href="privacy.html">Privacy</a></p>
+</div></footer>
+</body>
+</html>

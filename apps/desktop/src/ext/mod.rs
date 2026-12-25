@@ -1,0 +1,625 @@
+//! Chrome extension support (docs/EXTENSIONS.md): CRX3 verification, unpack, manifest analysis, registry,
+//! Web Store download/update check. WebView2 calls live in `wv`; App wiring in `app/extcmd.rs`.
+pub mod crx;
+pub mod manifest;
+pub mod worker;
+pub mod wv;
+
+use manifest::{Compat, Manifest};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Events from background work and extension views back into the app loop.
+pub enum ExtEv {
+    /// An install/update finished downloading + unpacking (or failed).
+    Prepared(Result<Box<Prepared>, String>),
+    /// Bytes so far of the package shown as download `.0`.
+    Progress(u32, i64, Option<i64>),
+    /// That package is here (or failed): it leaves the downloads list.
+    Fetched(u32, String),
+    /// A profile finished syncing: profile, installed (id, version), anything newly added.
+    Synced(String, Vec<(String, String)>, bool),
+    /// The profile could not be read; nothing is known about what it has.
+    SyncFailed(String),
+    /// Popup `.0` asked to close, or Esc was pressed.
+    PopupClose(u64),
+    /// Popup `.0` lost focus, or the page behind it got it.
+    PopupBlur(u64),
+    PopupLoaded(u64),
+    /// Content size of popup `.0`, and whether a text field in it is ready for typing (None: the page went
+    /// away before answering).
+    PopupSize(u64, Option<(f64, f64, bool)>),
+    PopupFocus(u64),
+    /// Popup `.0` took too long to report a size: show it as it is.
+    PopupShow(u64),
+    /// Drop the unused spare view `.0`.
+    SpareDrop(u64),
+    /// window.open / target=_blank inside the popup: open in a tab of the same account.
+    OpenTab(String),
+}
+
+/// One installed extension (persisted as JSON in app_state "extensions").
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Ext {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    pub mv: u8,
+    /// "store" | "file" | "unpacked"
+    pub source: String,
+    /// Folder WebView2 loads (absolute).
+    pub dir: String,
+    pub icon: Option<String>,
+    pub popup: Option<String>,
+    /// The toolbar button has no popup and its click reaches the worker (`worker::wrap`).
+    #[serde(default)]
+    pub click: bool,
+    /// Lets its worker open its own pages (`worker::own_page`). Empty = not allowed. Never logged.
+    #[serde(default)]
+    pub page_key: String,
+    pub options: Option<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    /// Sessions where this extension is switched off.
+    #[serde(default)]
+    pub off_sessions: Vec<String>,
+    /// profile -> version installed there (WebView2 keeps the extension inside the profile).
+    #[serde(default)]
+    pub applied: BTreeMap<String, String>,
+    pub compat: Compat,
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub native_messaging: bool,
+    #[serde(default)]
+    pub checked_at: i64,
+    /// Removed by the user but still installed in some profiles (dropped once all are cleaned).
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// A prepared (verified, unpacked) package waiting for the user's confirmation.
+#[derive(Debug)]
+pub struct Prepared {
+    pub token: String,
+    pub ext: Ext,
+    /// Unpacked files to move into `ext.dir` on confirm (None for "load unpacked").
+    pub staging: Option<PathBuf>,
+    /// Update of an installed extension.
+    pub update: bool,
+}
+
+/// What the chrome UI sees of an installed extension (State.extensions).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ExtView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub mv: u8,
+    pub source: String,
+    /// data: URI of the manifest icon.
+    pub icon: Option<String>,
+    pub has_popup: bool,
+    #[serde(default)]
+    pub has_click: bool,
+    pub has_options: bool,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub off_sessions: Vec<String>,
+    pub compat: Compat,
+    pub reasons: Vec<String>,
+    pub native_messaging: bool,
+}
+
+/// Permission review shown before an install/update is finished (State.ext_prompt).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ExtPrompt {
+    pub key: String,
+    pub name: String,
+    pub version: String,
+    pub source: String,
+    pub update: bool,
+    pub icon: Option<String>,
+    pub permissions: Vec<String>,
+    pub hosts: Vec<String>,
+    pub compat: Compat,
+    pub reasons: Vec<String>,
+    pub native_messaging: bool,
+}
+
+pub const STORE_UA: &str = "Flux-Extensions/1";
+
+pub fn root(data_root: &Path) -> PathBuf {
+    data_root.join("extensions")
+}
+
+/// 32-char id, or a Chrome Web Store URL (`.../detail/<slug>/<id>` or `.../detail/<id>`).
+pub fn parse_store_input(s: &str) -> Option<String> {
+    let s = s.trim();
+    if crx::valid_id(s) {
+        return Some(s.to_string());
+    }
+    let u = s.strip_prefix("https://")?;
+    let (host, path) = u.split_once('/')?;
+    if !matches!(
+        host,
+        "chromewebstore.google.com" | "chrome.google.com" | "www.chromewebstore.google.com"
+    ) {
+        return None;
+    }
+    path.split(['?', '#'])
+        .next()?
+        .split('/')
+        .find(|seg| crx::valid_id(seg))
+        .map(String::from)
+}
+
+/// Unofficial but long-stable endpoint used by Chromium itself (docs/EXTENSIONS.md).
+fn store_url(id: &str, major: u32, version: Option<&str>) -> String {
+    let x = match version {
+        Some(v) => format!("id%3D{id}%26v%3D{v}%26uc"),
+        None => format!("id%3D{id}%26uc"),
+    };
+    let resp = if version.is_some() {
+        ""
+    } else {
+        "response=redirect&"
+    };
+    format!(
+        "https://clients2.google.com/service/update2/crx?{resp}prodversion={major}.0.0.0&acceptformat=crx2,crx3&x={x}"
+    )
+}
+
+/// User-facing text for a failed request: the HTTP status or error class, never the URL.
+fn net_err(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(c) => format!("Download failed: the server answered HTTP {c}"),
+        ureq::Error::BodyExceedsLimit(_) => "Download failed: the package is too large".into(),
+        ureq::Error::Timeout(_) => "Download failed: the request timed out".into(),
+        e => format!("Download failed: network error ({e})"),
+    }
+}
+
+fn get(url: &str, cap: u64) -> Result<Vec<u8>, String> {
+    get_with(url, cap, &mut |_, _| true)
+}
+
+/// `on` gets the bytes so far and the size, if the server gave one; false stops the download.
+fn get_with(
+    url: &str,
+    cap: u64,
+    on: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut r = crate::fetch::agent(Duration::from_secs(600))?
+        .get(url)
+        .header("User-Agent", STORE_UA)
+        .call()
+        .map_err(net_err)?;
+    let total = r.body().content_length();
+    let mut body = r.body_mut().with_config().limit(cap).reader();
+    let (mut out, mut buf) = (Vec::new(), vec![0u8; 64 << 10]);
+    loop {
+        if !on(out.len() as u64, total) {
+            return Err("Cancelled".into());
+        }
+        let n = body.read(&mut buf).map_err(|e| net_err(e.into()))?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// Runs in pages of the Chrome Web Store only, and tells Flux nothing. The store's "Add to Chrome" button
+/// calls Chrome's private install API, which WebView2 exposes without an installer behind it, so the button
+/// would spin for ever. Here the call ends at once and points to Flux's own button in the address bar.
+pub const STORE_JS: &str = r#"(()=>{const w=window.chrome&&chrome.webstorePrivate;if(!w||w.__dl)return;w.__dl=1;let t;
+const go=(d,cb)=>{let e=document.getElementById('dl-tip');if(!e){e=document.createElement('div');e.id='dl-tip';e.setAttribute('role','status');
+e.style.cssText='position:fixed;top:14px;right:18px;z-index:2147483647;max-width:320px;padding:12px 16px;border-radius:14px;background:#1f2025;color:#fff;font:500 14px/1.4 Segoe UI,sans-serif;box-shadow:0 8px 28px #0005';document.body.append(e)}
+e.textContent='Use “Add to Flux” in the address bar to install this extension.';clearTimeout(t);t=setTimeout(()=>e.remove(),6000);
+typeof cb==='function'&&setTimeout(()=>cb('user_cancelled'),0);return Promise.resolve('user_cancelled')};
+try{w.beginInstallWithManifest3=go;w.install=go}catch{}})()"#;
+
+/// Runs in extension popups only, and tells Flux nothing. To the extension system each of our views is a
+/// window with one active tab, so a popup that asks for "the active tab" finds itself. These wrappers answer
+/// with the page the user was on, as in Chrome. `openOptionsPage` would open a window Flux does not manage;
+/// a normal link becomes a tab.
+pub const POPUP_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs;if(!T||location.protocol!=='chrome-extension:'||window!==top)return;
+if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>r.active.postMessage('dotlane-click'));return}
+const q=T.query.bind(T),me=T.getCurrent.bind(T)().catch(()=>null),set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
+const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
+const find=async o=>{o={...o};const m=await me,cur=o.currentWindow||o.lastFocusedWindow||o.windowId===-2||(m&&o.windowId===m.windowId);
+if(!cur&&!o.active&&!o.windowType)return q(o);
+if(cur)delete o.windowId;for(const k of['currentWindow','lastFocusedWindow','windowType'])delete o[k];
+const r=await pages(o);return o.active?r.slice(0,1):r};
+const cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
+set(T,'query',(o,f)=>cb(find(o||{}),f));
+const active=async()=>(await pages({active:true}))[0];
+for(const k of['update','reload','executeScript','insertCSS']){const g=T[k]&&T[k].bind(T);if(g)set(T,k,(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0;
+return cb((async()=>{if(typeof a[0]!=='number'){const t=await active();if(a[0]==null)a.shift();if(t)a.unshift(t.id)}return g(...a)})(),f)})}
+const cap=T.captureVisibleTab&&T.captureVisibleTab.bind(T);if(cap)set(T,'captureVisibleTab',(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0;
+return cb((async()=>{if(typeof a[0]!=='number'||a[0]===-2){const t=await active();if(a[0]==null||a[0]===-2)a.shift();if(t)a.unshift(t.windowId)}return cap(...a)})(),f)});
+const R=c.runtime,man=R.getManifest(),opt=(man.options_ui&&man.options_ui.page)||man.options_page;
+if(opt)set(R,'openOptionsPage',f=>{window.open(R.getURL(opt));return cb(Promise.resolve(),f)})})()"#;
+
+/// A page of the Chrome Web Store.
+pub fn is_store_page(url: &str) -> bool {
+    url.starts_with("https://chromewebstore.google.com/")
+}
+
+pub fn download_crx(
+    id: &str,
+    major: u32,
+    on: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Vec<u8>, String> {
+    let b = get_with(&store_url(id, major, None), 150 << 20, on)?;
+    if b.is_empty() {
+        // The store answers 204 for removed/unlisted extensions or ones needing a newer browser.
+        return Err("The Web Store returned no package (HTTP 204): the extension is delisted, unpublished, or not available for this browser version".into());
+    }
+    Ok(b)
+}
+
+/// Web Store update check: Some((version, codebase url)) when a newer package exists.
+pub fn check_update(id: &str, have: &str, major: u32) -> Result<Option<(String, String)>, String> {
+    let xml = get(&store_url(id, major, Some(have)), 1 << 20)?;
+    let xml = String::from_utf8_lossy(&xml);
+    let attr = |name: &str| {
+        let tag = xml.find("<updatecheck")?;
+        let rest = &xml[tag..];
+        let rest = &rest[..rest.find('>')?];
+        let i = rest.find(&format!(" {name}=\""))? + name.len() + 3;
+        Some(rest[i..i + rest[i..].find('"')?].replace("&amp;", "&"))
+    };
+    if attr("status").as_deref() != Some("ok") {
+        return Ok(None);
+    }
+    match (attr("version"), attr("codebase")) {
+        (Some(v), Some(c)) if version_gt(&v, have) && c.starts_with("https://") => Ok(Some((v, c))),
+        _ => Ok(None),
+    }
+}
+
+pub fn download_url(url: &str) -> Result<Vec<u8>, String> {
+    get(url, 150 << 20)
+}
+
+pub fn version_gt(a: &str, b: &str) -> bool {
+    let p = |s: &str| -> Vec<u64> { s.split('.').map(|x| x.parse().unwrap_or(0)).collect() };
+    let (mut a, mut b) = (p(a), p(b));
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    a > b
+}
+
+/// Chromium's id for an extension loaded from a folder without a manifest "key":
+/// SHA-256 of the absolute path as UTF-16LE bytes. Verified against WebView2 in tests/e2e_ext.rs.
+pub fn path_id(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let s = dir.to_string_lossy().replace('/', "\\"); // Chromium hashes the native form
+    let bytes: Vec<u8> = s
+        .trim_start_matches(r"\\?\")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    crx::id_from_hash(&Sha256::digest(bytes))
+}
+
+/// Id from a manifest "key" (base64 SPKI) when present.
+fn key_id(key: &str) -> Option<String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(key.split_whitespace().collect::<String>())
+        .ok()?;
+    Some(crx::id_from_hash(&Sha256::digest(der)))
+}
+
+fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
+    let (compat, reasons) = m.compat();
+    Ext {
+        id,
+        name: m.name.clone(),
+        version: m.version.clone(),
+        description: m.description.clone(),
+        mv: m.mv,
+        source: source.into(),
+        dir: dir
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string(),
+        icon: m.icon.clone(),
+        popup: m.popup.clone(),
+        click: m.click,
+        page_key: String::new(),
+        options: m.options.clone(),
+        enabled: true,
+        pinned: true,
+        off_sessions: vec![],
+        applied: BTreeMap::new(),
+        compat,
+        reasons,
+        permissions: m.permissions.clone(),
+        hosts: m.all_hosts(),
+        native_messaging: m.native_messaging(),
+        checked_at: crate::model::now_ms(),
+        removed: false,
+    }
+}
+
+/// Verify (CRX) / read (zip), unpack into a staging folder and analyse. Runs on a worker thread.
+/// `want` = requested Web Store id. `source` = "store" | "file".
+pub fn prepare_package(
+    data_root: &Path,
+    bytes: &[u8],
+    want: Option<&str>,
+    source: &str,
+) -> Result<Prepared, String> {
+    let token = crate::model::new_id();
+    let staging = root(data_root).join(".staging").join(&token);
+    let _ = std::fs::remove_dir_all(&staging);
+    let res = (|| {
+        let (zip, signed): (&[u8], Option<crx::Crx>) = if bytes.starts_with(b"Cr24") {
+            let c = crx::verify(bytes, want)?;
+            (c.zip, Some(c))
+        } else if bytes.starts_with(b"PK") && want.is_none() {
+            (bytes, None)
+        } else {
+            return Err("Not a CRX3 or zip package".to_string());
+        };
+        crx::unzip(zip, &staging)?;
+        let mut m = manifest::read(&staging)?;
+        // The package is verified above; from here on it is our copy.
+        let page_key = crate::model::new_id();
+        let wrapped = match m.mv {
+            3 => worker::wrap(&staging, &mut m.raw, &page_key)?,
+            _ => None,
+        };
+        m.click = wrapped.as_ref().is_some_and(|w| w.click);
+        if let Some(c) = &signed {
+            // Pin the id: WebView2 derives it from "key" (or the folder path when absent).
+            use base64::Engine;
+            let key = base64::engine::general_purpose::STANDARD.encode(&c.key_der);
+            m.raw["key"] = key.clone().into();
+            m.key = Some(key);
+        }
+        std::fs::write(
+            staging.join("manifest.json"),
+            serde_json::to_vec_pretty(&m.raw).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let folder = match &signed {
+            Some(c) => c.id.clone(),
+            None => format!("local-{}", &token[..8]),
+        };
+        let dir = root(data_root).join(&folder).join(&m.version);
+        let id = signed
+            .as_ref()
+            .map(|c| c.id.clone())
+            .or_else(|| m.key.as_deref().and_then(key_id))
+            .unwrap_or_else(|| path_id(&dir));
+        let mut ext = make_ext(&m, id, source, &dir);
+        if wrapped.is_some_and(|w| w.keyed) {
+            ext.page_key = page_key;
+        }
+        Ok(Prepared {
+            token: token.clone(),
+            ext,
+            staging: Some(staging.clone()),
+            update: false,
+        })
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    res
+}
+
+/// Unpacked downloads left by a run that quit with an install prompt open. Call only at startup.
+pub fn clean_staging(data_root: &Path) {
+    let _ = std::fs::remove_dir_all(root(data_root).join(".staging"));
+}
+
+/// Dev: use a folder in place.
+pub fn prepare_unpacked(dir: &Path) -> Result<Prepared, String> {
+    check_unpacked_path(dir)?;
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("Folder not found: {e}"))?;
+    let m = manifest::read(&dir)?;
+    let id = m
+        .key
+        .as_deref()
+        .and_then(key_id)
+        .unwrap_or_else(|| path_id(&dir));
+    Ok(Prepared {
+        token: crate::model::new_id(),
+        ext: make_ext(&m, id, "unpacked", &dir),
+        staging: None,
+        update: false,
+    })
+}
+
+/// An unpacked extension folder must be an absolute path to a real directory (not a symlink or junction)
+/// that holds a manifest.json.
+fn check_unpacked_path(dir: &Path) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err("Use the full path of the extension folder".into());
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| "Folder not found".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Choose a real folder (symbolic links are not followed)".into());
+    }
+    if !dir.join("manifest.json").is_file() {
+        return Err("No manifest.json in that folder".into());
+    }
+    Ok(())
+}
+
+/// Delete version folders of `id` that are neither current nor still installed in some profile.
+pub fn prune_versions(data_root: &Path, e: &Ext) {
+    let base = root(data_root).join(&e.id);
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return;
+    };
+    for d in rd.flatten() {
+        let v = d.file_name().to_string_lossy().into_owned();
+        if v != e.version && !e.applied.values().any(|a| *a == v) {
+            let _ = std::fs::remove_dir_all(d.path());
+        }
+    }
+}
+
+/// PNG/JPEG/SVG/GIF/WebP of a manifest icon as a data URI (<= 64 KB), for the chrome UI.
+pub fn icon_uri(e: &Ext) -> Option<String> {
+    icon_uri_at(e, None)
+}
+
+/// Same, reading from `base` (a staging folder) instead of the extension folder.
+pub fn icon_uri_at(e: &Ext, base: Option<&Path>) -> Option<String> {
+    use base64::Engine;
+    let rel = e.icon.as_deref()?;
+    let p = base.unwrap_or(Path::new(&e.dir)).join(rel);
+    let mime = match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    if std::fs::metadata(&p).ok()?.len() > 64 * 1024 {
+        return None;
+    }
+    let b = std::fs::read(p).ok()?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(b)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn startup_removes_only_staging() {
+        let d = std::env::temp_dir().join(format!("dl-staging-{}", crate::model::new_id()));
+        let (staged, kept) = (
+            super::root(&d).join(".staging").join("t"),
+            super::root(&d).join("abc"),
+        );
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        super::clean_staging(&d);
+        assert!(!staged.exists() && kept.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unpacked_path_checks() {
+        assert!(super::check_unpacked_path(std::path::Path::new("rel/dir")).is_err());
+        let d = std::env::temp_dir().join(format!("dl-unpacked-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(super::check_unpacked_path(&d).is_err()); // no manifest.json
+        std::fs::write(d.join("manifest.json"), "{}").unwrap();
+        assert!(super::check_unpacked_path(&d).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    use super::*;
+
+    #[test]
+    fn store_input_parsing() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        assert_eq!(parse_store_input(id).as_deref(), Some(id));
+        for u in [
+            format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}"),
+            format!("https://chromewebstore.google.com/detail/{id}?hl=en"),
+            format!("https://chrome.google.com/webstore/detail/x/{id}"),
+        ] {
+            assert_eq!(parse_store_input(&u).as_deref(), Some(id), "{u}");
+        }
+        assert!(
+            parse_store_input("https://evil.com/detail/x/ddkjiahejlhfcafbddmgiahcphecmpfh")
+                .is_none()
+        );
+        assert!(parse_store_input(
+            "http://chromewebstore.google.com/detail/ddkjiahejlhfcafbddmgiahcphecmpfh"
+        )
+        .is_none());
+        assert!(parse_store_input("short").is_none());
+    }
+
+    #[test]
+    fn store_page_is_exact() {
+        assert!(is_store_page("https://chromewebstore.google.com/detail/x"));
+        assert!(!is_store_page(
+            "https://chromewebstore.google.com.evil.test/"
+        ));
+        assert!(!is_store_page("http://chromewebstore.google.com/"));
+    }
+
+    #[test]
+    fn versions_and_ids() {
+        assert!(
+            version_gt("1.10", "1.9") && !version_gt("1.0", "1.0.0") && version_gt("2", "1.9.9")
+        );
+        let a = path_id(Path::new(r"C:\x\y"));
+        assert!(crx::valid_id(&a) && a == path_id(Path::new(r"\\?\C:\x\y")));
+    }
+
+    #[test]
+    fn package_prepare_pins_id_and_rejects_bad() {
+        let root_dir = std::env::temp_dir().join(format!("dl-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        let man = br#"{"manifest_version":3,"name":"T","version":"1.0","permissions":["storage"]}"#;
+        let z = crx::tests::zip_of(&[("manifest.json", man)]);
+        let (c, id, _) = crx::tests::make_crx(&z);
+        let p = prepare_package(&root_dir, &c, Some(&id), "store").unwrap();
+        assert_eq!(p.ext.id, id);
+        let staged = std::fs::read_to_string(p.staging.unwrap().join("manifest.json")).unwrap();
+        assert!(staged.contains("\"key\""));
+        // wrong id and unsigned zip with a requested id are refused
+        assert!(prepare_package(&root_dir, &c, Some(&"b".repeat(32)), "store").is_err());
+        assert!(prepare_package(&root_dir, &z, Some(&id), "store").is_err());
+        // a plain zip is accepted as a local package
+        assert!(prepare_package(&root_dir, &z, None, "file").is_ok());
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+}
+
+#[cfg(test)]
+mod live_repro {
+    /// Network check, run manually: cargo test -p flux --bins live_store -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_store_download() {
+        let id = std::env::var("EXT_ID").unwrap_or("eimadpbcbfnmbkopoojfekhnkhdbieeh".into());
+        let id = id.as_str();
+        let r = super::download_crx(id, 130, &mut |_, _| true);
+        match &r {
+            Ok(b) => {
+                println!("OK {} bytes, magic {:?}", b.len(), &b[..4.min(b.len())]);
+                let d = std::env::temp_dir().join("dl-live-test");
+                let p = super::prepare_package(&d, b, Some(id), "store");
+                println!(
+                    "prepare: {:?}",
+                    p.as_ref().map(|_| "ok").map_err(|e| e.clone())
+                );
+                let _ = std::fs::remove_dir_all(&d);
+            }
+            Err(e) => println!("ERR {e}"),
+        }
+        assert!(r.is_ok());
+    }
+}

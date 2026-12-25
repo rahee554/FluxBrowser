@@ -1,0 +1,558 @@
+//! Tabs an agent works in (docs/MCP.md): iframes in other processes, JavaScript dialogs and drags, collected from
+//! CDP events. A tab is prepared at the agent's first page command; tabs no agent touched cost nothing.
+use super::netcmd::{reply, Reply};
+use super::*;
+use serde_json::{json, Value};
+
+/// How long after its last command a tab is kept from being frozen or put to sleep.
+const KEEP: Duration = Duration::from_secs(5 * 60);
+/// How long after its last command a background tab keeps rendering.
+const DRAW: Duration = Duration::from_secs(10);
+/// How long after its last command a tab counts as under the agent's control: marked, and closed to the user's input.
+const HOLD: Duration = Duration::from_secs(30);
+/// Answer to every request for a tab the user took over.
+pub(super) const TAKEN: &str =
+    "the user has taken over this tab, or one that this would change. Ask them before you go on; they can hand it back in Flux";
+const MAX_WAITING: usize = 64;
+
+/// A page that was asked for counts as loading for this long, until its loading really begins.
+const BEGIN: Duration = Duration::from_secs(2);
+/// The kind of a "Leave site?" question.
+const LEAVE: &str = "beforeunload";
+
+struct Frame {
+    n: u32,
+    /// Frame id = target id.
+    id: String,
+    session: String,
+    parent: String,
+}
+
+struct AgentTab {
+    used: Instant,
+    /// Shown off-screen, so that a background tab renders while the agent works in it.
+    drawn: bool,
+    frames: Vec<Frame>,
+    next: u32,
+    /// Open dialog: (kind, message).
+    dialog: Option<(String, String)>,
+    /// How dialogs are answered from now on: (accept, prompt text). None = the agent (or the user) answers.
+    auto: Option<(bool, Option<String>)>,
+    drag: Value,
+    /// Counts the documents the tab has shown since it was prepared.
+    doc: u64,
+    /// The document whose refs the agent was given last. Refs of an older one could mean another element now.
+    refs: Option<u64>,
+    /// Calls without an answer yet. A dialog stops the page, so they are told about it instead.
+    waiting: Vec<Reply>,
+}
+
+impl AgentTab {
+    fn new() -> Self {
+        AgentTab {
+            used: Instant::now(),
+            drawn: true,
+            frames: vec![],
+            next: 1,
+            dialog: None,
+            auto: None,
+            drag: Value::Null,
+            doc: 0,
+            refs: None,
+            waiting: vec![],
+        }
+    }
+
+    /// How a dialog is answered without asking. Only while an agent works in the tab: afterwards it is the user's
+    /// tab again, and so are its questions. Leaving a page is what the agent asked for.
+    fn answer(&self, kind: &str) -> Option<(bool, Option<String>)> {
+        match self.used.elapsed() {
+            t if kind == LEAVE => (t < DRAW).then_some((true, None)),
+            t => self.auto.clone().filter(|_| t < KEEP),
+        }
+    }
+}
+
+/// Tabs with an agent; tabs the user took over.
+#[derive(Default)]
+pub struct Agents(HashMap<String, AgentTab>, std::collections::HashSet<String>);
+
+/// Tab id -> "working" or "paused" (`AgentView::tabs`).
+pub type Marks = std::collections::BTreeMap<String, String>;
+
+fn dialog_text((kind, message): &(String, String)) -> String {
+    let short: String = message.chars().take(300).collect();
+    format!(
+        "the page opened a {kind} dialog: \"{short}\". Answer it with handle_dialog, then go on"
+    )
+}
+
+impl Agents {
+    pub fn forget(&mut self, tab: &str) {
+        self.0.remove(tab);
+    }
+
+    pub fn retain(&mut self, live: impl Fn(&str) -> bool) {
+        self.0.retain(|id, _| live(id));
+    }
+
+    pub fn taken(&self, tab: &str) -> bool {
+        self.1.contains(tab)
+    }
+
+    fn marks(&self) -> Marks {
+        let held = self.0.iter().filter(|(_, t)| t.used.elapsed() < HOLD);
+        let mut m: Marks = held.map(|(id, _)| (id.clone(), "working".into())).collect();
+        m.extend(self.1.iter().map(|id| (id.clone(), "paused".into())));
+        m
+    }
+
+    pub fn recent(&self, tab: &str) -> bool {
+        self.0.get(tab).is_some_and(|t| t.used.elapsed() < KEEP)
+    }
+
+    /// Before a call: why it cannot run now. Otherwise it is remembered, should a dialog open.
+    pub fn block(&mut self, tab: &str, tx: &Reply) -> Option<String> {
+        let t = self.0.get_mut(tab)?;
+        t.used = Instant::now();
+        if let Some(d) = &t.dialog {
+            return Some(dialog_text(d));
+        }
+        // Answered calls stay in the list; sending to them again does nothing.
+        if t.waiting.len() >= MAX_WAITING {
+            t.waiting.remove(0);
+        }
+        t.waiting.push(tx.clone());
+        None
+    }
+}
+
+impl App {
+    /// `page_info`. The first call turns on what page control needs in this tab.
+    pub(super) fn agent_info(&mut self, id: &str, tx: Reply) {
+        if !self.ensure_live(id) {
+            return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
+        }
+        self.show_offscreen(id);
+        if let Some(t) = self.net.agent.0.get_mut(id) {
+            t.used = Instant::now();
+            t.drawn = true;
+            return self.agent_answer(id, &tx);
+        }
+        self.wake_one(id); // a frozen page answers nothing
+        self.net.agent.0.insert(id.to_string(), AgentTab::new());
+        self.agents_mark();
+        self.cdp0(id, "Page.enable", json!({}));
+        self.cdp0(id, "DOM.enable", json!({}));
+        // The page behaves as focused even while the user works in another window.
+        self.cdp0(
+            id,
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": true}),
+        );
+        let tab = id.to_string();
+        // Frames that are already there are reported before this call completes.
+        self.cdp(
+            id,
+            "Target.setAutoAttach",
+            auto_attach(true),
+            move |app, _| app.agent_answer(&tab, &tx),
+        );
+    }
+
+    fn agent_answer(&self, id: &str, tx: &Reply) {
+        let (Some(t), Some(b)) = (self.net.agent.0.get(id), self.b.tab(id)) else {
+            return reply(tx, json!({"ok": false, "error": "tab was closed"}));
+        };
+        let frames: Vec<Value> = t
+            .frames
+            .iter()
+            .map(|f| json!({"n": f.n, "id": f.id, "session": f.session, "parent": f.parent}))
+            .collect();
+        let asked = !crate::browser::is_chrome_page(&b.url)
+            && self.net.asked.get(id).is_some_and(|t| t.elapsed() < BEGIN);
+        let result = json!({
+            "frames": frames, "drag": t.drag, "dialog": t.dialog.as_ref().map(dialog_text),
+            "loading": b.state == TabState::Loading || asked, "booting": self.net.booting(id),
+            "url": b.url, "title": b.title, "error": self.b.errors.get(id),
+            "doc": t.doc, "refs": t.refs, "private": self.is_private_tab(id),
+        });
+        reply(tx, json!({"ok": true, "result": result}));
+    }
+
+    /// A command from the API that loads a page: whoever waits for it must not take the old page for the new one.
+    pub(super) fn agent_asks(&mut self, cmd: &Cmd) {
+        if let Cmd::Navigate { id, .. }
+        | Cmd::Back { id }
+        | Cmd::Forward { id }
+        | Cmd::Reload { id, .. } = cmd
+        {
+            self.net.asked.insert(id.clone(), Instant::now());
+        }
+    }
+
+    /// A raw call may be the first one in a tab: prepare it, so that `agents_leave` finds and resets it.
+    pub(super) fn agent_prepare(&mut self, id: &str) {
+        if !self.net.agent.0.contains_key(id) {
+            let (quiet, _) = std::sync::mpsc::channel();
+            self.agent_info(id, quiet);
+        }
+    }
+
+    /// Run a script the way a console does: `const` may be repeated and `await` works at the top.
+    pub(super) fn eval_script(&mut self, id: String, script: &str, tx: Reply) {
+        fn answer(tx: &Reply, r: Result<Value, String>) {
+            reply(
+                tx,
+                match r.and_then(|v| platform::cdp_result(&v)) {
+                    Ok(v) => json!({"ok": true, "result": v}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+            );
+        }
+        let tab = id.clone();
+        let p = json!({"expression": script, "awaitPromise": true, "replMode": true});
+        self.cdp(&id, "Runtime.evaluate", p, move |app, r| {
+            // replMode does not wait for a promise the script returns. The second call does, and turns objects into JSON.
+            let object = match &r {
+                Ok(v) if v.get("exceptionDetails").is_none() => v["result"]["objectId"].as_str(),
+                _ => None,
+            };
+            let Some(object) = object else {
+                return answer(&tx, r);
+            };
+            let p = json!({"objectId": object, "functionDeclaration": "function(){return this}",
+                           "awaitPromise": true, "returnByValue": true, "userGesture": true});
+            let (t, held) = (tab.clone(), object.to_string());
+            app.cdp(&tab, "Runtime.callFunctionOn", p, move |app, r| {
+                answer(&tx, r);
+                app.cdp0(&t, "Runtime.releaseObject", json!({"objectId": held}));
+            });
+        });
+    }
+
+    /// Refs of this document went to the agent.
+    pub(super) fn agent_refs(&mut self, id: &str, doc: u64, tx: &Reply) {
+        if let Some(t) = self.net.agent.0.get_mut(id) {
+            t.refs = Some(doc);
+        }
+        reply(tx, json!({"ok": true}));
+    }
+
+    /// Events of agent tabs. True = handled here.
+    pub(super) fn agent_event(
+        &mut self,
+        tab: &str,
+        session: &str,
+        method: &str,
+        v: &Value,
+    ) -> bool {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        if !matches!(
+            method,
+            "Target.attachedToTarget"
+                | "Target.detachedFromTarget"
+                | "Page.javascriptDialogOpening"
+                | "Page.javascriptDialogClosed"
+                | "Page.frameNavigated"
+                | "Input.dragIntercepted"
+        ) {
+            return false;
+        }
+        let Some(t) = self.net.agent.0.get_mut(tab) else {
+            return true;
+        };
+        match method {
+            "Target.attachedToTarget" => {
+                let (id, child) = (s(&v["targetInfo"]["targetId"]), s(&v["sessionId"]));
+                if v["targetInfo"]["type"] != "iframe" || child.is_empty() {
+                    return true;
+                }
+                t.frames.retain(|f| f.id != id);
+                t.frames.push(Frame {
+                    n: t.next,
+                    id,
+                    session: child.clone(),
+                    parent: session.to_string(),
+                });
+                t.next += 1;
+                // Frames inside this one, and what locating elements in it needs.
+                for (m, p) in [
+                    ("DOM.enable", json!({})),
+                    ("Target.setAutoAttach", auto_attach(true)),
+                ] {
+                    self.cdp_in(tab, &child, m, p, |_, _| {});
+                }
+            }
+            "Target.detachedFromTarget" => {
+                // The frames inside it are gone too; their own events went to the closed session.
+                let mut gone = vec![s(&v["sessionId"])];
+                while let Some(x) = gone.pop() {
+                    gone.extend(
+                        t.frames
+                            .iter()
+                            .filter(|f| f.parent == x)
+                            .map(|f| f.session.clone()),
+                    );
+                    t.frames.retain(|f| f.session != x);
+                }
+            }
+            "Page.javascriptDialogOpening" => {
+                let kind = s(&v["type"]);
+                match t.answer(&kind) {
+                    Some((accept, text)) => self.agent_close_dialog(tab, accept, text),
+                    None => {
+                        let d = (kind, s(&v["message"]));
+                        let e = json!({"ok": false, "error": dialog_text(&d)});
+                        t.dialog = Some(d);
+                        for tx in std::mem::take(&mut t.waiting) {
+                            reply(&tx, e.clone());
+                        }
+                    }
+                }
+            }
+            "Page.javascriptDialogClosed" => t.dialog = None,
+            "Page.frameNavigated" => {
+                if session.is_empty() && v["frame"]["parentId"].is_null() {
+                    t.doc += 1;
+                }
+            }
+            _ => t.drag = v["data"].clone(),
+        }
+        true
+    }
+
+    fn agent_close_dialog(&mut self, tab: &str, accept: bool, text: Option<String>) {
+        let mut p = json!({"accept": accept});
+        if let Some(t) = text {
+            p["promptText"] = json!(t);
+        }
+        self.cdp0(tab, "Page.handleJavaScriptDialog", p);
+    }
+
+    /// `handle_dialog`: accept / dismiss the open one, or auto_accept / auto_dismiss / ask for the next ones.
+    pub(super) fn agent_dialog(&mut self, id: &str, action: &str, text: Option<String>, tx: Reply) {
+        let Some(t) = self.net.agent.0.get_mut(id) else {
+            // Nothing was done in this tab yet: prepare it first, then come back.
+            if self.b.tab(id).is_none() || !action.starts_with("auto_") {
+                return reply(
+                    &tx,
+                    json!({"ok": false, "error": "no dialog is open in this tab"}),
+                );
+            }
+            self.agent_prepare(id);
+            if self.net.agent.0.contains_key(id) {
+                self.agent_dialog(id, action, text, tx);
+            }
+            return;
+        };
+        let open = t.dialog.is_some();
+        let done = |m: &str| json!({"ok": true, "result": m});
+        match action {
+            "accept" | "dismiss" if !open => reply(
+                &tx,
+                json!({"ok": false, "error": "no dialog is open in this tab"}),
+            ),
+            "accept" | "dismiss" => {
+                t.dialog = None;
+                self.agent_close_dialog(id, action == "accept", text);
+                reply(&tx, done(&format!("dialog {action}ed")));
+            }
+            "auto_accept" | "auto_dismiss" => {
+                let accept = action == "auto_accept";
+                t.auto = Some((accept, text.clone()));
+                if t.dialog.take().is_some() {
+                    self.agent_close_dialog(id, accept, text);
+                }
+                reply(
+                    &tx,
+                    done("dialogs in this tab are now answered by themselves"),
+                );
+            }
+            "ask" => {
+                t.auto = None;
+                reply(&tx, done("dialogs in this tab wait for an answer again"));
+            }
+            a => reply(
+                &tx,
+                json!({"ok": false, "error": format!("unknown action '{a}' (accept, dismiss, auto_accept, auto_dismiss, ask)")}),
+            ),
+        }
+    }
+
+    /// The window has another size: background tabs an agent works in get it too, not only the tab in front.
+    pub(super) fn agents_resized(&self) {
+        let drawn = self.net.agent.0.iter().filter(|(_, t)| t.drawn);
+        drawn.for_each(|(id, _)| self.show_offscreen(id));
+    }
+
+    /// Background tabs the agent left alone for a moment stop rendering again.
+    pub(super) fn agents_rest(&mut self) {
+        let mut rest = vec![];
+        for (id, t) in &mut self.net.agent.0 {
+            if t.drawn && t.used.elapsed() > DRAW {
+                t.drawn = false;
+                rest.push(id.clone());
+            }
+        }
+        rest.iter().for_each(|id| self.hide_offscreen(id));
+        self.agents_mark();
+    }
+
+    /// Bring the marks in the tab strip and the input locks in line with what agents are doing.
+    pub(super) fn agents_mark(&mut self) {
+        self.net.agent.1.retain(|id| self.b.tab(id).is_some());
+        let now = self.net.agent.marks();
+        if now == self.agent_marks {
+            return;
+        }
+        let held = |m: &Marks, id: &str| m.get(id).is_some_and(|s| s == "working");
+        for t in &self.b.tabs {
+            let on = held(&now, &t.id);
+            if on == held(&self.agent_marks, &t.id) {
+                continue;
+            }
+            if self.views.get(&t.id).is_some() {
+                self.views.lock(&t.id, on);
+                // The keys the user presses next must not reach the page either.
+                if on && self.focused && self.b.active_tab_id.as_deref() == Some(t.id.as_str()) {
+                    let _ = self.chrome.focus();
+                }
+            }
+        }
+        self.agent_marks = now;
+        self.touch();
+    }
+
+    /// Is this about a tab the user took over? Also through its session, group or workspace, or all tabs at once.
+    pub(super) fn agent_barred(&self, r: &crate::automation::Req) -> bool {
+        use crate::{automation::Kind, ipc::Cmd, model::SessionMode};
+        let taken: Vec<_> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.net.agent.taken(&t.id))
+            .collect();
+        if taken.is_empty() {
+            return false;
+        }
+        // A new tab without a session of its own gets that of the tab in front.
+        let joins = match &r.kind {
+            Kind::Cmd(Cmd::NewTab { mode, .. })
+                if !matches!(mode, Some(SessionMode::Isolated | SessionMode::Temporary)) =>
+            {
+                self.b.active_tab_id.as_deref().and_then(|a| self.b.tab(a))
+            }
+            _ => None,
+        };
+        taken.iter().any(|t| {
+            joins.is_some_and(|j| j.session_id == t.session_id)
+                || r.tabs.iter().any(|x| {
+                    x == crate::automation::EVERYWHERE
+                        || *x == t.id
+                        || *x == t.session_id
+                        || *x == t.workspace_id
+                        || t.group_id.as_ref() == Some(x)
+                })
+        })
+    }
+
+    /// The user takes a tab over: whatever the agent is doing there ends now. Or hands it back.
+    pub(super) fn agent_pause(&mut self, id: &str, paused: bool) {
+        if self.b.tab(id).is_none() {
+            return;
+        }
+        self.net_forget_tab(id);
+        if paused {
+            self.net.agent.1.insert(id.to_string());
+            if let Some(t) = self.net.agent.0.remove(id) {
+                for tx in &t.waiting {
+                    reply(tx, json!({"ok": false, "error": TAKEN}));
+                }
+                self.agent_leave(id);
+            }
+        } else {
+            self.net.agent.1.remove(id);
+        }
+        self.agents_mark();
+    }
+
+    /// Agent control was turned off: leave every tab as it was found.
+    pub(super) fn agents_leave(&mut self) {
+        let all = std::mem::take(&mut self.net.agent);
+        for id in all.0.into_keys() {
+            self.agent_leave(&id);
+        }
+    }
+
+    fn agent_leave(&mut self, id: &str) {
+        self.hide_offscreen(id);
+        self.cdp0(id, "Target.setAutoAttach", auto_attach(false));
+        self.cdp0(
+            id,
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": false}),
+        );
+        // A drag that was cut off.
+        self.cdp0(id, "Input.setInterceptDrags", json!({"enabled": false}));
+        for (m, p) in crate::pagectl::emulate_reset() {
+            self.cdp0(id, m, p);
+        }
+        self.cdp0(id, "Overlay.disable", json!({}));
+        self.cdp0(id, "DOM.disable", json!({}));
+        self.cdp0(id, "Page.disable", json!({}));
+    }
+}
+
+fn auto_attach(on: bool) -> Value {
+    json!({"autoAttach": on, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{"type": "iframe"}]})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_answers_the_calls_it_blocks() {
+        let mut a = Agents::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(a.block("t", &tx).is_none() && !a.recent("t")); // not an agent tab
+        a.0.insert("t".into(), AgentTab::new());
+        for _ in 0..MAX_WAITING + 5 {
+            assert!(a.block("t", &tx).is_none());
+        }
+        assert!(a.recent("t"));
+        let t = a.0.get_mut("t").unwrap();
+        assert_eq!(t.waiting.len(), MAX_WAITING);
+        t.dialog = Some(("confirm".into(), "Delete?".into()));
+        let why = a.block("t", &tx).unwrap();
+        assert!(why.starts_with("the page opened a confirm dialog: \"Delete?\""));
+        assert!(crate::pagectl::locate::fatal(&why));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(a.marks().get("t").unwrap(), "working");
+        a.1.insert("t".into());
+        assert!(a.taken("t") && a.marks()["t"] == "paused");
+        assert!(crate::pagectl::locate::fatal(TAKEN));
+        a.retain(|_| false);
+        assert!(!a.recent("t"));
+    }
+
+    #[test]
+    fn dialogs_are_the_users_again_when_the_agent_is_done() {
+        let mut t = AgentTab::new();
+        assert_eq!(t.answer(LEAVE), Some((true, None)));
+        assert_eq!(t.answer("confirm"), None);
+        t.auto = Some((false, None));
+        assert_eq!(t.answer("confirm"), Some((false, None)));
+        let ago = |d: Duration| {
+            Instant::now()
+                .checked_sub(d + Duration::from_secs(1))
+                .unwrap()
+        };
+        t.used = ago(DRAW);
+        assert_eq!(t.answer(LEAVE), None);
+        assert!(t.answer("confirm").is_some());
+        t.used = ago(KEEP);
+        assert_eq!(t.answer("confirm"), None);
+    }
+}

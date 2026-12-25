@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8><title>mem fixture</title>
+<style>body{margin:0;font:16px sans-serif;background:#eef} .pad{height:3000px;background:linear-gradient(#cde,#fed)} #box{height:100px;overflow:auto;border:1px solid #333;width:300px} #box div{height:600px}</style>
+<h1>Memory fixture</h1>
+<form id=f autocomplete=on onsubmit="return false">
+  <input id=name type=text> <textarea id=notes></textarea> <input id=pw type=password>
+  <input id=chk type=checkbox> <select id=sel><option value=a>a<option value=b>b<option value=c>c</select>
+  <input id=nope type=text autocomplete=off>
+</form>
+<div id=box><div>inner</div></div>
+<div class=pad></div><div id=end>end</div>
+<script>
+history.replaceState({n:42},'');
+window.events=[];
+for (const id of ['name','notes','chk','sel']) document.getElementById(id).addEventListener('input',()=>events.push(id));
+</script>

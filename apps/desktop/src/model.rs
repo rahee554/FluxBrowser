@@ -1,0 +1,1132 @@
+//! Data model, serialized exactly as docs/IPC.md describes.
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TabState {
+    Unloaded,
+    Loading,
+    Active,
+    Background,
+    /// Memory target LOW (memory saver); still instant to return to.
+    Trimmed,
+    /// TrySuspend: JS/timers paused, state kept in memory.
+    Frozen,
+    /// Hibernated: view destroyed, scroll/form snapshot kept (docs/MEMORY.md).
+    Idle,
+    Suspended,
+    Crashed,
+    Error,
+}
+
+impl TabState {
+    /// Does a WebView exist (or should exist) for a tab in this state?
+    pub fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::Loading
+                | Self::Active
+                | Self::Background
+                | Self::Trimmed
+                | Self::Frozen
+                | Self::Error
+        )
+    }
+
+    /// Hidden but with a live view.
+    pub fn is_background(self) -> bool {
+        matches!(self, Self::Background | Self::Trimmed | Self::Frozen)
+    }
+}
+
+/// Why a tab's main document did not load (`Tab.error`); the chrome draws the page for it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadError {
+    Offline,
+    NotFound,
+    Refused,
+    Timeout,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Tab {
+    pub id: String,
+    pub workspace_id: String,
+    pub group_id: Option<String>,
+    pub session_id: String,
+    pub url: String,
+    pub title: String,
+    pub custom_title: Option<String>,
+    pub favicon: Option<String>,
+    pub state: TabState,
+    pub pinned: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    #[serde(default)]
+    pub net_capture: bool,
+    #[serde(default)]
+    pub net_conditions_active: bool,
+    #[serde(default)]
+    pub net_conditions: Option<serde_json::Value>,
+    /// Requests Shields blocked on the page currently loaded in this tab.
+    #[serde(default)]
+    pub shield_blocked: u32,
+    /// Device emulation (None = off). Persisted; re-applied whenever the tab's view is created.
+    #[serde(default)]
+    pub emulation: Option<Emulation>,
+    /// Exempt from the memory saver (not persisted yet).
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// Thumbnail data URL (~240 px JPEG) of an idle tab; never persisted.
+    #[serde(default)]
+    pub thumb: Option<String>,
+    /// The page is playing sound / the user muted it. Live state, not persisted.
+    #[serde(default)]
+    pub audible: bool,
+    #[serde(default)]
+    pub muted: bool,
+    /// The main document did not load (filled from `Browser::errors` when sent to the UI).
+    #[serde(default, skip_deserializing)]
+    pub error: Option<LoadError>,
+    pub last_active_at: i64,
+}
+
+/// Resolved device emulation of one tab (see `net::resolve_emulation`). The page view keeps its size;
+/// the page is laid out at `width` x `height` CSS px inside it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Emulation {
+    /// Preset id ("iphone-15", ...) or "custom".
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f64,
+    pub mobile: bool,
+    /// Device User-Agent; wins over the session/global UA, loses to a tab condition UA.
+    pub user_agent: Option<String>,
+    /// True after a rotate (width/height are swapped).
+    pub landscape: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Group {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub name: String,
+    pub profile: String,
+    pub color: Option<String>,
+    pub temporary: bool,
+    pub created_at: i64,
+    pub last_used_at: i64,
+    /// Default User-Agent for every tab of this session (CDP override); a tab's own condition wins.
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// `http(s)://host:port` or `socks5://host:port`; such sessions run in their own WebView2 environment.
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// Shields override for this session: None = follow the global switch.
+    #[serde(default)]
+    pub shields: Option<bool>,
+}
+
+/// Bracketed IPv6, dotted IPv4, or a hostname (labels of [A-Za-z0-9-], not starting/ending with '-').
+fn valid_host(h: &str) -> bool {
+    if let Some(v6) = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        return v6.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if h.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return h.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    h.len() <= 253
+        && h.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// Validate a proxy URL (no credentials, no path): returns it trimmed. Also guards the browser-args string.
+pub fn valid_proxy(p: &str) -> Result<String, String> {
+    let p = p.trim();
+    let bad = || {
+        format!(
+            "invalid proxy '{p}': use http://host:port, https://host:port or socks5://host:port"
+        )
+    };
+    let (scheme, rest) = p.split_once("://").ok_or_else(bad)?;
+    let (host, port) = rest.rsplit_once(':').ok_or_else(bad)?;
+    let host_ok = valid_host(host);
+    if ["http", "https", "socks5"].contains(&scheme)
+        && host_ok
+        && port.bytes().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|n| n > 0)
+    {
+        Ok(p.to_string())
+    } else {
+        Err(bad())
+    }
+}
+
+/// Validate a default User-Agent string.
+pub fn valid_ua(u: &str) -> Result<String, String> {
+    let u = u.trim();
+    if u.is_empty() || u.len() > 512 || u.chars().any(char::is_control) {
+        return Err("invalid user agent (1-512 chars, no control characters)".into());
+    }
+    Ok(u.to_string())
+}
+
+/// A User-Agent the user saved under a name (Settings > User agents). At most `MAX_NAMED_UAS`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NamedUa {
+    pub name: String,
+    pub ua: String,
+}
+
+pub const MAX_NAMED_UAS: usize = 20;
+
+/// Trim, check and de-duplicate (names are case-insensitive) a saved User-Agent list.
+pub fn valid_named_uas(list: Vec<NamedUa>) -> Result<Vec<NamedUa>, String> {
+    if list.len() > MAX_NAMED_UAS {
+        return Err(format!("at most {MAX_NAMED_UAS} user agents"));
+    }
+    let mut out: Vec<NamedUa> = Vec::with_capacity(list.len());
+    for x in list {
+        let name = x.name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("user agent name must be 1-40 characters".into());
+        }
+        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            return Err(format!("duplicate user agent name \u{201c}{name}\u{201d}"));
+        }
+        out.push(NamedUa {
+            name,
+            ua: valid_ua(&x.ua)?,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PerfMode {
+    Eco,
+    Balanced,
+    Performance,
+}
+
+impl PerfMode {
+    /// (max_live_webviews, suspend_after_min); 0 minutes = never by idle time.
+    pub fn numbers(self) -> (u32, u32) {
+        match self {
+            Self::Eco => (3, 5),
+            Self::Balanced => (6, 20),
+            Self::Performance => (15, 0),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    Isolated,
+    Shared,
+    Existing,
+    Temporary,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: String,
+    pub tab_mode: String,
+    pub default_session_mode: String,
+    pub perf_mode: PerfMode,
+    pub max_live_webviews: u32,
+    pub suspend_after_min: u32,
+    pub dot_size: u32,
+    pub group_line_px: u32,
+    /// Bookmarks bar under the address bar (Ctrl+Shift+B). On by default.
+    #[serde(default = "yes")]
+    pub show_bookmarks_bar: bool,
+    /// Background of the new-tab and Settings pages (see `valid_background`).
+    #[serde(default = "default_background")]
+    pub page_background: String,
+    /// Accent colour of the chrome: "default" or "#rrggbb".
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    /// Liquid glass look: the desktop shines through the bars, the page through menus and messages.
+    #[serde(default = "yes")]
+    pub glass: bool,
+    /// What the new-tab page shows.
+    #[serde(default)]
+    pub new_tab: NewTabSettings,
+    /// What opens at launch: "restore" (the tabs of last time) or "new_tab" (pinned tabs plus one new tab).
+    #[serde(default = "default_startup")]
+    pub startup: String,
+    pub search_url: String,
+    /// Master switch for Developer Mode; off unless the user turns it on.
+    #[serde(default)]
+    pub developer_mode: bool,
+    /// Typed http:// addresses open as https:// (no silent fallback to http). On by default.
+    #[serde(default = "yes")]
+    pub https_upgrade: bool,
+    /// Per-feature toggles; only honoured through `developer_effective()`.
+    #[serde(default)]
+    pub developer: DeveloperSettings,
+    /// Global proxy for the default WebView2 environment (read at startup: needs a restart).
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub shields: crate::shield::ShieldSettings,
+    #[serde(default)]
+    pub privacy: crate::shield::PrivacySettings,
+    /// Global default User-Agent (below tab and session UA, above the engine default).
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// Saved User-Agents the user can pick from (Settings > User agents).
+    #[serde(default)]
+    pub user_agents: Vec<NamedUa>,
+    /// Smart cache cleaning (docs/EDITIONS.md).
+    #[serde(default)]
+    pub cache: CacheSettings,
+    #[serde(default)]
+    pub memory_saver: MemorySaverSettings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct DeveloperSettings {
+    pub responsive_toolbar: bool,
+    pub devtools_shortcut: bool,
+    pub dock: bool,
+    pub network_console_panels: bool,
+    pub isolated_accounts: bool,
+    pub cookie_tools: bool,
+    pub load_unpacked_extensions: bool,
+    /// Per-tab and per-session user agent (the public global UA is not gated).
+    pub per_tab_ua: bool,
+    /// Request rules (block, mock, modify headers, redirect, delay).
+    pub request_rules: bool,
+    /// Programs on this computer may drive the browser (automation.rs, OD-021).
+    pub agent_control: bool,
+    /// A browser debugging port without a password for outside Playwright scripts (OD-022). Applies at start.
+    pub debug_port: bool,
+}
+
+impl DeveloperSettings {
+    /// Everything off: what `Settings::effective()` returns while Developer Mode is off.
+    pub const fn none() -> Self {
+        Self {
+            responsive_toolbar: false,
+            devtools_shortcut: false,
+            dock: false,
+            network_console_panels: false,
+            isolated_accounts: false,
+            cookie_tools: false,
+            load_unpacked_extensions: false,
+            per_tab_ua: false,
+            request_rules: false,
+            agent_control: false,
+            debug_port: false,
+        }
+    }
+}
+
+impl DeveloperSettings {
+    /// Every switch on, for separate agent and test profiles (`FLUX_AUTOMATION=1`). Not the debugging port:
+    /// it has no password, so it is asked for by name (`FLUX_DEBUG_PORT=1`).
+    pub const fn all() -> Self {
+        Self {
+            responsive_toolbar: true,
+            devtools_shortcut: true,
+            dock: true,
+            network_console_panels: true,
+            isolated_accounts: true,
+            cookie_tools: true,
+            load_unpacked_extensions: true,
+            per_tab_ua: true,
+            request_rules: true,
+            agent_control: true,
+            debug_port: false,
+        }
+    }
+}
+
+/// Defaults once Developer Mode is switched on: risky tools (cookies, unpacked extensions, per-tab UA, agents) stay off.
+impl Default for DeveloperSettings {
+    fn default() -> Self {
+        Self {
+            responsive_toolbar: true,
+            devtools_shortcut: true,
+            dock: true,
+            network_console_panels: true,
+            isolated_accounts: true,
+            cookie_tools: false,
+            load_unpacked_extensions: false,
+            per_tab_ua: false,
+            request_rules: true,
+            agent_control: false,
+            debug_port: false,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct DeveloperPatch {
+    pub responsive_toolbar: Option<bool>,
+    pub devtools_shortcut: Option<bool>,
+    pub dock: Option<bool>,
+    pub network_console_panels: Option<bool>,
+    pub isolated_accounts: Option<bool>,
+    pub cookie_tools: Option<bool>,
+    pub load_unpacked_extensions: Option<bool>,
+    pub per_tab_ua: Option<bool>,
+    pub request_rules: Option<bool>,
+    pub agent_control: Option<bool>,
+    pub debug_port: Option<bool>,
+}
+
+/// Disk cache policy: never touches cookies, storage, service workers or passwords.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CacheSettings {
+    /// Every 10 min drop cached files older than `keep_minutes`.
+    pub smart_clean: bool,
+    pub keep_minutes: u32,
+    /// `--disk-cache-size` cap per environment (applies after a restart).
+    pub max_mb: u32,
+    /// Also trim CacheStorage (time-ranged; off by default).
+    pub trim_cachestorage: bool,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            smart_clean: true,
+            keep_minutes: 30,
+            max_mb: 512,
+            trim_cachestorage: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SaverMode {
+    Off,
+    Balanced,
+    Max,
+    Custom,
+}
+
+/// Memory saver (docs/MEMORY.md): background tabs are trimmed (memory target LOW) after `trim_s`, then
+/// frozen (TrySuspend) after `freeze_s`. `idle_s`, `ram_cap_mb` and the per-site list are stored here for
+/// the idle-with-snapshot builder; only trim and freeze are acted on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MemorySaverSettings {
+    pub mode: SaverMode,
+    pub trim_s: u32,
+    pub freeze_s: u32,
+    pub idle_s: u32,
+    pub ram_cap_mb: Option<u32>,
+    pub never_freeze: Vec<String>,
+    /// Pre-MEMORY.md shape ({enabled, level}); read once, never written.
+    #[serde(skip_serializing)]
+    enabled: Option<bool>,
+    #[serde(skip_serializing)]
+    level: Option<String>,
+}
+
+impl Default for MemorySaverSettings {
+    fn default() -> Self {
+        Self {
+            mode: SaverMode::Balanced,
+            trim_s: 30,
+            freeze_s: 300,
+            idle_s: 1800,
+            ram_cap_mb: None,
+            never_freeze: vec![],
+            enabled: None,
+            level: None,
+        }
+    }
+}
+
+impl MemorySaverSettings {
+    /// (trim_s, freeze_s) in effect; None = saver off.
+    pub fn timers(&self) -> Option<(u32, u32)> {
+        match self.mode {
+            SaverMode::Off => None,
+            SaverMode::Balanced => Some((15, 120)),
+            SaverMode::Max => Some((10, 60)),
+            SaverMode::Custom => Some((self.trim_s, self.freeze_s.max(self.trim_s))),
+        }
+    }
+
+    /// Seconds in the background before a tab is put to sleep (idle); None = never. Sleeping tabs load again
+    /// on return, so only someone who set a time gets it; the other modes pause tabs and keep their pages.
+    pub fn idle_timer(&self) -> Option<u32> {
+        match self.mode {
+            SaverMode::Off | SaverMode::Balanced | SaverMode::Max => None,
+            SaverMode::Custom => Some(self.idle_s.max(self.freeze_s)),
+        }
+    }
+
+    /// Fold the old {enabled, level} shape into `mode`.
+    pub fn migrate(&mut self) {
+        let (en, lv) = (self.enabled.take(), self.level.take());
+        if en == Some(false) {
+            self.mode = SaverMode::Off;
+        } else if lv.as_deref() == Some("max") {
+            self.mode = SaverMode::Max;
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct CachePatch {
+    pub smart_clean: Option<bool>,
+    pub keep_minutes: Option<u32>,
+    pub max_mb: Option<u32>,
+    pub trim_cachestorage: Option<bool>,
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SaverPatch {
+    pub mode: Option<SaverMode>,
+    pub trim_s: Option<u32>,
+    pub freeze_s: Option<u32>,
+    pub idle_s: Option<u32>,
+    #[serde(default, deserialize_with = "crate::ipc::some")]
+    pub ram_cap_mb: Option<Option<u32>>,
+    pub never_freeze: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct NewTabSettings {
+    pub search: bool,
+    pub clock: bool,
+    pub bookmarks: bool,
+    pub visited: bool,
+    pub recent: bool,
+    /// Shade over a background picture, 0..=80 %.
+    pub dim: u32,
+}
+
+impl Default for NewTabSettings {
+    fn default() -> Self {
+        Self {
+            search: true,
+            clock: false,
+            bookmarks: true,
+            visited: true,
+            recent: false,
+            dim: 20,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct NewTabPatch {
+    pub search: Option<bool>,
+    pub clock: Option<bool>,
+    pub bookmarks: Option<bool>,
+    pub visited: Option<bool>,
+    pub recent: Option<bool>,
+    pub dim: Option<u32>,
+}
+
+fn default_accent() -> String {
+    "default".into()
+}
+
+/// Six hex digits after '#', lowercased.
+fn valid_hex(v: &str) -> Option<String> {
+    let hex = v.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
+}
+
+fn default_startup() -> String {
+    "restore".into()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let (max, min) = PerfMode::Balanced.numbers();
+        Self {
+            theme: "system".into(),
+            tab_mode: "normal".into(),
+            default_session_mode: "isolated".into(),
+            perf_mode: PerfMode::Balanced,
+            max_live_webviews: max,
+            suspend_after_min: min,
+            dot_size: 8,
+            group_line_px: 2,
+            show_bookmarks_bar: true,
+            page_background: default_background(),
+            accent: default_accent(),
+            glass: true,
+            new_tab: Default::default(),
+            startup: default_startup(),
+            search_url: "https://www.google.com/search?q={q}".into(),
+            developer_mode: false,
+            https_upgrade: true,
+            developer: Default::default(),
+            proxy: None,
+            shields: Default::default(),
+            privacy: Default::default(),
+            user_agent: None,
+            user_agents: Vec::new(),
+            cache: Default::default(),
+            memory_saver: Default::default(),
+        }
+    }
+}
+
+/// `Partial<Settings>` from the UI. Unknown fields rejected.
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub theme: Option<String>,
+    pub tab_mode: Option<String>,
+    pub default_session_mode: Option<String>,
+    pub perf_mode: Option<PerfMode>,
+    pub max_live_webviews: Option<u32>,
+    pub suspend_after_min: Option<u32>,
+    pub dot_size: Option<u32>,
+    pub group_line_px: Option<u32>,
+    pub show_bookmarks_bar: Option<bool>,
+    pub page_background: Option<String>,
+    pub accent: Option<String>,
+    pub glass: Option<bool>,
+    pub new_tab: Option<NewTabPatch>,
+    pub startup: Option<String>,
+    pub search_url: Option<String>,
+    pub developer_mode: Option<bool>,
+    pub developer: Option<DeveloperPatch>,
+    pub https_upgrade: Option<bool>,
+    /// Absent = unchanged; null or "" = clear.
+    #[serde(default, deserialize_with = "crate::ipc::some")]
+    pub proxy: Option<Option<String>>,
+    pub shields: Option<crate::shield::ShieldsPatch>,
+    pub privacy: Option<crate::shield::PrivacyPatch>,
+    /// Absent = unchanged; null or "" = clear.
+    #[serde(default, deserialize_with = "crate::ipc::some")]
+    pub user_agent: Option<Option<String>>,
+    /// Replaces the whole saved list (names unique, at most 20).
+    pub user_agents: Option<Vec<NamedUa>>,
+    pub cache: Option<CachePatch>,
+    pub memory_saver: Option<SaverPatch>,
+}
+
+impl Settings {
+    /// Developer sub-settings in effect: all false unless `developer_mode` is on (enforced in Rust).
+    pub fn effective(&self) -> DeveloperSettings {
+        if self.developer_mode {
+            self.developer.clone()
+        } else {
+            DeveloperSettings::none()
+        }
+    }
+
+    /// Run after load.
+    pub fn migrate(&mut self) {
+        self.memory_saver.migrate();
+    }
+
+    /// Apply a patch; a perf preset sets the two numbers first, explicit numbers in the same patch win.
+    pub fn apply(&mut self, p: SettingsPatch) -> Result<(), String> {
+        if let Some(t) = p.theme {
+            if !["system", "light", "dark"].contains(&t.as_str()) {
+                return Err("invalid theme".into());
+            }
+            self.theme = t;
+        }
+        if let Some(t) = p.tab_mode {
+            if !["normal", "compact", "dots"].contains(&t.as_str()) {
+                return Err("invalid tab_mode".into());
+            }
+            self.tab_mode = t;
+        }
+        if let Some(t) = p.default_session_mode {
+            if !["isolated", "shared"].contains(&t.as_str()) {
+                return Err("invalid default_session_mode".into());
+            }
+            self.default_session_mode = t;
+        }
+        if let Some(m) = p.perf_mode {
+            self.perf_mode = m;
+            (self.max_live_webviews, self.suspend_after_min) = m.numbers();
+        }
+        if let Some(n) = p.max_live_webviews {
+            self.max_live_webviews = n.clamp(1, 64);
+        }
+        if let Some(n) = p.suspend_after_min {
+            self.suspend_after_min = n.min(24 * 60);
+        }
+        if let Some(n) = p.dot_size {
+            self.dot_size = n.clamp(4, 24);
+        }
+        if let Some(n) = p.group_line_px {
+            self.group_line_px = n.clamp(1, 8);
+        }
+        if let Some(v) = p.show_bookmarks_bar {
+            self.show_bookmarks_bar = v;
+        }
+        if let Some(v) = p.page_background {
+            self.page_background =
+                valid_background(&v).ok_or_else(|| "Unknown background".to_string())?;
+        }
+        if let Some(v) = p.glass {
+            self.glass = v;
+        }
+        if let Some(v) = p.accent {
+            self.accent = match v.as_str() {
+                "default" => v,
+                _ => valid_hex(&v).ok_or_else(|| "Unknown accent colour".to_string())?,
+            };
+        }
+        if let Some(n) = p.new_tab {
+            let t = &mut self.new_tab;
+            t.search = n.search.unwrap_or(t.search);
+            t.clock = n.clock.unwrap_or(t.clock);
+            t.bookmarks = n.bookmarks.unwrap_or(t.bookmarks);
+            t.visited = n.visited.unwrap_or(t.visited);
+            t.recent = n.recent.unwrap_or(t.recent);
+            t.dim = n.dim.map_or(t.dim, |d| d.min(80));
+        }
+        if let Some(v) = p.startup {
+            if !["restore", "new_tab"].contains(&v.as_str()) {
+                return Err("invalid startup".into());
+            }
+            self.startup = v;
+        }
+        if let Some(u) = p.search_url {
+            if !(u.starts_with("https://") || u.starts_with("http://")) {
+                return Err("search_url must be http(s)".into());
+            }
+            self.search_url = u;
+        }
+        if let Some(b) = p.https_upgrade {
+            self.https_upgrade = b;
+        }
+        if let Some(b) = p.developer_mode {
+            self.developer_mode = b;
+        }
+        if let Some(d) = p.developer {
+            let t = &mut self.developer;
+            t.responsive_toolbar = d.responsive_toolbar.unwrap_or(t.responsive_toolbar);
+            t.devtools_shortcut = d.devtools_shortcut.unwrap_or(t.devtools_shortcut);
+            t.dock = d.dock.unwrap_or(t.dock);
+            t.network_console_panels = d.network_console_panels.unwrap_or(t.network_console_panels);
+            t.isolated_accounts = d.isolated_accounts.unwrap_or(t.isolated_accounts);
+            t.cookie_tools = d.cookie_tools.unwrap_or(t.cookie_tools);
+            t.load_unpacked_extensions = d
+                .load_unpacked_extensions
+                .unwrap_or(t.load_unpacked_extensions);
+            t.per_tab_ua = d.per_tab_ua.unwrap_or(t.per_tab_ua);
+            t.request_rules = d.request_rules.unwrap_or(t.request_rules);
+            t.agent_control = d.agent_control.unwrap_or(t.agent_control);
+            t.debug_port = d.debug_port.unwrap_or(t.debug_port);
+        }
+        if let Some(x) = p.proxy {
+            self.proxy = match x.filter(|x| !x.trim().is_empty()) {
+                Some(x) => Some(valid_proxy(&x)?),
+                None => None,
+            };
+        }
+        if let Some(x) = p.user_agent {
+            self.user_agent = match x.filter(|x| !x.trim().is_empty()) {
+                Some(x) => Some(valid_ua(&x)?),
+                None => None,
+            };
+        }
+        if let Some(l) = p.user_agents {
+            self.user_agents = valid_named_uas(l)?;
+        }
+        if let Some(c) = p.cache {
+            let d = &mut self.cache;
+            d.smart_clean = c.smart_clean.unwrap_or(d.smart_clean);
+            d.keep_minutes = c.keep_minutes.map_or(d.keep_minutes, |n| n.min(24 * 60));
+            d.max_mb = c.max_mb.map_or(d.max_mb, |n| n.clamp(64, 16384));
+            d.trim_cachestorage = c.trim_cachestorage.unwrap_or(d.trim_cachestorage);
+        }
+        if let Some(m) = p.memory_saver {
+            let s = &mut self.memory_saver;
+            s.mode = m.mode.unwrap_or(s.mode);
+            s.trim_s = m.trim_s.map_or(s.trim_s, |n| n.clamp(5, 86_400));
+            s.freeze_s = m.freeze_s.map_or(s.freeze_s, |n| n.clamp(5, 86_400));
+            s.idle_s = m.idle_s.map_or(s.idle_s, |n| n.clamp(30, 7 * 86_400));
+            if let Some(c) = m.ram_cap_mb {
+                s.ram_cap_mb = c.filter(|c| *c > 0);
+            }
+            if let Some(l) = m.never_freeze {
+                s.never_freeze = l
+                    .into_iter()
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty() && h.len() <= 253)
+                    .take(200)
+                    .collect();
+            }
+        }
+        if let Some(x) = p.shields {
+            self.shields.apply(x)?;
+        }
+        if let Some(x) = p.privacy {
+            self.privacy.apply(x);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Closed {
+    pub url: String,
+    pub title: String,
+    pub session_id: String,
+}
+
+/// Preset gradients offered for the page background (ids are part of the saved setting).
+pub const BACKGROUND_PRESETS: &[&str] = &["sunset", "ocean", "forest", "slate", "aurora", "violet"];
+/// Built-in wallpapers (drawn by the chrome).
+pub const WALLPAPERS: &[&str] = &["dunes", "waves", "peaks", "mesh", "night", "paper"];
+
+fn default_background() -> String {
+    "theme".into()
+}
+
+/// Accepts "theme", "image", "#rrggbb", "grad:<preset>", "grad:#rrggbb,#rrggbb" or "wall:<preset>".
+pub fn valid_background(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v == "theme" || v == "image" {
+        return Some(v.into());
+    }
+    if v.starts_with('#') {
+        return valid_hex(v);
+    }
+    if let Some(id) = v.strip_prefix("wall:") {
+        return WALLPAPERS.contains(&id).then(|| v.to_string());
+    }
+    let id = v.strip_prefix("grad:")?;
+    if let Some((a, b)) = id.split_once(',') {
+        return Some(format!("grad:{},{}", valid_hex(a)?, valid_hex(b)?));
+    }
+    BACKGROUND_PRESETS.contains(&id).then(|| v.to_string())
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::valid_background;
+
+    #[test]
+    fn page_background_accepts_only_known_forms() {
+        assert_eq!(valid_background("theme").as_deref(), Some("theme"));
+        assert_eq!(valid_background("#AABBCC").as_deref(), Some("#aabbcc"));
+        assert_eq!(
+            valid_background("grad:ocean").as_deref(),
+            Some("grad:ocean")
+        );
+        for bad in [
+            "",
+            "#abc",
+            "#gggggg",
+            "url(x)",
+            "grad:nope",
+            "javascript:1",
+            "#aabbcc;x",
+            "red",
+            "wall:nope",
+            "grad:#aabbcc",
+            "grad:#aabbcc,red",
+            "grad:#aabbcc,#aabbcc,#aabbcc",
+            "image:x",
+        ] {
+            assert!(valid_background(bad).is_none(), "{bad} must be refused");
+        }
+        assert_eq!(valid_background("image").as_deref(), Some("image"));
+        assert_eq!(
+            valid_background("wall:night").as_deref(),
+            Some("wall:night")
+        );
+        assert_eq!(
+            valid_background("grad:#AABBCC,#001122").as_deref(),
+            Some("grad:#aabbcc,#001122")
+        );
+    }
+
+    #[test]
+    fn accent_and_new_tab_settings() {
+        use super::{Settings, SettingsPatch};
+        let patch = |j: &str| serde_json::from_str::<SettingsPatch>(j);
+        let mut s = Settings::default();
+        assert!(!s.developer_mode && !s.developer.agent_control);
+        // The debugging port: off by default, never part of "all", nothing while Developer Mode is off.
+        assert!(!s.developer.debug_port && !super::DeveloperSettings::all().debug_port);
+        s.apply(patch(r#"{"developer":{"debug_port":true}}"#).unwrap())
+            .unwrap();
+        assert!(s.developer.debug_port && !s.effective().debug_port);
+        assert_eq!(s.accent, "default");
+        let n = &s.new_tab;
+        assert!(n.search && !n.clock && n.bookmarks && n.visited && !n.recent && n.dim == 20);
+        s.apply(patch(r##"{"accent":"#FF8800","new_tab":{"clock":true,"dim":200}}"##).unwrap())
+            .unwrap();
+        assert_eq!(s.accent, "#ff8800");
+        assert!(s.new_tab.clock && s.new_tab.search && s.new_tab.dim == 80);
+        for bad in ["red", "#fff", "#gg0000", ""] {
+            let p = patch(&format!(r#"{{"accent":"{bad}"}}"#)).unwrap();
+            assert!(s.apply(p).is_err(), "{bad}");
+        }
+        assert!(patch(r#"{"new_tab":{"x":1}}"#).is_err());
+        assert!(patch(r#"{"new_tab":{"dim":-1}}"#).is_err());
+        // Settings files written before these fields existed still load.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        let o = old.as_object_mut().unwrap();
+        o.remove("accent");
+        o.remove("new_tab");
+        let old: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(old.accent, "default");
+        assert_eq!(old.new_tab, Default::default());
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A saved page. Only http(s) URLs are stored.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Bookmark {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub created_at: i64,
+    /// Site icon as a small data: URL (copied from the tab when saved). Optional; older files lack it.
+    #[serde(default)]
+    pub favicon: Option<String>,
+}
+
+/// A visit in a normal (non-temporary) session. Temporary-session visits are never recorded (SEC-03).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub at: i64,
+}
+
+/// What "Clear browsing history" removes.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRange {
+    LastHour,
+    LastDay,
+    All,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Metrics {
+    pub app_mem_mb: Option<f64>,
+    pub browser_mem_mb: Option<f64>,
+    /// This process and all its WebView2 processes, private memory (what Task Manager counts). Shown to people.
+    pub total_mem_mb: Option<f64>,
+    pub live_webviews: u32,
+    /// Size of the cache folders under the data root (refreshed ~every 60 s).
+    #[serde(default)]
+    pub cache_mb: Option<f64>,
+    /// Disk cache removed by smart cleaning since start (estimate from folder sizes).
+    #[serde(default)]
+    pub cache_freed_mb: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct WindowState {
+    pub maximized: bool,
+    pub focused: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct State {
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace_id: String,
+    pub groups: Vec<Group>,
+    pub tabs: Vec<Tab>,
+    pub sessions: Vec<Session>,
+    pub active_tab_id: Option<String>,
+    pub recently_closed: Vec<Closed>,
+    pub settings: Settings,
+    pub metrics: Metrics,
+    #[serde(default)]
+    pub window: WindowState,
+    #[serde(default)]
+    pub net_rules: Vec<crate::net::NetRule>,
+    #[serde(default)]
+    pub shield_stats: crate::shield::ShieldStats,
+    #[serde(default)]
+    pub shield_sites_disabled: Vec<String>,
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+    /// Page zoom per host (1.0 = 100%); only hosts the user zoomed.
+    #[serde(default)]
+    pub site_zoom: std::collections::BTreeMap<String, f64>,
+    /// Installed Chrome extensions and a pending install review (docs/EXTENSIONS.md).
+    #[serde(default)]
+    pub extensions: Vec<crate::ext::ExtView>,
+    #[serde(default)]
+    pub ext_prompt: Option<crate::ext::ExtPrompt>,
+    /// Version of the user's start page picture, served at `/background/<rev>`; 0 = none.
+    #[serde(default)]
+    pub background_rev: u64,
+    /// The glass look is on and Windows draws it (Windows 11 22H2 or later).
+    #[serde(default)]
+    pub glass_on: bool,
+    /// Set while agent control runs (docs/MCP.md).
+    #[serde(default)]
+    pub agent: Option<AgentView>,
+    /// The debugging port that is open in this run (OD-022).
+    #[serde(default)]
+    pub debug_port: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AgentView {
+    /// This program, for the setup command.
+    pub exe: String,
+    /// An agent sent a command in the last few seconds.
+    pub active: bool,
+    /// Tabs under an agent's control: "working", or "paused" when the user took the tab over.
+    #[serde(default)]
+    pub tabs: std::collections::BTreeMap<String, String>,
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_and_saver_defaults_and_patch() {
+        let mut s = Settings::default();
+        assert!(s.cache.smart_clean && !s.cache.trim_cachestorage);
+        assert_eq!((s.cache.keep_minutes, s.cache.max_mb), (30, 512));
+        assert_eq!(s.memory_saver.timers(), Some((15, 120)));
+        let p: SettingsPatch = serde_json::from_str(
+            r#"{"cache":{"keep_minutes":5,"max_mb":1},"memory_saver":{"mode":"max","never_freeze":[" Mail.Example.com "]}}"#,
+        )
+        .unwrap();
+        s.apply(p).unwrap();
+        assert_eq!((s.cache.keep_minutes, s.cache.max_mb), (5, 64));
+        assert_eq!(s.memory_saver.timers(), Some((10, 60)));
+        assert_eq!(s.memory_saver.never_freeze, ["mail.example.com"]);
+        let mut old: MemorySaverSettings =
+            serde_json::from_str(r#"{"enabled":false,"level":"balanced"}"#).unwrap();
+        old.migrate();
+        assert_eq!(old.mode, SaverMode::Off);
+        assert_eq!(old.timers(), None);
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"cache":{"x":1}}"#).is_err());
+    }
+
+    #[test]
+    fn developer_mode_model() {
+        let old = r#"{"theme":"system","tab_mode":"normal","default_session_mode":"isolated","perf_mode":"balanced","max_live_webviews":8,"suspend_after_min":10,"dot_size":8,"group_line_px":2,"search_url":"https://x/?q={q}","dev_features":true,"automation":true}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert!(!s.developer_mode && s.developer == DeveloperSettings::default());
+        let mut s = Settings::default();
+        s.developer.cookie_tools = true;
+        s.developer.dock = true;
+        assert_eq!(s.effective(), DeveloperSettings::none());
+        let p: SettingsPatch =
+            serde_json::from_str(r#"{"developer_mode":true,"developer":{"cookie_tools":true}}"#)
+                .unwrap();
+        s.apply(p).unwrap();
+        assert!(s.developer_mode && s.effective().cookie_tools && s.effective().dock);
+        assert!(s.effective().responsive_toolbar && !s.effective().load_unpacked_extensions);
+        assert!(!s.effective().per_tab_ua);
+    }
+
+    #[test]
+    fn user_agent_rejects_control_chars_and_length() {
+        assert!(valid_ua("Mozilla/5.0 X").is_ok());
+        assert!(valid_ua(
+            "a
+X-Evil: 1"
+        )
+        .is_err());
+        assert!(valid_ua(
+            "a
+b"
+        )
+        .is_err());
+        assert!(valid_ua(&"a".repeat(513)).is_err());
+        assert!(valid_ua("  ").is_err());
+    }
+
+    #[test]
+    fn named_user_agents_validate() {
+        let ua = |n: &str| NamedUa {
+            name: n.into(),
+            ua: "Mozilla/5.0 Test".into(),
+        };
+        let ok = valid_named_uas(vec![ua(" Work "), ua("Phone")]).unwrap();
+        assert_eq!(ok[0].name, "Work");
+        assert!(
+            valid_named_uas(vec![ua("work"), ua("WORK ")]).is_err(),
+            "names are case-insensitive"
+        );
+        assert!(valid_named_uas(vec![ua("  ")]).is_err());
+        assert!(valid_named_uas(vec![NamedUa {
+            name: "x".into(),
+            ua: "a\nb".into()
+        }])
+        .is_err());
+        let many: Vec<NamedUa> = (0..=MAX_NAMED_UAS).map(|i| ua(&format!("n{i}"))).collect();
+        assert!(valid_named_uas(many).is_err());
+        let mut s = Settings::default();
+        assert_eq!(s.search_url, "https://www.google.com/search?q={q}");
+        let p: SettingsPatch =
+            serde_json::from_str(r#"{"user_agents":[{"name":"Phone","ua":"Mozilla/5.0 Phone"}]}"#)
+                .unwrap();
+        s.apply(p).unwrap();
+        assert_eq!(s.user_agents.len(), 1);
+        assert!(serde_json::from_str::<SettingsPatch>(
+            r#"{"user_agents":[{"name":"x","ua":"y","z":1}]}"#
+        )
+        .is_err());
+    }
+}

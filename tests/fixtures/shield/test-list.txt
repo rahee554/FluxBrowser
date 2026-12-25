@@ -1,0 +1,7 @@
+[Adblock Plus 2.0]
+! Title: Flux Shields e2e test list (local; the e2e suite never touches the network)
+/ads/banner.js
+/track/*
+##.ad-banner
+/ads/frame-ad.js
+/ads/worker-ad.js

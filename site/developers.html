@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
+<title>Developers and agents: Flux Browser</title>
+<meta name="description" content="Developer Mode, native DevTools, isolated sessions and AI agent control over MCP in Flux Browser.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flux Browser">
+<meta property="og:title" content="Developers and agents: Flux Browser">
+<meta property="og:description" content="Developer Mode, native DevTools, isolated sessions and AI agent control over MCP in Flux Browser.">
+<meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo.svg" alt="" width="28" height="28"><span>flux <i>browser</i></span></a>
+<nav aria-label="Main"><a href="index.html">Overview</a><a href="developers.html" aria-current="page">Developers</a><a href="shortcuts.html">Shortcuts</a><a href="privacy.html">Privacy</a><a href="https://github.com/rahee554/FluxBrowser">GitHub</a><a class="get" href="download.html">Download</a></nav>
+</div></header>
+<main id="main">
+<div class="wrap narrow page">
+<h1>For developers and agents</h1>
+<p class="lead">Developer Mode is a switch inside the browser. It adds tools for building and testing sites, and lets AI agents work in the browser if you allow it.</p>
+
+<img class="shot" src="img/devmode.webp" alt="Developer Mode: a shop page at iPhone size, with the developer dock and request rules below it" width="1280" height="800">
+
+<h2>Developer Mode</h2>
+<p>Turn it on under Settings, Developer. It is off by default, adds tools and leaves everything else as it was. Each tool has its own switch.</p>
+<div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead><tbody>
+<tr><th scope="row">DevTools</th><td>The native inspector. <kbd>F12</kbd>, or right-click a page and choose Inspect.</td></tr>
+<tr><th scope="row">Developer dock</th><td>Request rules, network conditions and cookies beside the page.</td></tr>
+<tr><th scope="row">Device mode</th><td>Show a page at the size of a phone or tablet.</td></tr>
+<tr><th scope="row">Request rules</th><td>Block, mock, redirect, delay or change the headers of requests.</td></tr>
+<tr><th scope="row">Cookie tools</th><td>List, edit, import and export cookies. Never in private tabs.</td></tr>
+<tr><th scope="row">User agent</th><td>Use another user agent in one tab or one account.</td></tr>
+<tr><th scope="row">Isolated sessions</th><td>Give a tab its own cookies, storage and sign-ins, and use one site as several people at once. Each session can have its own proxy.</td></tr>
+<tr><th scope="row">Unpacked extensions</th><td>Load an extension from a folder while you build it.</td></tr>
+<tr><th scope="row">Debugging port</th><td>Connect your own Playwright or Puppeteer scripts to the tabs you allow.</td></tr>
+<tr><th scope="row">Agent control</th><td>Let AI agents and other programs on this computer use Flux. Off until you switch it on.</td></tr>
+</tbody></table></div>
+
+<h2>Agent control</h2>
+<p>Flux has a page engine for AI agents built in, in the style of Playwright. An agent can open tabs, read pages, click, type, fill in forms, answer dialogs, upload files, watch network requests and take screenshots. There is nothing else to install.</p>
+<ol>
+<li>Turn on Developer Mode, then Agent control, under Settings, Developer.</li>
+<li>Copy the setup line shown there. For Claude Code it looks like this:</li>
+</ol>
+<pre tabindex="0"><code>claude mcp add flux -- "C:\path\to\flux.exe" --mcp</code></pre>
+<p>Cursor, VS Code and other clients take a stdio server entry:</p>
+<pre tabindex="0"><code>{
+  "mcpServers": {
+    "flux": {
+      "command": "C:\\path\\to\\flux.exe",
+      "args": ["--mcp"]
+    }
+  }
+}</code></pre>
+
+<h3>How an agent works with a page</h3>
+<ol>
+<li>Open a page with <code>open_tab</code>. It waits until the page has loaded and can return a snapshot in the same call.</li>
+<li>Act on things by name, such as <code>button "Save"</code> or <code>label=Email</code>, or by the reference from the snapshot, such as <code>e12</code>. Frames from other sites work the same way.</li>
+<li>Flux waits until the element is visible, enabled and not covered. No sleeps are needed.</li>
+<li>Check the result with <code>expect</code>, or send several steps at once with <code>run_steps</code>.</li>
+</ol>
+
+<h3>Who is driving</h3>
+<p>A tab an agent works in shows a lock and ignores your mouse and keyboard, so you do not get in each other&rsquo;s way. <strong>Take over</strong> in the address bar stops the agent in that tab, and only you can hand it back.</p>
+
+<h3>Without a window</h3>
+<ul>
+<li><code>--mcp --headless</code> works off screen.</li>
+<li><code>--mcp --isolated</code> starts an empty, temporary browser that deletes itself at the end. Several can run side by side.</li>
+</ul>
+
+<h3>Ready-made scripts</h3>
+<p>Flux comes with scripts that sign in, search, fill in a form by its labels, answer cookie banners, read tables and articles, check a page, and take pictures at many screen sizes. Agents can save and record their own.</p>
+
+<h2>Next to Playwright MCP</h2>
+<p>Median times on one test page. <a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md#speed">How it was measured</a>.</p>
+<div class="table"><table class="num"><thead><tr><th scope="col">Action</th><th scope="col">Flux</th><th scope="col">Playwright MCP</th></tr></thead><tbody>
+<tr><th scope="row">Click</th><td><b>93 ms</b></td><td>558 ms</td></tr>
+<tr><th scope="row">Run a script</th><td><b>2 ms</b></td><td>514 ms</td></tr>
+<tr><th scope="row">Fill three fields</th><td>23 ms</td><td>23 ms</td></tr>
+<tr><th scope="row">Page snapshot</th><td>42 ms</td><td><b>11 ms</b></td></tr>
+<tr><th scope="row">Screenshot</th><td>91 ms</td><td><b>63 ms</b></td></tr>
+</tbody></table></div>
+<p>Playwright MCP also drives Firefox and WebKit, and runs on macOS and Linux. Flux runs on Windows only.</p>
+
+<h2>Safety</h2>
+<div class="note"><p>An agent with this access can use any site you are signed in to in that browser. Keep a person approving its actions.</p></div>
+<ul>
+<li>Agent control is off by default. While it is off, nothing listens for connections.</li>
+<li>It listens on your own computer only (127.0.0.1) and every request needs a token that changes on each run.</li>
+<li>Anyone who can read your profile folder can read that token.</li>
+<li>Text that comes from web pages is marked as untrusted, so an agent can treat it as data and not as instructions. This lowers the risk of prompt injection but does not remove it.</li>
+<li>The tab strip shows when an agent is working. You can switch agent control off at any moment, and open connections end at once.</li>
+<li>New tabs opened by an agent start in a separate account, signed in nowhere, unless it asks for yours.</li>
+</ul>
+<p><a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md">Full tool list and reference</a></p>
+</div>
+</main>
+<footer><div class="wrap">
+<p>Flux Browser. Open source under the MIT or Apache-2.0 licence.</p>
+<p><a href="https://github.com/rahee554/FluxBrowser">Source code</a> <a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a> <a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a> <a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a> <a href="privacy.html">Privacy</a></p>
+</div></footer>
+</body>
+</html>

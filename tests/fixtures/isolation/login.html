@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><style>body{font:15px system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}code,pre{background:#eee;padding:2px 6px}button,input{font:inherit;margin:2px}</style><nav><a href=/>index</a> | <a href=cookie.html>cookie</a> | <a href=storage.html>localStorage</a> | <a href=idb.html>IndexedDB</a> | <a href=login.html>login</a> | <a href=popup.html>popup</a> | <a href=download.html>download</a></nav><h1>Fake login</h1>
+<p>Logged in as: <code id=c></code> (server sees: <a href=/whoami>/whoami</a>)</p>
+<form method=post action=/login><input name=user placeholder="user name (e.g. alice)"><button>log in</button></form>
+<p><a href=/logout>log out</a></p>
+<script>c.textContent=(document.cookie.match(/(?:^|; )user=([^;]*)/)||[])[1]||'(nobody)'</script>

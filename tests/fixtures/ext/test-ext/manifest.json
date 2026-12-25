@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Flux Test Extension",
+  "version": "1.0",
+  "description": "Fixture for tests/e2e_ext.rs: marker content script, service worker, action popup.",
+  "permissions": ["storage"],
+  "background": { "service_worker": "sw.js" },
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_start" }],
+  "action": { "default_popup": "popup.html", "default_title": "Test" },
+  "options_page": "options.html"
+}

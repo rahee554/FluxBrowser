@@ -1,0 +1,242 @@
+<script lang="ts">
+  import { onMount, untrack, type Component } from "svelte";
+  import { app, isChromePage } from "./lib/store.svelte";
+  import { ui, procs, toast, confirmDialog } from "./lib/ui.svelte";
+  import { send, listen, recut, under, onBehind, dropUnder } from "./lib/ipc.svelte";
+  import type { Msg } from "./lib/types";
+  import TopBar from "./lib/TopBar.svelte";
+  import BookmarksBar from "./lib/BookmarksBar.svelte";
+  import TabStrip from "./lib/TabStrip.svelte";
+  import BulkBar from "./lib/BulkBar.svelte";
+  import Menu from "./lib/Menu.svelte";
+  import Dialog from "./lib/Dialog.svelte";
+  import { onFilePicked } from "./lib/sessionio";
+  import ErrorPage from "./lib/ErrorPage.svelte";
+  import { applyAccent } from "./lib/theme";
+  import StartPage from "./lib/StartPage.svelte";
+  import FindBar from "./lib/FindBar.svelte";
+  import { dropCards, onDownloads } from "./lib/downloads";
+  import { dock } from "./lib/dock.svelte";
+  import { dev, feat } from "./lib/edition";
+  import Toasts from "./lib/Toasts.svelte";
+  import Icon from "./lib/Icon.svelte";
+  import { handleKey, runShortcut } from "./lib/shortcuts";
+
+  let page: HTMLElement | undefined = $state();
+  const active = $derived(app.s.tabs.find((t) => t.id === app.s.active_tab_id));
+  const full = $derived(!!app.s.window?.fullscreen);
+  const bare = $derived(ui.focus || full); // the bars are hidden
+
+  // Panels that most sessions never open are separate chunks, loaded on first use and kept.
+  type Load = () => Promise<{ default: Component }>;
+  const chunks: Record<string, Load> = {
+    settings: () => import("./lib/Settings.svelte"), library: () => import("./lib/Library.svelte"), tasks: () => import("./lib/TaskManager.svelte"),
+    shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"),
+    extPrompt: () => import("./lib/ExtPrompt.svelte"), sessionEdit: () => import("./lib/SessionDialog.svelte"), sessionIO: () => import("./lib/SessionIODialog.svelte"),
+    sidebar: () => import("./lib/Sidebar.svelte"), device: () => import("./lib/DeviceBar.svelte"), dock: () => import("./lib/DevDock.svelte"),
+  };
+  let got = $state.raw<Record<string, Component>>({});
+  let missed = $state.raw<Record<string, boolean>>({}); // chunks that failed to load
+  const asked = new Set<string>();
+  function need(k: string) {
+    if (asked.has(k)) return;
+    asked.add(k);
+    missed = { ...missed, [k]: false };
+    chunks[k]().then((m) => (got = { ...got, [k]: m.default }), (e) => {
+      asked.delete(k);
+      missed = { ...missed, [k]: true };
+      console.error("panel failed to load", k, e);
+      toast("This panel could not be opened. Try again.", "error");
+    });
+  }
+  const want = $derived<Record<string, boolean>>({
+    settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher,
+    extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO,
+    sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
+  });
+  $effect(() => { for (const k in want) if (want[k]) need(k); });
+
+  // Network, console and cookie messages belong to the developer dock.
+  let onDockMsg: (m: Msg) => boolean = () => false;
+  let dockReady = false;
+  $effect(() => {
+    if (!dev.on || dockReady) return;
+    dockReady = true;
+    import("./lib/dock.net.svelte").then((d) => (onDockMsg = d.onDockMsg), () => (dockReady = false));
+  });
+
+  function receive(m: Msg) {
+    if (onDockMsg(m)) return;
+    switch (m.type) {
+      case "state": {
+        // Large lists that did not change arrive empty and are named in `stale`: keep the ones we have.
+        const next = m.state, prev = app.s;
+        for (const k of m.stale ?? []) {
+          if (k === "metrics") next.metrics = prev.metrics;
+          else if (k === "history") next.history = prev.history;
+          else next.bookmarks = prev.bookmarks;
+        }
+        app.s = next;
+        const ids = new Set(next.tabs.map((t) => t.id));
+        if (ui.selection.some((i) => !ids.has(i))) ui.selection = ui.selection.filter((i) => ids.has(i));
+        break;
+      }
+      case "tab_patch": {
+        const t = app.s.tabs.find((x) => x.id === m.id);
+        if (t) Object.assign(t, m.fields);
+        break;
+      }
+      case "behind": void onBehind(m.rev); break;
+      case "permissions": ui.permissions = m.items; break;
+      case "metrics": app.s.metrics = m.metrics; break;
+      case "processes": procs.p = m; break;
+      case "find_result": if (m.id === app.s.active_tab_id) ui.findHit = { index: m.index, count: m.count }; break;
+      case "downloads": {
+        onDownloads(m.items);
+        break;
+      }
+      case "shortcut": runShortcut(m.action); break;
+      case "confirm_external":
+        confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
+        break;
+      case "file_picked": onFilePicked(m); break;
+      case "toast": toast(m.text, m.level); break;
+    }
+  }
+
+  // Rust catches shortcuts first (in the chrome too); this runs for what reaches the document.
+  function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
+    if (e.key === "Escape" && ui.focus && !ui.menu && !ui.dialog) { ui.focus = false; return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || /^F\d/.test(e.key)) handleKey(e);
+  }
+
+  // Full screen (F11) and focus mode hide the bars. The thin strip at the top brings them back while the pointer is there.
+  let peek = $state(false);
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  const show = (on: boolean) => { clearTimeout(peekTimer); if (on) peek = true; else peekTimer = setTimeout(() => { if (!ui.menu && !document.activeElement?.closest(".bars")) peek = false; }, 500); };
+  $effect(() => { if (!bare) peek = false; });
+  $effect(() => { if (ui.focusAddress && bare) peek = true; });
+  $effect(() => { if (full) toast("Full screen. Press F11 to leave."); });
+
+  $effect(() => { if (ui.downloads) untrack(dropCards); });
+
+  // The find bar belongs to one page: it closes when another tab or another page is shown.
+  let findOn = "";
+  $effect(() => {
+    const at = `${active?.id} ${active?.url.split("#")[0]}`;
+    if (at !== findOn) { findOn = at; ui.find = false; }
+  });
+
+  // ---- layout protocol: report page-area insets (logical px) whenever they change
+  let last = "";
+  function measure() {
+    if (!page) return;
+    const r = page.getBoundingClientRect();
+    const top = Math.round(r.top), left = Math.round(r.left);
+    const right = Math.round(window.innerWidth - r.right), bottom = Math.round(window.innerHeight - r.bottom);
+    const key = `${top},${left},${right},${bottom}`;
+    if (key !== last) { last = key; document.documentElement.style.setProperty("--page-top", `${top}px`); send({ cmd: "layout", top, left, right, bottom }); recut(); } // what floats over the page moved with it
+  }
+  onMount(() => {
+    listen(receive);
+    send({ cmd: "ready", patches: true });
+    const ro = new ResizeObserver(measure);
+    if (page) ro.observe(page);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => { ro.disconnect(); window.removeEventListener("resize", measure); };
+  });
+  $effect(() => { void [want.sidebar, bare, peek, ui.selection.length > 1, dock.open, dock.pos, want.device, got]; requestAnimationFrame(measure); });
+
+  // ---- settings -> root attributes
+  $effect(() => {
+    const st = app.s.settings, root = document.documentElement;
+    if (st.theme === "system") root.removeAttribute("data-theme"); else root.dataset.theme = st.theme;
+    applyAccent(st.accent);
+    root.toggleAttribute("data-glass", !!app.s.glass_on);
+    root.style.setProperty("--dot-size", `${st.dot_size}px`);
+    root.style.setProperty("--group-line", `${st.group_line_px}px`);
+  });
+
+  // A page picture belongs to one page.
+  const shown = $derived(active && [active.id, active.url, active.state, !!active.error].join(" "));
+  $effect.pre(() => { void shown; untrack(dropUnder); });
+
+  const failed = (what: string) => (e: unknown) => console.error(what, e);
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+{#snippet broken(_e: unknown, reset: () => void)}
+  <div class="state"><p>This part of Flux stopped working.</p><button class="btn" onclick={reset}>Try again</button></div>
+{/snippet}
+
+<div class="app">
+  {#if bare && !peek}<div class="strip" role="presentation" onpointerenter={() => show(true)}></div>{/if}
+  {#if !bare || peek}
+    <div class="bars" role="presentation" onpointerenter={() => bare && show(true)} onpointerleave={() => bare && show(false)}>
+      <TabStrip />
+      <TopBar />
+      <BookmarksBar />
+      {#if want.device && got.device}{@const Device = got.device}<svelte:boundary onerror={failed("device bar")}><Device />{#snippet failed()}{/snippet}</svelte:boundary>{/if}
+      <BulkBar />
+    </div>
+  {/if}
+  <div class="body">
+    {#if want.sidebar && got.sidebar}{@const Side = got.sidebar}<svelte:boundary onerror={failed("sidebar")}><Side />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>{/if}
+    <div class="col">
+      <main class="page" bind:this={page} aria-label="Page">
+        {#if under.src}<img class="under" src={under.src} alt="" aria-hidden="true" />{/if}
+        {#if active?.url === "about:settings"}
+          {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}><Settings />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+          {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
+          {:else}<p class="muted wait">Opening settings…</p>{/if}
+        {:else if !active || isChromePage(active.url)}
+          <svelte:boundary onerror={failed("start page")}><StartPage />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+        {:else if active.error}
+          {#key active.id}<ErrorPage tab={active} />{/key}
+        {:else if active.state === "crashed" || active.state === "error"}
+          <div class="state"><span class="bad"><Icon name="warn" size={32} /></span><h1>This page stopped working</h1><p class="muted">Your other tabs are not affected.</p>
+            <button class="btn primary" onclick={() => send({ cmd: "reload_tabs", ids: [active.id] })}>Reload</button></div>
+        {:else if active.state === "idle" || active.state === "suspended" || active.state === "unloaded"}
+          <div class="state"><h1>This tab is asleep</h1><p class="muted">It was put to sleep to save memory.</p>
+            <button class="btn primary" onclick={() => send({ cmd: "tab_lifecycle", ids: [active.id], action: "wake" })}>Wake up</button></div>
+        {/if}
+        {#if ui.find && active && !isChromePage(active.url)}<FindBar />{/if}
+      </main>
+      {#if want.dock && got.dock && dock.pos === "bottom"}{@render devDock()}{/if}
+    </div>
+    {#if want.dock && got.dock && dock.pos === "right"}{@render devDock()}{/if}
+  </div>
+</div>
+
+{#snippet devDock()}
+  {@const Dock = got.dock}
+  <svelte:boundary onerror={failed("developer dock")}><Dock />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+{/snippet}
+{#snippet panel(k: string)}
+  {#if want[k] && got[k]}{@const Panel = got[k]}<svelte:boundary onerror={failed(k)}><Panel />{#snippet failed()}{/snippet}</svelte:boundary>{/if}
+{/snippet}
+
+<Menu />
+<Dialog />
+{#each ["library", "tasks", "shortcuts", "clearData", "switcher", "extPrompt", "sessionEdit", "sessionIO"] as k (k)}{@render panel(k)}{/each}
+<Toasts />
+{#if !window.ipc}<div class="mock-pill">Mock backend: run <code>cargo run -p flux</code> for the real browser</div>{/if}
+
+<style>
+  .app { height: 100%; display: flex; flex-direction: column; }
+  .bars { flex: none; }
+  .strip { height: 4px; flex: none; background: var(--bg); }
+  .body { flex: 1; min-height: 0; display: flex; }
+  .col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .page { position: relative; flex: 1; min-height: 0; min-width: 0; background: var(--bg); display: grid; place-items: center; }
+  .under { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .state { display: grid; justify-items: center; gap: 10px; padding: 24px; text-align: center; }
+  .state h1 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
+  .state p { margin: 0 0 6px; }
+  .bad { color: var(--danger); }
+  .wait { animation: fade 150ms 300ms backwards; } /* only seen when it takes long */
+  .mock-pill { position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 9999; padding: 4px 10px; border-radius: 999px; font-size: 11px; background: #000c; color: #fff; pointer-events: none; }
+</style>

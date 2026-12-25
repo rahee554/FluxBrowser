@@ -1,0 +1,2377 @@
+//! Pure browser state logic. No wry/WebView types: webviews.rs reconciles views from `tabs[].state`.
+//!
+//! Lifecycle: unloaded -> loading -> active <-> background -> suspended (view destroyed, metadata
+//! kept) -> loading (restore). A view exists iff `TabState::is_live()`.
+use crate::model::*;
+
+const MAX_CLOSED: usize = 25;
+pub const BLANK: &str = "about:blank";
+/// An empty tab with a view of its own, opened for a moment to reach a session that has no page (sessionio.rs).
+pub const HELPER: &str = "about:blank#helper";
+/// The Settings page: a tab whose content the chrome draws. It has no native webview (webviews.rs `sync`).
+pub const SETTINGS: &str = "about:settings";
+
+/// Pages the chrome UI draws itself: their tabs never show a native view.
+pub fn is_chrome_page(url: &str) -> bool {
+    url.is_empty() || url == BLANK || url == SETTINGS
+}
+
+pub struct Browser {
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace_id: String,
+    pub groups: Vec<Group>,
+    pub tabs: Vec<Tab>,
+    pub sessions: Vec<Session>,
+    pub active_tab_id: Option<String>,
+    pub recently_closed: Vec<Closed>,
+    pub settings: Settings,
+    pub dirty: bool,
+    /// Profiles whose data must be deleted (drained by the app after views are handled).
+    pub deleted_profiles: Vec<String>,
+    /// Tab id -> time of its last automatic crash reload (loop guard, not persisted).
+    crash_retry: std::collections::HashMap<String, i64>,
+    pub bookmarks: Vec<Bookmark>,
+    /// Newest first.
+    pub history: Vec<HistoryEntry>,
+    /// Bumped on every change, so unchanged lists are not cloned and sent to the UI again.
+    pub history_rev: u64,
+    pub bookmarks_rev: u64,
+    pub site_zoom: std::collections::BTreeMap<String, f64>,
+    /// Tabs whose main document did not load (Tab.error). Runtime only: restored tabs start clean.
+    pub errors: std::collections::BTreeMap<String, LoadError>,
+}
+
+/// History is capped; the oldest entries drop off.
+pub const HISTORY_MAX: usize = 2000;
+
+type R<T> = Result<T, String>;
+
+impl Default for Browser {
+    fn default() -> Self {
+        let ws = Workspace {
+            id: new_id(),
+            name: "Main".into(),
+        };
+        Self {
+            active_workspace_id: ws.id.clone(),
+            workspaces: vec![ws],
+            groups: vec![],
+            tabs: vec![],
+            sessions: vec![],
+            active_tab_id: None,
+            recently_closed: vec![],
+            settings: Settings::default(),
+            dirty: true,
+            deleted_profiles: vec![],
+            crash_retry: Default::default(),
+            bookmarks: vec![],
+            history: vec![],
+            history_rev: 0,
+            bookmarks_rev: 0,
+            site_zoom: Default::default(),
+            errors: Default::default(),
+        }
+    }
+}
+
+impl Browser {
+    /// Rebuild from persisted state: no views exist at startup, temporary sessions are discarded.
+    pub fn from_state(s: State) -> Self {
+        let mut b = Browser {
+            workspaces: s.workspaces,
+            active_workspace_id: s.active_workspace_id,
+            groups: s.groups,
+            tabs: s.tabs,
+            sessions: s.sessions,
+            active_tab_id: s.active_tab_id,
+            recently_closed: s.recently_closed,
+            settings: s.settings,
+            dirty: false,
+            deleted_profiles: vec![],
+            crash_retry: Default::default(),
+            bookmarks: vec![],
+            history: vec![],
+            history_rev: 0,
+            bookmarks_rev: 0,
+            site_zoom: Default::default(),
+            errors: Default::default(),
+        };
+        b.bookmarks = s.bookmarks;
+        b.history = s.history;
+        b.site_zoom = s.site_zoom;
+        b.settings.migrate();
+        for t in &mut b.tabs {
+            t.state = TabState::Unloaded;
+            t.can_go_back = false;
+            t.can_go_forward = false;
+        }
+        let temp: Vec<String> = b
+            .sessions
+            .iter()
+            .filter(|s| s.temporary)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &temp {
+            b.remove_session(id);
+        }
+        // A tab in a temporary session must not survive a restart (it would point at a deleted session).
+        b.tabs.retain(|t| !temp.contains(&t.session_id));
+        if b.workspaces.is_empty() {
+            let ws = Workspace {
+                id: new_id(),
+                name: "Main".into(),
+            };
+            b.active_workspace_id = ws.id.clone();
+            b.workspaces.push(ws);
+        }
+        if !b.workspaces.iter().any(|w| w.id == b.active_workspace_id) {
+            b.active_workspace_id = b.workspaces[0].id.clone();
+        }
+        if !b.active_tab_id.as_ref().is_some_and(|id| {
+            b.tab(id)
+                .is_some_and(|t| t.workspace_id == b.active_workspace_id)
+        }) {
+            b.active_tab_id = b.best_tab_in(&b.active_workspace_id.clone());
+        }
+        b.dirty = true;
+        b
+    }
+
+    // ---------- bookmarks, history, site zoom ----------
+
+    /// True when a tab's site zoom may be saved: its session exists and is not temporary (SEC-03).
+    pub fn zoom_persists(&self, tab_id: &str) -> bool {
+        self.tab(tab_id)
+            .and_then(|t| self.session(&t.session_id))
+            .is_some_and(|s| !s.temporary)
+    }
+
+    /// Only web pages are bookmarked or recorded in history (no internal, file or data pages).
+    pub fn is_web_url(url: &str) -> bool {
+        let l = url.to_ascii_lowercase();
+        l.starts_with("https://") || l.starts_with("http://")
+    }
+
+    /// Bookmark the tab's page, or remove it if already bookmarked. Returns true when now bookmarked.
+    pub fn toggle_bookmark(&mut self, tab_id: &str, now: i64) -> R<bool> {
+        let t = self.tab(tab_id).ok_or("Unknown tab")?;
+        if !Self::is_web_url(&t.url) {
+            return Err("Only web pages can be bookmarked".into());
+        }
+        // Private (temporary-session) pages never reach disk, bookmarks included (SEC-03).
+        if !self.session(&t.session_id).is_some_and(|s| !s.temporary) {
+            return Err("Pages in temporary sessions can't be bookmarked".into());
+        }
+        let url = stored_url(&t.url);
+        // Only small inline images: a bookmark must not carry a large or remote-looking icon.
+        let favicon = bookmark_icon(t.favicon.as_ref());
+        let title = trunc(
+            if t.title.trim().is_empty() {
+                &url
+            } else {
+                &t.title
+            },
+            300,
+        );
+        self.dirty = true;
+        if let Some(i) = self.bookmarks.iter().position(|b| b.url == url) {
+            self.bookmarks.remove(i);
+            self.bookmarks_rev += 1;
+            return Ok(false);
+        }
+        self.bookmarks_rev += 1;
+        self.bookmarks.push(Bookmark {
+            id: new_id(),
+            url,
+            title,
+            created_at: now,
+            favicon,
+        });
+        Ok(true)
+    }
+
+    pub fn remove_bookmark(&mut self, id: &str) -> R<()> {
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|b| b.id != id);
+        self.bookmarks_rev += 1;
+        if self.bookmarks.len() == before {
+            return Err("Bookmark not found".into());
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Record a finished page load. Never recorded for temporary sessions (SEC-03), for tabs whose
+    /// session is unknown, or for non-web URLs. A reload within a minute of the last entry is not a new visit.
+    pub fn record_visit(&mut self, tab_id: &str, now: i64) {
+        let Some(t) = self.tab(tab_id) else { return };
+        if !Self::is_web_url(&t.url) {
+            return;
+        }
+        let recordable = self.session(&t.session_id).is_some_and(|s| !s.temporary);
+        if !recordable {
+            return;
+        }
+        let url = stored_url(&t.url);
+        if let Some(last) = self.history.first() {
+            if last.url == url && now - last.at < 60_000 {
+                return;
+            }
+        }
+        let title = trunc(&t.title, 300);
+        self.history.insert(
+            0,
+            HistoryEntry {
+                id: new_id(),
+                url,
+                title,
+                at: now,
+            },
+        );
+        self.history.truncate(HISTORY_MAX);
+        self.history_rev += 1;
+        self.dirty = true;
+    }
+
+    /// The visit just recorded for this tab was a page that did not load.
+    pub fn forget_visit(&mut self, tab_id: &str, now: i64) {
+        let url = self.tab(tab_id).map(|t| stored_url(&t.url));
+        if self
+            .history
+            .first()
+            .is_some_and(|h| Some(&h.url) == url.as_ref() && now - h.at < 5_000)
+        {
+            self.history.remove(0);
+            self.history_rev += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// Clear history from the last hour, the last day, or everything.
+    pub fn clear_history(&mut self, range: HistoryRange, now: i64) {
+        match range {
+            HistoryRange::All => self.history.clear(),
+            HistoryRange::LastHour => self.history.retain(|h| now - h.at > 3_600_000),
+            HistoryRange::LastDay => self.history.retain(|h| now - h.at > 86_400_000),
+        }
+        self.history_rev += 1;
+        self.dirty = true;
+    }
+
+    /// Per-site zoom: `Some(level)` stores it (100% is stored as no entry), `None` forgets it.
+    pub fn set_site_zoom(&mut self, host: &str, level: Option<f64>) {
+        match level {
+            Some(l) if (l - 1.0).abs() > 1e-9 => {
+                self.site_zoom.insert(host.to_string(), l);
+            }
+            _ => {
+                self.site_zoom.remove(host);
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn state(&self, metrics: Metrics) -> State {
+        State {
+            bookmarks: self.bookmarks.clone(),
+            history: self.history.clone(),
+            ..self.state_lite(metrics)
+        }
+    }
+
+    /// `state` without the two lists that can be large (history, bookmarks).
+    pub fn state_lite(&self, metrics: Metrics) -> State {
+        State {
+            workspaces: self.workspaces.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            groups: self.groups.clone(),
+            tabs: self.tabs.clone(),
+            sessions: self.sessions.clone(),
+            active_tab_id: self.active_tab_id.clone(),
+            recently_closed: self.recently_closed.clone(),
+            bookmarks: vec![],
+            history: vec![],
+            site_zoom: self.site_zoom.clone(),
+            settings: self.settings.clone(),
+            metrics,
+            window: WindowState::default(),
+            net_rules: vec![],
+            shield_stats: Default::default(),
+            shield_sites_disabled: vec![],
+            extensions: vec![],
+            ext_prompt: None,
+            background_rev: 0,
+            glass_on: false,
+            agent: None,
+            debug_port: None,
+        }
+    }
+
+    pub fn tab(&self, id: &str) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+    fn tab_mut(&mut self, id: &str) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+    pub fn profile_of(&self, tab_id: &str) -> Option<String> {
+        let t = self.tab(tab_id)?;
+        self.session(&t.session_id).map(|s| s.profile.clone())
+    }
+    pub fn live_count(&self) -> u32 {
+        self.tabs.iter().filter(|t| t.state.is_live()).count() as u32
+    }
+    fn best_tab_in(&self, ws: &str) -> Option<String> {
+        self.tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws)
+            .max_by_key(|t| t.last_active_at)
+            .map(|t| t.id.clone())
+    }
+
+    // ---------- sessions ----------
+
+    fn add_session(
+        &mut self,
+        name: String,
+        color: Option<String>,
+        temporary: bool,
+        now: i64,
+    ) -> String {
+        let id = new_id();
+        self.sessions.push(Session {
+            profile: format!("s-{id}"),
+            id: id.clone(),
+            name,
+            color,
+            temporary,
+            created_at: now,
+            last_used_at: now,
+            user_agent: None,
+            proxy: None,
+            shields: None,
+        });
+        self.dirty = true;
+        id
+    }
+
+    pub fn create_session(
+        &mut self,
+        name: &str,
+        color: Option<String>,
+        temporary: bool,
+        now: i64,
+    ) -> R<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Session name is empty".into());
+        }
+        Ok(self.add_session(name.to_string(), color, temporary, now))
+    }
+
+    pub fn update_session(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        color: Option<String>,
+        user_agent: Option<Option<String>>,
+        proxy: Option<Option<String>>,
+    ) -> R<()> {
+        // Validate everything first so a bad value changes nothing.
+        let ua = user_agent
+            .map(|u| {
+                u.filter(|u| !u.trim().is_empty())
+                    .map(|u| valid_ua(&u))
+                    .transpose()
+            })
+            .transpose()?;
+        let px = proxy
+            .map(|p| {
+                p.filter(|p| !p.trim().is_empty())
+                    .map(|p| valid_proxy(&p))
+                    .transpose()
+            })
+            .transpose()?;
+        let s = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or("Unknown session")?;
+        if let Some(n) = name {
+            if n.trim().is_empty() {
+                return Err("Session name is empty".into());
+            }
+            s.name = n.trim().to_string();
+        }
+        if color.is_some() {
+            s.color = color;
+        }
+        if let Some(u) = ua {
+            s.user_agent = u;
+        }
+        if let Some(p) = px {
+            s.proxy = p;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn remove_session(&mut self, id: &str) {
+        if let Some(i) = self.sessions.iter().position(|s| s.id == id) {
+            let s = self.sessions.remove(i);
+            self.deleted_profiles.push(s.profile);
+            self.recently_closed.retain(|c| c.session_id != id);
+            self.dirty = true;
+        }
+    }
+
+    /// Closes dependent tabs (not added to recently closed), removes the session, queues profile deletion.
+    pub fn delete_session(&mut self, id: &str, now: i64) -> R<()> {
+        if self.session(id).is_none() {
+            return Err("Unknown session".into());
+        }
+        let ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.session_id == id)
+            .map(|t| t.id.clone())
+            .collect();
+        self.close_inner(&ids, false, now);
+        self.remove_session(id);
+        Ok(())
+    }
+
+    fn resolve_session(
+        &mut self,
+        mode: Option<SessionMode>,
+        session_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        // Product rule: without Developer Mode every normal tab shares one profile (OD-001, option A).
+        let accounts = self.settings.effective().isolated_accounts;
+        let mode = mode.filter(|m| accounts || *m != SessionMode::Isolated);
+        let mode = mode.unwrap_or(if session_id.is_some() {
+            SessionMode::Existing
+        } else if !accounts || self.settings.default_session_mode == "shared" {
+            SessionMode::Shared
+        } else {
+            SessionMode::Isolated
+        });
+        match mode {
+            SessionMode::Existing => {
+                let id = session_id.ok_or("session_id required for existing mode")?;
+                self.session(id)
+                    .map(|s| s.id.clone())
+                    .ok_or_else(|| "Unknown session".to_string())
+            }
+            SessionMode::Shared => {
+                let active = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tab(id))
+                    .map(|t| t.session_id.clone())
+                    // A normal new tab never lands in a private session just because one is in front.
+                    .filter(|s| accounts || self.session(s).is_some_and(|s| !s.temporary));
+                match active.or_else(|| {
+                    self.sessions
+                        .iter()
+                        .rev()
+                        .find(|s| !s.temporary)
+                        .map(|s| s.id.clone())
+                }) {
+                    Some(id) => Ok(id),
+                    None => Ok(self.add_session("Session 1".into(), None, false, now)),
+                }
+            }
+            SessionMode::Isolated => {
+                let n = self.sessions.iter().filter(|s| !s.temporary).count() + 1;
+                Ok(self.add_session(format!("Session {n}"), None, false, now))
+            }
+            SessionMode::Temporary => {
+                let n = self.sessions.iter().filter(|s| s.temporary).count() + 1;
+                Ok(self.add_session(format!("Temporary {n}"), None, true, now))
+            }
+        }
+    }
+
+    /// Temporary sessions with no tabs left are deleted (profile queued for deletion).
+    fn gc_temporary(&mut self) {
+        let dead: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.temporary && !self.tabs.iter().any(|t| t.session_id == s.id))
+            .map(|s| s.id.clone())
+            .collect();
+        for id in dead {
+            self.remove_session(&id);
+        }
+    }
+
+    // ---------- tabs ----------
+
+    /// A link from `from` in a private tab. It keeps that session's proxy, user agent and shields, so a page
+    /// cannot get a request sent around the proxy.
+    pub fn open_private(&mut self, from: &str, url: &str, now: i64) -> R<String> {
+        let src = self
+            .tab(from)
+            .and_then(|t| self.session(&t.session_id))
+            .map(|s| (s.proxy.clone(), s.user_agent.clone(), s.shields))
+            .ok_or("no such tab")?;
+        let id = self.new_tab(Some(url), Some(SessionMode::Temporary), None, None, now)?;
+        let sid = self.tab(&id).map(|t| t.session_id.clone());
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| Some(&s.id) == sid.as_ref())
+        {
+            (s.proxy, s.user_agent, s.shields) = src;
+        }
+        Ok(id)
+    }
+
+    pub fn new_tab(
+        &mut self,
+        url: Option<&str>,
+        mode: Option<SessionMode>,
+        session_id: Option<&str>,
+        group_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        let id = self.add_tab(url, mode, session_id, group_id, now)?;
+        self.activate(&id, now);
+        Ok(id)
+    }
+
+    /// A new tab that loads behind the current one.
+    pub fn open_behind(
+        &mut self,
+        url: Option<&str>,
+        mode: Option<SessionMode>,
+        session_id: Option<&str>,
+        group_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        let id = self.add_tab(url, mode, session_id, group_id, now)?;
+        self.wake(std::slice::from_ref(&id));
+        Ok(id)
+    }
+
+    fn add_tab(
+        &mut self,
+        url: Option<&str>,
+        mode: Option<SessionMode>,
+        session_id: Option<&str>,
+        group_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        let url = match url.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) => upgrade_https(
+                normalize_url(u, &self.settings.search_url)?,
+                self.settings.https_upgrade,
+            ),
+            None => BLANK.to_string(),
+        };
+        let session_id = self.resolve_session(mode, session_id, now)?;
+        let group_id = group_id
+            .filter(|g| {
+                self.groups
+                    .iter()
+                    .any(|x| x.id == *g && x.workspace_id == self.active_workspace_id)
+            })
+            .map(String::from);
+        let title = if url == SETTINGS { "Settings" } else { "" };
+        Ok(self.insert_tab(url, title.into(), session_id, group_id, None, now))
+    }
+
+    fn insert_tab(
+        &mut self,
+        url: String,
+        title: String,
+        session_id: String,
+        group_id: Option<String>,
+        after: Option<&str>,
+        now: i64,
+    ) -> String {
+        let id = new_id();
+        let tab = Tab {
+            id: id.clone(),
+            workspace_id: self.active_workspace_id.clone(),
+            group_id: group_id.clone(),
+            session_id,
+            title: if title.is_empty() {
+                "New tab".into()
+            } else {
+                title
+            },
+            url,
+            custom_title: None,
+            favicon: None,
+            state: TabState::Unloaded,
+            pinned: false,
+            can_go_back: false,
+            can_go_forward: false,
+            net_capture: false,
+            net_conditions_active: false,
+            net_conditions: None,
+            shield_blocked: 0,
+            emulation: None,
+            keep_awake: false,
+            thumb: None,
+            audible: false,
+            muted: false,
+            error: None,
+            last_active_at: now,
+        };
+        let pos = after
+            .and_then(|a| self.tabs.iter().position(|t| t.id == a).map(|i| i + 1))
+            .or_else(|| {
+                group_id.as_ref().and_then(|g| {
+                    self.tabs
+                        .iter()
+                        .rposition(|t| t.group_id.as_ref() == Some(g))
+                        .map(|i| i + 1)
+                })
+            })
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(pos, tab);
+        self.dirty = true;
+        id
+    }
+
+    pub fn activate(&mut self, id: &str, now: i64) -> bool {
+        let Some(t) = self.tab(id) else { return false };
+        let ws = t.workspace_id.clone();
+        let sid = t.session_id.clone();
+        if let Some(prev) = self.active_tab_id.clone() {
+            if prev != id {
+                if let Some(p) = self.tab_mut(&prev) {
+                    // Idle time counts from when the tab was left, not from when it was opened;
+                    // otherwise a long-used tab is suspended right after switching away.
+                    p.last_active_at = now;
+                    if matches!(p.state, TabState::Active | TabState::Loading) {
+                        p.state = TabState::Background;
+                    }
+                }
+            }
+        }
+        let t = self.tab_mut(id).unwrap();
+        t.last_active_at = now;
+        t.state = match t.state {
+            // Drawn by the chrome: there is nothing to load, so it is ready at once.
+            _ if is_chrome_page(&t.url) => TabState::Active,
+            TabState::Unloaded | TabState::Suspended | TabState::Idle | TabState::Crashed => {
+                t.thumb = None;
+                TabState::Loading
+            }
+            TabState::Loading => TabState::Loading,
+            _ => TabState::Active,
+        };
+        self.active_workspace_id = ws;
+        self.active_tab_id = Some(id.to_string());
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+            s.last_used_at = now;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Closes tabs; returns ids actually closed.
+    pub fn close_tabs(&mut self, ids: &[String], now: i64) -> Vec<String> {
+        let closed = self.close_inner(ids, true, now);
+        self.gc_temporary();
+        closed
+    }
+
+    fn close_inner(&mut self, ids: &[String], remember: bool, now: i64) -> Vec<String> {
+        let mut closed = vec![];
+        let was_active = self.active_tab_id.clone();
+        let active_pos = was_active
+            .as_ref()
+            .and_then(|a| self.tabs.iter().position(|t| t.id == *a));
+        for id in ids {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == *id) {
+                let t = self.tabs.remove(i);
+                if remember && !t.url.starts_with(BLANK) && !t.url.is_empty() {
+                    self.recently_closed.insert(
+                        0,
+                        Closed {
+                            url: t.url,
+                            title: t.title,
+                            session_id: t.session_id,
+                        },
+                    );
+                    self.recently_closed.truncate(MAX_CLOSED);
+                }
+                closed.push(t.id);
+            }
+        }
+        if closed.is_empty() {
+            return closed;
+        }
+        if was_active.as_ref().is_some_and(|a| closed.contains(a)) {
+            // Prefer the tab now at the old position (next), else the previous, within the workspace.
+            let ws = self.active_workspace_id.clone();
+            let in_ws: Vec<usize> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.workspace_id == ws)
+                .map(|(i, _)| i)
+                .collect();
+            let p = active_pos.unwrap_or(0);
+            let next = in_ws
+                .iter()
+                .find(|&&i| i >= p.min(self.tabs.len()))
+                .or(in_ws.last())
+                .map(|&i| self.tabs[i].id.clone());
+            self.active_tab_id = None;
+            if let Some(n) = next {
+                self.activate(&n, now);
+            }
+        }
+        self.dirty = true;
+        closed
+    }
+
+    pub fn reopen_closed(&mut self, now: i64) -> R<String> {
+        if self.recently_closed.is_empty() {
+            return Err("Nothing to reopen".into());
+        }
+        let c = self.recently_closed.remove(0);
+        let sid = if self.session(&c.session_id).is_some() {
+            c.session_id
+        } else {
+            self.add_session(
+                format!("Session {}", self.sessions.len() + 1),
+                None,
+                false,
+                now,
+            )
+        };
+        let id = self.insert_tab(c.url, c.title, sid, None, None, now);
+        self.activate(&id, now);
+        Ok(id)
+    }
+
+    /// Duplicates (config only, lazily loaded); returns new ids.
+    pub fn duplicate_tabs(&mut self, ids: &[String], now: i64) -> Vec<String> {
+        let mut out = vec![];
+        for id in ids {
+            if let Some(t) = self.tab(id).cloned() {
+                let n = self.insert_tab(t.url, t.title, t.session_id, t.group_id, Some(id), now);
+                if let Some(nt) = self.tab_mut(&n) {
+                    nt.workspace_id = t.workspace_id;
+                    nt.custom_title = t.custom_title;
+                    nt.pinned = false;
+                    nt.emulation = t.emulation;
+                }
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// Normalizes and stores the URL. Returns the url to load.
+    pub fn navigate(&mut self, id: &str, input: &str, now: i64) -> R<String> {
+        // Typed http:// addresses go to https:// (no silent fallback). Links and redirects are not rewritten.
+        let url = upgrade_https(
+            normalize_url(input, &self.settings.search_url)?,
+            self.settings.https_upgrade,
+        );
+        let t = self.tab_mut(id).ok_or("Unknown tab")?;
+        t.url = url.clone();
+        if is_chrome_page(&url) {
+            t.title = if url == SETTINGS {
+                "Settings"
+            } else {
+                "New tab"
+            }
+            .into();
+            t.favicon = None;
+        }
+        self.dirty = true;
+        if self.tab(id).is_some_and(|t| !t.state.is_live()) {
+            self.activate_if_current(id, now);
+        }
+        Ok(url)
+    }
+
+    fn activate_if_current(&mut self, id: &str, now: i64) {
+        if self.active_tab_id.as_deref() == Some(id) {
+            self.activate(id, now);
+        } else if let Some(t) = self.tab_mut(id) {
+            t.state = TabState::Loading;
+        }
+    }
+
+    /// Per-tab device emulation (None = off). False if the tab is unknown.
+    pub fn set_emulation(&mut self, id: &str, e: Option<Emulation>) -> bool {
+        let Some(t) = self.tab_mut(id) else {
+            return false;
+        };
+        t.emulation = e;
+        self.dirty = true;
+        true
+    }
+
+    /// A tab of an imported session: stays `Unloaded` (no view, no navigation) until the user activates it.
+    /// `url` must already be an http(s) address; `about:blank` makes a carrier tab for CDP calls.
+    pub fn restore_tab(&mut self, url: &str, session_id: &str, now: i64) -> String {
+        self.insert_tab(
+            url.into(),
+            String::new(),
+            session_id.into(),
+            None,
+            None,
+            now,
+        )
+    }
+
+    pub fn pin_tabs(&mut self, ids: &[String], pinned: bool) {
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.pinned = pinned;
+        }
+        self.dirty = true;
+    }
+
+    pub fn rename_tab(&mut self, id: &str, title: Option<String>) {
+        if let Some(t) = self.tab_mut(id) {
+            t.custom_title = title.filter(|s| !s.trim().is_empty());
+            self.dirty = true;
+        }
+    }
+
+    /// `index` is the final position in the global `tabs` order (after removal and insertion).
+    /// `group_id`: None = unchanged, Some(None) = ungroup, Some(Some(g)) = move into g.
+    pub fn move_tab(&mut self, id: &str, index: usize, group_id: Option<Option<String>>) -> R<()> {
+        let from = self
+            .tabs
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or("Unknown tab")?;
+        let mut t = self.tabs.remove(from);
+        if let Some(g) = group_id {
+            t.group_id = match g {
+                Some(g)
+                    if self
+                        .groups
+                        .iter()
+                        .any(|x| x.id == g && x.workspace_id == t.workspace_id) =>
+                {
+                    Some(g)
+                }
+                Some(_) => {
+                    self.tabs.insert(from, t);
+                    return Err("Unknown group".into());
+                }
+                None => None,
+            };
+        }
+        // index = final position in the global tab order.
+        let pos = index.min(self.tabs.len());
+        self.tabs.insert(pos, t);
+        self.dirty = true;
+        Ok(())
+    }
+
+    // ---------- groups ----------
+
+    pub fn assign_group(&mut self, ids: &[String], group: Option<&str>) -> R<()> {
+        if let Some(g) = group {
+            let ws = &self.active_workspace_id;
+            if !self
+                .groups
+                .iter()
+                .any(|x| x.id == g && x.workspace_id == *ws)
+            {
+                return Err("Unknown group".into());
+            }
+        }
+        // Group membership never touches the session.
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.group_id = group.map(String::from);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn create_group(&mut self, name: &str, color: &str, tab_ids: &[String]) -> String {
+        let id = new_id();
+        self.groups.push(Group {
+            id: id.clone(),
+            workspace_id: self.active_workspace_id.clone(),
+            name: name.trim().to_string(),
+            color: color.to_string(),
+            collapsed: false,
+        });
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| tab_ids.contains(&t.id) && t.workspace_id == self.active_workspace_id)
+        {
+            t.group_id = Some(id.clone());
+        }
+        self.dirty = true;
+        id
+    }
+
+    pub fn update_group(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        color: Option<String>,
+        collapsed: Option<bool>,
+        index: Option<usize>,
+    ) -> R<()> {
+        let pos = self
+            .groups
+            .iter()
+            .position(|g| g.id == id)
+            .ok_or("Unknown group")?;
+        let g = &mut self.groups[pos];
+        if let Some(n) = name {
+            g.name = n.trim().to_string();
+        }
+        if let Some(c) = color {
+            g.color = c;
+        }
+        if let Some(c) = collapsed {
+            g.collapsed = c;
+        }
+        if let Some(i) = index {
+            let g = self.groups.remove(pos);
+            let i = i.min(self.groups.len());
+            self.groups.insert(i, g);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Never deletes sessions. Returns closed tab ids when `close_tabs`.
+    pub fn delete_group(&mut self, id: &str, close_tabs: bool, now: i64) -> R<Vec<String>> {
+        if !self.groups.iter().any(|g| g.id == id) {
+            return Err("Unknown group".into());
+        }
+        let members: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.group_id.as_deref() == Some(id))
+            .map(|t| t.id.clone())
+            .collect();
+        let closed = if close_tabs {
+            self.close_tabs(&members, now)
+        } else {
+            vec![]
+        };
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.group_id.as_deref() == Some(id))
+        {
+            t.group_id = None;
+        }
+        self.groups.retain(|g| g.id != id);
+        self.dirty = true;
+        Ok(closed)
+    }
+
+    // ---------- workspaces ----------
+
+    pub fn create_workspace(&mut self, name: &str) -> R<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Workspace name is empty".into());
+        }
+        let id = new_id();
+        self.workspaces.push(Workspace {
+            id: id.clone(),
+            name: name.to_string(),
+        });
+        self.dirty = true;
+        Ok(id)
+    }
+
+    pub fn update_workspace(&mut self, id: &str, name: &str) -> R<()> {
+        let w = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or("Unknown workspace")?;
+        w.name = name.trim().to_string();
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn switch_workspace(&mut self, id: &str, now: i64) -> R<()> {
+        if !self.workspaces.iter().any(|w| w.id == id) {
+            return Err("Unknown workspace".into());
+        }
+        if let Some(prev) = self.active_tab_id.take() {
+            if let Some(p) = self.tab_mut(&prev) {
+                if matches!(p.state, TabState::Active | TabState::Loading) {
+                    p.state = TabState::Background;
+                }
+            }
+        }
+        self.active_workspace_id = id.to_string();
+        // Each workspace "remembers" its active tab = its most recently active one.
+        if let Some(t) = self.best_tab_in(id) {
+            self.activate(&t, now);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Closes the workspace's tabs, drops its groups. The last workspace cannot be deleted.
+    pub fn delete_workspace(&mut self, id: &str, now: i64) -> R<()> {
+        if self.workspaces.len() < 2 {
+            return Err("Cannot delete the last workspace".into());
+        }
+        if !self.workspaces.iter().any(|w| w.id == id) {
+            return Err("Unknown workspace".into());
+        }
+        let ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == id)
+            .map(|t| t.id.clone())
+            .collect();
+        self.close_inner(&ids, false, now);
+        self.groups.retain(|g| g.workspace_id != id);
+        self.workspaces.retain(|w| w.id != id);
+        if self.active_workspace_id == id {
+            let next = self.workspaces[0].id.clone();
+            self.switch_workspace(&next, now)?;
+        }
+        self.gc_temporary();
+        self.dirty = true;
+        Ok(())
+    }
+
+    // ---------- lifecycle ----------
+
+    /// Reload of a tab without a view: activate it (if current) or wake it.
+    pub fn activate_or_wake(&mut self, id: &str, now: i64) -> bool {
+        if self.active_tab_id.as_deref() == Some(id) {
+            self.activate(id, now)
+        } else {
+            !self.wake(&[id.to_string()]).is_empty()
+        }
+    }
+
+    /// Hibernate a hidden live tab (snapshot already taken): its view is destroyed by the next sync.
+    pub fn set_idle(&mut self, id: &str, thumb: Option<String>) -> bool {
+        let active = self.active_tab_id.clone();
+        let Some(t) = self.tab_mut(id) else {
+            return false;
+        };
+        if !t.state.is_background() || active.as_deref() == Some(id) {
+            return false;
+        }
+        t.state = TabState::Idle;
+        t.thumb = thumb;
+        t.can_go_back = false;
+        t.can_go_forward = false;
+        self.dirty = true;
+        true
+    }
+
+    pub fn set_keep_awake(&mut self, id: &str, on: bool) {
+        if let Some(t) = self.tab_mut(id) {
+            t.keep_awake = on;
+            self.dirty = true;
+        }
+    }
+
+    pub fn wake(&mut self, ids: &[String]) -> Vec<String> {
+        let mut out = vec![];
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            if matches!(
+                t.state,
+                TabState::Unloaded | TabState::Suspended | TabState::Idle | TabState::Crashed
+            ) {
+                t.state = TabState::Loading;
+                t.thumb = None;
+                out.push(t.id.clone());
+            }
+        }
+        if !out.is_empty() {
+            self.dirty = true;
+        }
+        out
+    }
+
+    /// Saver candidates, least recently active first. Exempt: pinned, the active tab, tabs in `playing`
+    /// (audible), tabs not `Background` (loading, idle, crashed), and tabs active in the last 60 s.
+    fn saver_candidates(&self, now: i64, playing: &[String]) -> Vec<(i64, String)> {
+        let mut cand: Vec<(i64, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.state.is_background()
+                    && !t.pinned
+                    && Some(&t.id) != self.active_tab_id.as_ref()
+                    && !playing.contains(&t.id)
+                    && now - t.last_active_at >= 60_000
+            })
+            .map(|t| (t.last_active_at, t.id.clone()))
+            .collect();
+        cand.sort();
+        cand
+    }
+
+    /// Background tabs idle longer than `suspend_after_min` (0 = off). Read-only: the caller sleeps each
+    /// one with a snapshot (`perf::idle_begin`). No view is destroyed here: a silent destroy reloads the
+    /// page when the user comes back.
+    pub fn idle_due(&self, now: i64, playing: &[String]) -> Vec<String> {
+        // The memory saver's idle timer is the only time-based sleep (Off, or no timer = never).
+        // Sleeping destroys the page, so returning to the tab reloads it.
+        let Some(idle_s) = self.settings.memory_saver.idle_timer() else {
+            return vec![];
+        };
+        let idle_ms = idle_s as i64 * 1000;
+        self.saver_candidates(now, playing)
+            .into_iter()
+            .filter(|(at, _)| now - at > idle_ms)
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    /// Least-recently-active background tabs over `max_live_webviews`. Read-only: the caller freezes them
+    /// (TrySuspend keeps the page state, so returning to one does not reload it).
+    pub fn lru_overflow(&self, now: i64, playing: &[String]) -> Vec<String> {
+        let live = self.live_count() as usize;
+        let max = self.settings.max_live_webviews as usize;
+        if live <= max {
+            return vec![];
+        }
+        self.saver_candidates(now, playing)
+            .into_iter()
+            .take(live - max)
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    // ---------- updates reported by webviews ----------
+
+    /// Memory saver: reflect trim/freeze in the tab state (only for hidden live tabs).
+    pub fn set_saver_state(&mut self, id: &str, s: TabState) {
+        if let Some(t) = self.tab_mut(id) {
+            if t.state.is_background() && t.state != s {
+                t.state = s;
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn set_loading(&mut self, id: &str, loading: bool) {
+        let active = self.active_tab_id.clone();
+        if let Some(t) = self.tab_mut(id) {
+            if !t.state.is_live() {
+                return;
+            }
+            t.state = if loading {
+                TabState::Loading
+            } else if active.as_deref() == Some(id) {
+                TabState::Active
+            } else {
+                TabState::Background
+            };
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_url(&mut self, id: &str, url: &str) {
+        if let Some(t) = self.tab_mut(id) {
+            let url = trunc(url, 4096);
+            if t.url != url {
+                t.url = url;
+                if t.url == BLANK {
+                    t.title = "New tab".into();
+                    t.favicon = None;
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str) {
+        if let Some(t) = self.tab_mut(id) {
+            let title = trunc(title, 512);
+            // The chrome names its own pages; a hidden about:blank view must not rename them.
+            if t.title != title && !is_chrome_page(&t.url) {
+                t.title = title;
+                self.dirty = true;
+            }
+        }
+    }
+
+    pub fn set_favicon(&mut self, id: &str, icon: Option<String>) {
+        let icon = icon.filter(|i| favicon_ok(i));
+        let mut saved: Option<(String, String)> = None;
+        let mut changed = false;
+        if let Some(t) = self.tab_mut(id) {
+            if t.favicon != icon {
+                t.favicon = icon.clone();
+                changed = true;
+            }
+            saved = Some((stored_url(&t.url), icon.clone().unwrap_or_default()));
+        }
+        // A bookmark saved before its icon was known gets the icon the next time its page reports one.
+        if let Some((url, icon)) = saved.filter(|(_, i)| !i.is_empty()) {
+            for b in self
+                .bookmarks
+                .iter_mut()
+                .filter(|b| b.url == url && b.favicon.is_none())
+            {
+                b.favicon = Some(icon.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_audio(&mut self, id: &str, audible: bool, muted: bool) {
+        if let Some(t) = self.tab_mut(id) {
+            (t.audible, t.muted) = (audible, muted);
+        }
+    }
+
+    /// Startup setting "new_tab": last time's tabs move to "recently closed" (pinned ones stay).
+    pub fn start_fresh(&mut self, now: i64) {
+        let old: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.pinned)
+            .map(|t| t.id.clone())
+            .collect();
+        self.active_tab_id = None;
+        self.close_inner(&old, true, now);
+        let _ = self.new_tab(None, None, None, None, now);
+    }
+
+    pub fn set_nav(&mut self, id: &str, back: bool, fwd: bool) {
+        if let Some(t) = self.tab_mut(id) {
+            if t.can_go_back != back || t.can_go_forward != fwd {
+                t.can_go_back = back;
+                t.can_go_forward = fwd;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Set or clear a tab's load error. True = it changed.
+    pub fn set_error(&mut self, id: &str, error: Option<LoadError>) -> bool {
+        match error {
+            Some(e) if self.tab(id).is_some() => self.errors.insert(id.to_string(), e) != Some(e),
+            _ => self.errors.remove(id).is_some(),
+        }
+    }
+
+    /// Errors of tabs that were closed.
+    pub fn drop_stale_errors(&mut self) {
+        let tabs = &self.tabs;
+        self.errors.retain(|id, _| tabs.iter().any(|t| t.id == *id));
+    }
+
+    /// The tab shows a native page view (not one of the chrome's own pages, and not an error page).
+    pub fn shows_page(&self, id: &str) -> bool {
+        !self.errors.contains_key(id) && self.tab(id).is_some_and(|t| !is_chrome_page(&t.url))
+    }
+
+    pub fn set_crashed(&mut self, id: &str) {
+        if let Some(t) = self.tab_mut(id) {
+            t.state = TabState::Crashed;
+            t.audible = false;
+            self.dirty = true;
+        }
+    }
+
+    /// A crashed view is dropped; if it was the visible tab the page area would stay blank. Reload it
+    /// once (at most once per 30 s per tab, so a crash loop falls back to the toast). True = reloading.
+    pub fn recover_crashed(&mut self, id: &str, now: i64) -> bool {
+        let eligible = self.active_tab_id.as_deref() == Some(id)
+            && self.tab(id).is_some_and(|t| t.state == TabState::Crashed)
+            && self.crash_retry.get(id).is_none_or(|&at| now - at > 30_000);
+        if eligible {
+            self.crash_retry.insert(id.to_string(), now);
+            self.activate(id, now);
+        }
+        eligible
+    }
+
+    /// App exit: temporary sessions and their tabs vanish; profiles queued for deletion.
+    pub fn drop_temporary(&mut self) {
+        let temp: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.temporary)
+            .map(|s| s.id.clone())
+            .collect();
+        self.tabs.retain(|t| !temp.contains(&t.session_id));
+        for id in temp {
+            self.remove_session(&id);
+        }
+        // Never leave the active id pointing at a removed tab.
+        if self
+            .active_tab_id
+            .as_ref()
+            .is_some_and(|id| !self.tabs.iter().any(|t| &t.id == id))
+        {
+            self.active_tab_id = None;
+        }
+    }
+}
+
+/// Typed http:// addresses become https:// when the setting is on. Used for every typed address
+/// (navigation and new tabs). Links and redirects are never rewritten here.
+pub fn upgrade_https(url: String, enabled: bool) -> String {
+    if !enabled || url.len() < 7 || !url[..7].eq_ignore_ascii_case("http://") {
+        return url;
+    }
+    // Same skip rules as docs/PRIVACY.md: local, LAN and single-label hosts, and non-default ports, stay http.
+    let authority = url[7..].split(['/', '?', '#']).next().unwrap_or("");
+    let explicit_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| !p.ends_with(']') && p != "80");
+    let host = host_of(&url).unwrap_or_default();
+    if explicit_port || is_local_host(&host) {
+        return url;
+    }
+    format!("https://{}", &url[7..])
+}
+
+/// Hosts that are never upgraded: loopback, LAN and link-local ranges, single-label and `.local/.lan/.internal` names.
+fn is_local_host(host: &str) -> bool {
+    let h = host.trim_matches(|c| c == '[' || c == ']');
+    h.is_empty()
+        || !h.contains('.') && !h.contains(':')
+        || h == "localhost"
+        || [".localhost", ".local", ".lan", ".internal"]
+            .iter()
+            .any(|s| h.ends_with(s))
+        || h == "::1"
+        || h.starts_with("fe80:")
+        || h.starts_with("127.")
+        || h.starts_with("10.")
+        || h.starts_with("192.168.")
+        || h.starts_with("169.254.")
+        || h.strip_prefix("172.")
+            .and_then(|r| r.split('.').next())
+            .and_then(|o| o.parse::<u8>().ok())
+            .is_some_and(|o| (16..=31).contains(&o))
+}
+
+/// What bookmarks and history store: no `user:pass@`, no query string, no fragment (tokens, codes and
+/// reset links live there). The live tab keeps its real URL. Decided by the owner: strip them.
+pub fn stored_url(url: &str) -> String {
+    let u = redact_userinfo(url);
+    u.split(['?', '#']).next().unwrap_or("").to_string()
+}
+
+/// Copy of an http(s) URL with any `user:pass@` removed. Use `stored_url` for anything written to disk.
+pub fn redact_userinfo(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let (scheme, rest) = url.split_at(scheme_end + 3);
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..auth_end].rfind('@') {
+        Some(at) => format!("{scheme}{}{}", &rest[at + 1..auth_end], &rest[auth_end..]),
+        None => url.to_string(),
+    }
+}
+
+/// Lowercase host of an http(s) URL, without port or credentials. None for any other URL.
+pub fn host_of(url: &str) -> Option<String> {
+    let l = url.to_ascii_lowercase();
+    let rest = l
+        .strip_prefix("https://")
+        .or_else(|| l.strip_prefix("http://"))?;
+    let auth = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let host = if let Some(v6) = auth.strip_prefix('[') {
+        format!("[{}]", v6.split(']').next()?)
+    } else {
+        auth.split(':').next()?.to_string()
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+fn trunc(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// Only https: and data:image/ favicons are kept (no http/file/javascript/blob).
+pub fn favicon_ok(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    (l.starts_with("https://") || l.starts_with("data:image/")) && u.len() <= 262_144
+}
+
+/// A bookmark keeps the icon the tab strip shows: https or a data: image, at most 2 KB.
+fn bookmark_icon(icon: Option<&String>) -> Option<String> {
+    icon.filter(|i| {
+        let l = i.to_ascii_lowercase();
+        i.len() <= 2048 && (l.starts_with("https://") || l.starts_with("data:image/"))
+    })
+    .cloned()
+}
+
+/// Address-bar text -> navigable URL. http(s) and about:blank only; everything else is rejected.
+pub fn normalize_url(input: &str, search_url: &str) -> R<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Err("Empty address".into());
+    }
+    if s.chars().any(|c| c.is_control()) {
+        return Err("Invalid address".into());
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower == BLANK {
+        return Ok(BLANK.into());
+    }
+    if lower == SETTINGS {
+        return Ok(SETTINGS.into());
+    }
+    if let Some((scheme, rest)) = lower.split_once("://") {
+        if !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+            || scheme.is_empty()
+        {
+            // "blob:https://x", "view-source:https://x": a scheme with a nested ':' is never a search.
+            return if scheme.contains(':') && !scheme.contains(' ') {
+                Err(format!(
+                    "Blocked scheme: {}",
+                    scheme.split(':').next().unwrap_or("")
+                ))
+            } else {
+                Ok(search(s, search_url))
+            };
+        }
+        return if (scheme == "http" || scheme == "https") && !rest.is_empty() && !s.contains(' ') {
+            Ok(s.to_string())
+        } else {
+            Err(format!("Blocked scheme: {scheme}"))
+        };
+    }
+    // "scheme:rest" without "//": javascript:, data:, mailto:, file:, about:x ... but not "host:port".
+    if let Some((scheme, rest)) = lower.split_once(':') {
+        let schemey = !scheme.is_empty()
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+        let port = rest.split('/').next().unwrap_or("");
+        let is_host_port = !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+            && (scheme == "localhost" || scheme.contains('.'));
+        if schemey && !is_host_port && !rest.starts_with(' ') && !s.contains(' ') {
+            return Err(format!("Blocked scheme: {scheme}"));
+        }
+    }
+    let host = lower.split(['/', '?', '#']).next().unwrap_or("");
+    let hostname = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    let looks_like_host = !s.contains(' ')
+        && (hostname == "localhost"
+            || hostname.contains('.')
+            || hostname.starts_with('[')
+            || host.contains(':'))
+        && !hostname.ends_with('.');
+    if looks_like_host {
+        let local = hostname == "localhost"
+            || hostname.starts_with("127.")
+            || hostname.starts_with("192.168.")
+            || hostname.starts_with("10.");
+        return Ok(format!("{}://{s}", if local { "http" } else { "https" }));
+    }
+    Ok(search(s, search_url))
+}
+
+pub fn search(q: &str, search_url: &str) -> String {
+    let enc = percent_encode(q);
+    for ph in ["{q}", "{}", "%s"] {
+        if search_url.contains(ph) {
+            return search_url.replacen(ph, &enc, 1);
+        }
+    }
+    format!("{search_url}{enc}")
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
+            b' ' => o.push('+'),
+            _ => o.push_str(&format!("%{b:02X}")),
+        }
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: &str = "https://duckduckgo.com/?q={q}";
+
+    fn b() -> Browser {
+        Browser::default()
+    }
+
+    #[test]
+    fn open_behind_leaves_the_current_tab() {
+        let mut b = b();
+        let a = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let c = b.open_behind(Some("b.com"), None, None, None, 2).unwrap();
+        assert_eq!(b.active_tab_id.as_deref(), Some(a.as_str()));
+        assert!(b.tab(&c).is_some_and(|t| t.url == "https://b.com"));
+    }
+
+    #[test]
+    fn url_normalization() {
+        assert_eq!(
+            normalize_url("example.com", S).unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(normalize_url("http://a.b/x", S).unwrap(), "http://a.b/x");
+        assert_eq!(
+            normalize_url("localhost:3000/x", S).unwrap(),
+            "http://localhost:3000/x"
+        );
+        assert_eq!(
+            normalize_url("hello world", S).unwrap(),
+            "https://duckduckgo.com/?q=hello+world"
+        );
+        assert_eq!(
+            normalize_url("rust", S).unwrap(),
+            "https://duckduckgo.com/?q=rust"
+        );
+        assert_eq!(normalize_url("about:blank", S).unwrap(), BLANK);
+        assert_eq!(normalize_url("about:settings", S).unwrap(), SETTINGS);
+        assert!(normalize_url("about:config", S).is_err());
+        assert!(normalize_url("javascript:alert(1)", S).is_err());
+        assert!(normalize_url("JaVaScRiPt:alert(1)", S).is_err());
+        assert!(normalize_url("data:text/html,hi", S).is_err());
+        assert!(normalize_url("file:///c:/x", S).is_err());
+        assert!(normalize_url("ftp://x.com", S).is_err());
+        assert!(normalize_url("mailto:a@b.c", S).is_err());
+        assert!(normalize_url("", S).is_err());
+        assert!(normalize_url("blob:https://a.com/uuid", S).is_err());
+        assert!(normalize_url("view-source:https://a.com", S).is_err());
+        assert!(normalize_url("javascript://%0aalert(1)", S).is_err());
+        assert!(normalize_url("blob:foo", S).is_err());
+    }
+
+    #[test]
+    fn favicon_and_truncation() {
+        assert!(favicon_ok("https://a.com/f.ico") && favicon_ok("data:image/png;base64,AA"));
+        assert!(!favicon_ok("http://a.com/f.ico") && !favicon_ok("javascript:1"));
+        assert!(!favicon_ok("data:text/html,x") && !favicon_ok("file:///c:/x"));
+        let mut b = b();
+        let t = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        b.set_title(&t, &"x".repeat(2000));
+        assert_eq!(b.tab(&t).unwrap().title.chars().count(), 512);
+        b.set_url(&t, &format!("https://a.com/{}", "y".repeat(9000)));
+        assert_eq!(b.tab(&t).unwrap().url.chars().count(), 4096);
+        b.set_favicon(&t, Some("http://a.com/f.ico".into()));
+        assert!(b.tab(&t).unwrap().favicon.is_none());
+    }
+
+    #[test]
+    fn tab_create_close_reopen() {
+        let mut b = b();
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let t2 = b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
+        assert_eq!(b.active_tab_id.as_deref(), Some(t2.as_str()));
+        assert_eq!(b.tab(&t1).unwrap().state, TabState::Background);
+        assert_eq!(b.tab(&t2).unwrap().state, TabState::Loading);
+        b.close_tabs(std::slice::from_ref(&t2), 3);
+        assert_eq!(b.active_tab_id.as_deref(), Some(t1.as_str()));
+        assert_eq!(b.recently_closed.len(), 1);
+        let t3 = b.reopen_closed(4).unwrap();
+        assert_eq!(b.tab(&t3).unwrap().url, "https://b.com");
+        assert!(b.recently_closed.is_empty());
+        assert!(b.reopen_closed(5).is_err());
+    }
+
+    /// Developer Mode with isolated accounts and the isolated default (OD-001 option A).
+    fn accounts() -> Browser {
+        let mut b = b();
+        b.settings.developer_mode = true;
+        b.settings.developer.isolated_accounts = true;
+        b.settings.default_session_mode = "isolated".into();
+        b
+    }
+
+    #[test]
+    fn normal_tabs_share_one_profile_without_developer_mode() {
+        let mut b = b();
+        assert!(
+            !b.settings.developer_mode,
+            "Developer Mode is off by default"
+        );
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let t2 = b
+            .new_tab(Some("b.com"), Some(SessionMode::Isolated), None, None, 2)
+            .unwrap();
+        assert_eq!(b.profile_of(&t1), b.profile_of(&t2));
+        assert_eq!(b.sessions.len(), 1);
+        // A private tab in front never becomes the shared session.
+        let p = b
+            .new_tab(Some("c.com"), Some(SessionMode::Temporary), None, None, 3)
+            .unwrap();
+        let t3 = b.new_tab(Some("d.com"), None, None, None, 4).unwrap();
+        assert_ne!(b.profile_of(&t3), b.profile_of(&p));
+        assert_eq!(b.profile_of(&t3), b.profile_of(&t1));
+        // With only a private session left, a new normal one is made.
+        b.close_tabs(&[t1, t2, t3], 5);
+        b.sessions.retain(|s| s.temporary);
+        let t4 = b.new_tab(None, None, None, None, 6).unwrap();
+        let sid = b.tab(&t4).unwrap().session_id.clone();
+        assert!(!b.session(&sid).unwrap().temporary);
+    }
+
+    #[test]
+    fn load_errors_are_per_tab_and_hide_the_page() {
+        let mut b = b();
+        let t = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        assert!(b.shows_page(&t));
+        assert!(b.set_error(&t, Some(LoadError::Offline)));
+        assert!(!b.set_error(&t, Some(LoadError::Offline)), "no change");
+        assert!(!b.shows_page(&t));
+        assert_eq!(b.tab(&t).unwrap().url, "https://a.com", "Reload retries it");
+        assert!(b.set_error(&t, None));
+        assert!(b.shows_page(&t));
+        assert!(!b.set_error("nope", Some(LoadError::Failed)));
+        b.record_visit(&t, 10);
+        b.record_visit(&t, 100_000);
+        b.forget_visit(&t, 100_500);
+        assert_eq!(b.history.len(), 1, "only the failed visit goes");
+        b.forget_visit(&t, 100_500);
+        assert_eq!(b.history.len(), 1);
+    }
+
+    #[test]
+    fn session_modes() {
+        let mut b = accounts();
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let t2 = b
+            .new_tab(Some("b.com"), Some(SessionMode::Isolated), None, None, 2)
+            .unwrap();
+        let t3 = b
+            .new_tab(Some("c.com"), Some(SessionMode::Shared), None, None, 3)
+            .unwrap();
+        let s = |b: &Browser, t: &str| b.tab(t).unwrap().session_id.clone();
+        assert_ne!(s(&b, &t1), s(&b, &t2));
+        assert_eq!(s(&b, &t2), s(&b, &t3));
+        let t4 = b
+            .new_tab(
+                None,
+                Some(SessionMode::Existing),
+                Some(&s(&b, &t1)),
+                None,
+                4,
+            )
+            .unwrap();
+        assert_eq!(s(&b, &t4), s(&b, &t1));
+        assert!(b
+            .new_tab(None, Some(SessionMode::Existing), Some("nope"), None, 5)
+            .is_err());
+        assert!(b
+            .new_tab(Some("javascript:1"), None, None, None, 6)
+            .is_err());
+    }
+
+    #[test]
+    fn group_reassign_keeps_session_and_delete_keeps_sessions() {
+        let mut b = accounts();
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let t2 = b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
+        let (s1, s2) = (
+            b.tab(&t1).unwrap().session_id.clone(),
+            b.tab(&t2).unwrap().session_id.clone(),
+        );
+        let g1 = b.create_group("G1", "#ff0000", std::slice::from_ref(&t1));
+        let g2 = b.create_group("G2", "#00ff00", &[]);
+        assert_eq!(b.tab(&t1).unwrap().group_id.as_deref(), Some(g1.as_str()));
+        b.assign_group(&[t1.clone(), t2.clone()], Some(&g2))
+            .unwrap();
+        assert_eq!(b.tab(&t1).unwrap().session_id, s1);
+        assert_eq!(b.tab(&t2).unwrap().session_id, s2);
+        b.delete_group(&g2, false, 3).unwrap();
+        assert_eq!(b.sessions.len(), 2);
+        assert_eq!(b.tabs.len(), 2);
+        assert!(b.tab(&t1).unwrap().group_id.is_none());
+        assert!(b.deleted_profiles.is_empty());
+        // close_tabs variant closes tabs but still keeps the (non-temporary) sessions
+        let g3 = b.create_group("G3", "#0000ff", std::slice::from_ref(&t1));
+        let closed = b.delete_group(&g3, true, 4).unwrap();
+        assert_eq!(closed, vec![t1]);
+        assert_eq!(b.sessions.len(), 2);
+        assert!(b.assign_group(&[t2], Some("missing")).is_err());
+    }
+
+    #[test]
+    fn temporary_session_gc_and_delete_session() {
+        let mut b = b();
+        let t1 = b
+            .new_tab(Some("a.com"), Some(SessionMode::Temporary), None, None, 1)
+            .unwrap();
+        let sid = b.tab(&t1).unwrap().session_id.clone();
+        let profile = b.session(&sid).unwrap().profile.clone();
+        assert!(profile.starts_with("s-"));
+        b.close_tabs(&[t1], 2);
+        assert!(b.session(&sid).is_none());
+        assert_eq!(b.deleted_profiles, vec![profile]);
+        b.deleted_profiles.clear();
+
+        let t2 = b
+            .new_tab(Some("a.com"), Some(SessionMode::Isolated), None, None, 3)
+            .unwrap();
+        let t3 = b
+            .new_tab(
+                None,
+                Some(SessionMode::Existing),
+                Some(&b.tab(&t2).unwrap().session_id.clone()),
+                None,
+                4,
+            )
+            .unwrap();
+        let sid = b.tab(&t2).unwrap().session_id.clone();
+        b.delete_session(&sid, 5).unwrap();
+        assert!(b.tab(&t2).is_none() && b.tab(&t3).is_none());
+        assert_eq!(b.deleted_profiles.len(), 1);
+        assert!(b.recently_closed.iter().all(|c| c.session_id != sid));
+    }
+
+    #[test]
+    fn workspace_switch_remembers_active() {
+        let mut b = b();
+        let w1 = b.active_workspace_id.clone();
+        let a = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let w2 = b.create_workspace("Two").unwrap();
+        b.switch_workspace(&w2, 2).unwrap();
+        assert!(b.active_tab_id.is_none());
+        let c = b.new_tab(Some("c.com"), None, None, None, 3).unwrap();
+        assert_eq!(b.tab(&c).unwrap().workspace_id, w2);
+        b.switch_workspace(&w1, 4).unwrap();
+        assert_eq!(b.active_tab_id.as_deref(), Some(a.as_str()));
+        assert_eq!(b.tab(&c).unwrap().state, TabState::Background);
+        assert!(b.delete_workspace(&w1, 5).is_ok());
+        assert_eq!(b.active_workspace_id, w2);
+        assert!(b.delete_workspace(&w2, 6).is_err());
+    }
+
+    #[test]
+    fn suspension_lru_and_idle() {
+        let mut b = b();
+        b.settings.max_live_webviews = 2;
+        b.settings.memory_saver.mode = crate::model::SaverMode::Off;
+        let ids: Vec<String> = (0..4)
+            .map(|i| b.new_tab(Some("a.com"), None, None, None, 10 + i).unwrap())
+            .collect();
+        for id in &ids {
+            b.set_loading(id, false);
+        }
+        b.pin_tabs(&[ids[0].clone()], true);
+        let over = b.lru_overflow(100_000, &[]);
+        // live=4, max=2: oldest unpinned backgrounds go first (ids[1], ids[2]); ids[0] pinned, ids[3] active.
+        assert_eq!(over, vec![ids[1].clone(), ids[2].clone()]);
+        // Read-only: overflow tabs stay live (views kept) and keep their state.
+        assert_eq!(b.live_count(), 4);
+        assert_eq!(b.tab(&ids[1]).unwrap().state, TabState::Background);
+        assert_eq!(b.tab(&ids[3]).unwrap().state, TabState::Active);
+        assert!(b.idle_due(100_000, &[]).is_empty()); // idle rule off (0 = never by idle time)
+
+        // idle rule
+        let mut b = Browser::default();
+        b.settings.max_live_webviews = 50;
+        let mut ms = crate::model::MemorySaverSettings::default();
+        ms.mode = crate::model::SaverMode::Custom;
+        ms.idle_s = 300;
+        b.settings.memory_saver = ms;
+        let a = b.new_tab(Some("a.com"), None, None, None, 0).unwrap();
+        let c = b.new_tab(Some("c.com"), None, None, None, 1_000).unwrap();
+        b.set_loading(&a, false);
+        b.set_loading(&c, false);
+        assert!(b.idle_due(60_000, &[]).is_empty());
+        assert_eq!(b.idle_due(6 * 60_000, &[]), vec![a.clone()]);
+        // audible / recently active tabs are exempt even over the live-webview cap
+        b.wake(std::slice::from_ref(&a));
+        b.set_loading(&a, false);
+        b.activate(&a, 7 * 60_000);
+        b.activate(&c, 7 * 60_000 + 1);
+        b.settings.max_live_webviews = 1;
+        assert!(b
+            .lru_overflow(8 * 60_000, std::slice::from_ref(&a))
+            .is_empty());
+        assert!(b.lru_overflow(7 * 60_000 + 30_000, &[]).is_empty());
+        assert_eq!(b.lru_overflow(8 * 60_000 + 1, &[]), vec![a.clone()]);
+        // overflow only marks the tab for freezing: its state stays live (no destroy, no reload)
+        assert_eq!(b.tab(&a).unwrap().state, TabState::Background);
+    }
+
+    #[test]
+    fn switching_away_from_long_used_tab_does_not_suspend_it() {
+        let mut b = Browser::default();
+        b.settings.max_live_webviews = 50;
+        let mut ms = crate::model::MemorySaverSettings::default();
+        ms.mode = crate::model::SaverMode::Custom;
+        ms.idle_s = 1200;
+        b.settings.memory_saver = ms;
+        let a = b.new_tab(Some("a.com"), None, None, None, 0).unwrap();
+        let c = b.new_tab(Some("c.com"), None, None, None, 1).unwrap();
+        b.set_loading(&a, false);
+        b.set_loading(&c, false);
+        b.activate(&a, 2);
+        let t = 30 * 60_000; // used for 30 min, then switch away
+        b.activate(&c, t);
+        assert_eq!(b.tab(&a).unwrap().state, TabState::Background);
+        assert!(b.idle_due(t + 5_000, &[]).is_empty());
+        assert!(b.idle_due(t + 60_000, &[]).is_empty());
+        // switching back shows it without a reload (still live, not Loading)
+        b.activate(&a, t + 61_000);
+        assert_eq!(b.tab(&a).unwrap().state, TabState::Active);
+        // it still goes to sleep (with a snapshot, in the app) once genuinely idle past the limit
+        b.activate(&c, t + 62_000);
+        assert_eq!(b.idle_due(t + 62_000 + 21 * 60_000, &[]), vec![a]);
+    }
+
+    #[test]
+    fn crashed_active_tab_reloads_once_then_falls_back() {
+        let mut b = Browser::default();
+        let a = b.new_tab(Some("a.com"), None, None, None, 0).unwrap();
+        let c = b.new_tab(Some("c.com"), None, None, None, 1).unwrap();
+        b.activate(&a, 2);
+        b.set_crashed(&c);
+        assert!(!b.recover_crashed(&c, 10)); // background tab: reloads when shown
+        b.set_crashed(&a);
+        assert!(b.recover_crashed(&a, 10));
+        assert_eq!(b.tab(&a).unwrap().state, TabState::Loading);
+        b.set_crashed(&a);
+        assert!(!b.recover_crashed(&a, 20_000)); // crash loop: left to the toast
+        b.set_crashed(&a);
+        assert!(b.recover_crashed(&a, 40_000));
+    }
+
+    #[test]
+    fn presets_and_settings_patch() {
+        let mut s = Settings::default();
+        s.apply(SettingsPatch {
+            perf_mode: Some(PerfMode::Eco),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((s.max_live_webviews, s.suspend_after_min), (3, 5));
+        s.apply(SettingsPatch {
+            perf_mode: Some(PerfMode::Performance),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((s.max_live_webviews, s.suspend_after_min), (15, 0));
+        assert!(s
+            .apply(SettingsPatch {
+                theme: Some("neon".into()),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(s
+            .apply(SettingsPatch {
+                search_url: Some("javascript:1".into()),
+                ..Default::default()
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn move_and_state_roundtrip() {
+        let mut b = b();
+        let a = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let c = b.new_tab(Some("c.com"), None, None, None, 2).unwrap();
+        b.move_tab(&c, 0, None).unwrap();
+        assert_eq!(b.tabs[0].id, c);
+        b.move_tab(&a, 99, None).unwrap();
+        assert_eq!(b.tabs[1].id, a);
+        let st = b.state(Metrics::default());
+        let nb = Browser::from_state(st);
+        assert!(nb
+            .tabs
+            .iter()
+            .all(|t| t.state != TabState::Active || t.state == TabState::Unloaded));
+        assert_eq!(nb.tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_link_in_a_private_tab_keeps_the_proxy() {
+        let mut b = accounts();
+        let t = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let sid = b.tab(&t).unwrap().session_id.clone();
+        let s = b.sessions.iter_mut().find(|s| s.id == sid).unwrap();
+        s.proxy = Some("socks5://127.0.0.1:9050".into());
+        s.user_agent = Some("UA/1".into());
+        s.shields = Some(false);
+        let p = b.open_private(&t, "https://b.com/", 2).unwrap();
+        let n = b.session(&b.tab(&p).unwrap().session_id).unwrap();
+        assert!(n.temporary && n.id != sid);
+        assert_eq!(n.proxy.as_deref(), Some("socks5://127.0.0.1:9050"));
+        assert_eq!(
+            (n.user_agent.as_deref(), n.shields),
+            (Some("UA/1"), Some(false))
+        );
+        assert!(b.open_private("nope", "https://b.com/", 3).is_err());
+    }
+
+    #[test]
+    fn new_tab_session_defaults_and_inheritance() {
+        let mut b = accounts();
+        // blank new tab: about:blank, a session and profile are created and exist
+        let t1 = b.new_tab(None, None, None, None, 1).unwrap();
+        assert_eq!(b.tab(&t1).unwrap().url, BLANK);
+        let s1 = b.tab(&t1).unwrap().session_id.clone();
+        assert!(b.session(&s1).is_some_and(|s| !s.temporary));
+        assert_eq!(b.profile_of(&t1), Some(format!("s-{s1}")));
+        // shared default setting: a new tab joins the active tab's session
+        b.settings.default_session_mode = "shared".into();
+        let t2 = b.new_tab(Some("a.com"), None, None, None, 2).unwrap();
+        assert_eq!(b.tab(&t2).unwrap().session_id, s1);
+        assert_eq!(b.sessions.len(), 1);
+        // explicit session_id (no mode) means Existing and stays in that session
+        b.settings.default_session_mode = "isolated".into();
+        let t3 = b.new_tab(Some("b.com"), None, None, None, 3).unwrap();
+        let s3 = b.tab(&t3).unwrap().session_id.clone();
+        assert_ne!(s3, s1);
+        let t4 = b.new_tab(None, None, Some(&s1), None, 4).unwrap();
+        assert_eq!(b.tab(&t4).unwrap().session_id, s1);
+        assert_eq!(b.active_tab_id.as_deref(), Some(t4.as_str()));
+        assert_eq!(b.sessions.len(), 2);
+        // duplicate keeps the session too
+        let d = b.duplicate_tabs(std::slice::from_ref(&t3), 5);
+        assert_eq!(b.tab(&d[0]).unwrap().session_id, s3);
+    }
+
+    #[test]
+    fn reopen_closed_restores_url_and_session() {
+        let mut b = b();
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let s1 = b.tab(&t1).unwrap().session_id.clone();
+        let t2 = b
+            .new_tab(Some("b.com/x?y=1"), None, Some(&s1), None, 2)
+            .unwrap();
+        b.close_tabs(std::slice::from_ref(&t2), 3);
+        let r = b.reopen_closed(4).unwrap();
+        assert_eq!(b.tab(&r).unwrap().url, "https://b.com/x?y=1");
+        assert_eq!(b.tab(&r).unwrap().session_id, s1);
+        assert_eq!(b.active_tab_id.as_deref(), Some(r.as_str()));
+        assert_eq!(b.sessions.len(), 1, "no new session for a live one");
+        // blank tabs are not remembered
+        let blank = b.new_tab(None, None, Some(&s1), None, 5).unwrap();
+        b.close_tabs(&[blank], 6);
+        assert!(b.reopen_closed(7).is_err());
+        // most recently closed comes back first
+        b.close_tabs(std::slice::from_ref(&r), 8);
+        b.close_tabs(std::slice::from_ref(&t1), 9);
+        let first = b.reopen_closed(10).unwrap();
+        assert_eq!(b.tab(&first).unwrap().url, "https://a.com");
+        // closed tab whose session was deleted: reopened into a fresh session, not a dangling id
+        let sid = b.tab(&first).unwrap().session_id.clone();
+        b.close_tabs(&[first], 11);
+        b.sessions.retain(|s| s.id != sid);
+        let again = b.reopen_closed(12).unwrap();
+        let t = b.tab(&again).unwrap();
+        assert!(b.session(&t.session_id).is_some());
+    }
+
+    #[test]
+    fn temporary_tab_closed_cannot_be_reopened() {
+        let mut b = b();
+        let keep = b.new_tab(Some("k.com"), None, None, None, 1).unwrap();
+        let t = b
+            .new_tab(Some("t.com"), Some(SessionMode::Temporary), None, None, 2)
+            .unwrap();
+        b.close_tabs(&[t], 3);
+        assert!(b.recently_closed.is_empty());
+        assert!(b.reopen_closed(4).is_err());
+        assert_eq!(b.active_tab_id.as_deref(), Some(keep.as_str()));
+    }
+
+    #[test]
+    fn active_tab_stays_valid_across_activate_move_close() {
+        let mut b = b();
+        let ids: Vec<String> = (0..4)
+            .map(|i| b.new_tab(Some("a.com"), None, None, None, 10 + i).unwrap())
+            .collect();
+        let valid = |b: &Browser| match &b.active_tab_id {
+            Some(a) => b.tab(a).is_some(),
+            None => b.tabs.is_empty(),
+        };
+        assert!(!b.activate("missing", 20));
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[3].as_str()));
+        assert!(b.activate(&ids[1], 21));
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[1].as_str()));
+        // moving the active tab or others never changes which tab is active
+        b.move_tab(&ids[1], 3, None).unwrap();
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[1].as_str()));
+        assert_eq!(b.tabs[3].id, ids[1]);
+        b.move_tab(&ids[0], 99, None).unwrap();
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[1].as_str()));
+        assert!(b.move_tab("missing", 0, None).is_err());
+        assert!(valid(&b));
+        // order is now [2, 3, 1, 0]. Closing a non-active tab keeps the active one.
+        b.close_tabs(std::slice::from_ref(&ids[2]), 30);
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[1].as_str()));
+        // closing the active tab picks the neighbour at its old position
+        b.close_tabs(std::slice::from_ref(&ids[1]), 31);
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[0].as_str()));
+        assert!(valid(&b));
+        // closing the last tab in the strip falls back to the previous one
+        b.close_tabs(std::slice::from_ref(&ids[0]), 32);
+        assert_eq!(b.active_tab_id.as_deref(), Some(ids[3].as_str()));
+        b.close_tabs(std::slice::from_ref(&ids[3]), 33);
+        assert!(b.tabs.is_empty());
+        assert!(b.active_tab_id.is_none() && valid(&b));
+        // closing unknown ids is a no-op
+        assert!(b.close_tabs(&["nope".into()], 34).is_empty());
+    }
+
+    #[test]
+    fn from_state_drops_temporary_sessions_with_their_tabs() {
+        let mut b = b();
+        let keep = b.new_tab(Some("k.com"), None, None, None, 1).unwrap();
+        let t = b
+            .new_tab(Some("t.com"), Some(SessionMode::Temporary), None, None, 2)
+            .unwrap();
+        let tsid = b.tab(&t).unwrap().session_id.clone();
+        assert_eq!(b.active_tab_id.as_deref(), Some(t.as_str()));
+        let nb = Browser::from_state(b.state(Metrics::default()));
+        assert!(nb.session(&tsid).is_none());
+        assert!(
+            nb.tab(&t).is_none(),
+            "temporary tab must not survive a restart (it would point at a deleted session)"
+        );
+        assert!(nb.tabs.iter().all(|x| nb.session(&x.session_id).is_some()));
+        assert_eq!(nb.active_tab_id.as_deref(), Some(keep.as_str()));
+    }
+
+    #[test]
+    fn session_ua_and_proxy() {
+        let mut b = b();
+        let t = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let sid = b.tab(&t).unwrap().session_id.clone();
+        let some = |x: &str| Some(Some(x.to_string()));
+        b.update_session(
+            &sid,
+            None,
+            None,
+            some("Mozilla/5.0 Test"),
+            some("socks5://127.0.0.1:1080"),
+        )
+        .unwrap();
+        let s = b.session(&sid).unwrap();
+        assert_eq!(s.user_agent.as_deref(), Some("Mozilla/5.0 Test"));
+        assert_eq!(s.proxy.as_deref(), Some("socks5://127.0.0.1:1080"));
+        // a bad value rejects the whole update
+        assert!(b
+            .update_session(&sid, Some("x".into()), None, some("ok"), some("ftp://h:1"))
+            .is_err());
+        assert_eq!(b.session(&sid).unwrap().name, "Session 1");
+        assert_eq!(
+            b.session(&sid).unwrap().user_agent.as_deref(),
+            Some("Mozilla/5.0 Test")
+        );
+        // absent = keep, "" or null = clear
+        b.update_session(&sid, None, None, None, Some(None))
+            .unwrap();
+        assert_eq!(b.session(&sid).unwrap().proxy, None);
+        assert!(b.session(&sid).unwrap().user_agent.is_some());
+        b.update_session(&sid, None, None, some(" "), None).unwrap();
+        assert_eq!(b.session(&sid).unwrap().user_agent, None);
+        // proxy validation
+        for ok in ["http://h:80", "https://a.b-c:8443", "socks5://[::1]:1080"] {
+            assert!(valid_proxy(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "h:80",
+            "http://h",
+            "http://h:0",
+            "http://u:p@h:1",
+            "http://h:1/x",
+            "http://h :1",
+            "ftp://h:1",
+            "http://h:99999",
+            "http://:80",
+        ] {
+            assert!(valid_proxy(bad).is_err(), "{bad}");
+        }
+        assert!(valid_ua("a\nb").is_err() && valid_ua("").is_err());
+        // global proxy setting: validated, "" / null clear
+        let mut st = Settings::default();
+        let set = |st: &mut Settings, p: Option<Option<&str>>| {
+            st.apply(SettingsPatch {
+                proxy: p.map(|x| x.map(String::from)),
+                ..Default::default()
+            })
+        };
+        set(&mut st, Some(Some("http://h:8080"))).unwrap();
+        assert_eq!(st.proxy.as_deref(), Some("http://h:8080"));
+        assert!(set(&mut st, Some(Some("nope"))).is_err());
+        set(&mut st, None).unwrap();
+        assert!(st.proxy.is_some(), "absent = unchanged");
+        set(&mut st, Some(None)).unwrap();
+        assert_eq!(st.proxy, None);
+    }
+}
+
+#[cfg(test)]
+mod bookmark_history_tests {
+    use super::*;
+
+    fn web_tab(b: &mut Browser, url: &str, mode: Option<SessionMode>, now: i64) -> String {
+        let id = b.new_tab(Some(url), mode, None, None, now).unwrap();
+        b.set_loading(&id, false);
+        id
+    }
+
+    #[test]
+    fn bookmark_toggles_and_rejects_non_web_pages() {
+        let mut b = Browser::default();
+        let t = web_tab(&mut b, "https://a.example/", None, 1);
+        assert_eq!(b.toggle_bookmark(&t, 2), Ok(true));
+        assert_eq!(b.bookmarks.len(), 1);
+        assert_eq!(b.bookmarks[0].url, "https://a.example/");
+        assert_eq!(b.toggle_bookmark(&t, 3), Ok(false));
+        assert!(b.bookmarks.is_empty());
+        let blank = b.new_tab(None, None, None, None, 4).unwrap();
+        assert!(b.toggle_bookmark(&blank, 5).is_err());
+        assert!(b.remove_bookmark("nope").is_err());
+    }
+
+    #[test]
+    fn history_skips_temporary_sessions_and_non_web_pages() {
+        let mut b = Browser::default();
+        let normal = web_tab(&mut b, "https://a.example/", None, 1);
+        let temp = web_tab(
+            &mut b,
+            "https://secret.example/",
+            Some(SessionMode::Temporary),
+            2,
+        );
+        b.record_visit(&normal, 10_000);
+        b.record_visit(&temp, 10_000);
+        let blank = b.new_tab(None, None, None, None, 3).unwrap();
+        b.record_visit(&blank, 10_000);
+        assert_eq!(
+            b.history.len(),
+            1,
+            "temporary and blank tabs must not be recorded"
+        );
+        assert_eq!(b.history[0].url, "https://a.example/");
+    }
+
+    #[test]
+    fn reload_within_a_minute_is_not_a_new_visit_and_cap_holds() {
+        let mut b = Browser::default();
+        let t = web_tab(&mut b, "https://a.example/", None, 1);
+        b.record_visit(&t, 100_000);
+        b.record_visit(&t, 120_000);
+        assert_eq!(b.history.len(), 1);
+        b.record_visit(&t, 200_000);
+        assert_eq!(b.history.len(), 2);
+        for i in 0..(HISTORY_MAX + 5) {
+            b.history.insert(
+                0,
+                HistoryEntry {
+                    id: i.to_string(),
+                    url: "https://x.example/".into(),
+                    title: String::new(),
+                    at: 0,
+                },
+            );
+        }
+        b.history.truncate(HISTORY_MAX);
+        assert_eq!(b.history.len(), HISTORY_MAX);
+    }
+
+    #[test]
+    fn clear_history_ranges() {
+        let mut b = Browser::default();
+        let now = 10 * 86_400_000;
+        let h = |at: i64| HistoryEntry {
+            id: at.to_string(),
+            url: "https://a.example/".into(),
+            title: String::new(),
+            at,
+        };
+        b.history = vec![
+            h(now - 1_000),
+            h(now - 5 * 3_600_000),
+            h(now - 2 * 86_400_000),
+        ];
+        b.clear_history(HistoryRange::LastHour, now);
+        assert_eq!(b.history.len(), 2);
+        b.clear_history(HistoryRange::LastDay, now);
+        assert_eq!(b.history.len(), 1);
+        b.clear_history(HistoryRange::All, now);
+        assert!(b.history.is_empty());
+    }
+
+    #[test]
+    fn host_of_handles_ports_credentials_and_ipv6() {
+        assert_eq!(
+            host_of("https://A.Example:8443/x?q#f").as_deref(),
+            Some("a.example")
+        );
+        assert_eq!(
+            host_of("http://user:pw@b.example/").as_deref(),
+            Some("b.example")
+        );
+        assert_eq!(host_of("https://[::1]:8080/").as_deref(), Some("[::1]"));
+        assert_eq!(host_of("about:blank"), None);
+        assert_eq!(host_of("data:text/html,x"), None);
+        assert_eq!(host_of("https:///path"), None);
+    }
+
+    #[test]
+    fn typed_http_is_upgraded_only_when_enabled() {
+        let mut b = Browser::default();
+        let t = web_tab(&mut b, "https://a.example/", None, 1);
+        b.settings.https_upgrade = true;
+        assert_eq!(
+            b.navigate(&t, "http://plain.example/p", 2).unwrap(),
+            "https://plain.example/p"
+        );
+        b.settings.https_upgrade = false;
+        assert_eq!(
+            b.navigate(&t, "http://plain.example/p", 3).unwrap(),
+            "http://plain.example/p"
+        );
+    }
+
+    #[test]
+    fn site_zoom_stores_non_default_levels_only() {
+        let mut b = Browser::default();
+        b.set_site_zoom("a.example", Some(1.25));
+        assert_eq!(b.site_zoom.get("a.example"), Some(&1.25));
+        b.set_site_zoom("a.example", Some(1.0));
+        assert!(!b.site_zoom.contains_key("a.example"));
+    }
+}
+
+#[cfg(test)]
+mod privacy_rule_tests {
+    use super::*;
+
+    #[test]
+    fn userinfo_is_removed_only_from_the_authority() {
+        assert_eq!(
+            redact_userinfo("https://u:p@a.example/x?q=1"),
+            "https://a.example/x?q=1"
+        );
+        assert_eq!(
+            redact_userinfo("http://a.example/p@th"),
+            "http://a.example/p@th"
+        );
+        assert_eq!(redact_userinfo("https://a.example"), "https://a.example");
+    }
+
+    #[test]
+    fn new_tab_typed_http_is_upgraded_and_temporary_bookmark_refused() {
+        let mut b = Browser::default();
+        let t = b
+            .new_tab(Some("http://plain.example/"), None, None, None, 1)
+            .unwrap();
+        assert_eq!(b.tab(&t).unwrap().url, "https://plain.example/");
+        let tmp = b
+            .new_tab(
+                Some("https://secret.example/"),
+                Some(SessionMode::Temporary),
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+        assert!(b.toggle_bookmark(&tmp, 3).is_err());
+        assert!(b.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn bookmark_stores_redacted_url() {
+        let mut b = Browser::default();
+        let t = b
+            .new_tab(Some("https://u:p@a.example/"), None, None, None, 1)
+            .unwrap();
+        b.set_loading(&t, false);
+        assert_eq!(b.toggle_bookmark(&t, 2), Ok(true));
+        assert_eq!(b.bookmarks[0].url, "https://a.example/");
+        assert_eq!(
+            b.tab(&t).unwrap().url,
+            "https://u:p@a.example/",
+            "live tab keeps its real URL"
+        );
+    }
+
+    #[test]
+    fn https_upgrade_skips_local_lan_and_nondefault_port() {
+        let up = |u: &str| upgrade_https(u.to_string(), true);
+        assert_eq!(up("http://localhost:3000"), "http://localhost:3000");
+        assert_eq!(up("http://127.0.0.1/"), "http://127.0.0.1/");
+        assert_eq!(up("http://192.168.1.5/"), "http://192.168.1.5/");
+        assert_eq!(up("http://10.0.0.2/"), "http://10.0.0.2/");
+        assert_eq!(up("http://172.20.1.1/"), "http://172.20.1.1/");
+        assert_eq!(up("http://router/"), "http://router/", "single-label host");
+        assert_eq!(up("http://nas.local/"), "http://nas.local/");
+        assert_eq!(up("http://[::1]:8080/"), "http://[::1]:8080/");
+        assert_eq!(
+            up("http://example.com:8080/"),
+            "http://example.com:8080/",
+            "non-default port"
+        );
+        assert_eq!(up("http://example.com/"), "https://example.com/");
+        assert_eq!(up("http://example.com:80/"), "https://example.com:80/");
+        assert_eq!(
+            upgrade_https("http://example.com/".into(), false),
+            "http://example.com/"
+        );
+    }
+
+    #[test]
+    fn stored_urls_drop_query_and_fragment() {
+        assert_eq!(
+            stored_url("https://u:p@a.example/reset?token=abc#x"),
+            "https://a.example/reset"
+        );
+        assert_eq!(
+            stored_url("https://a.example/search?q=rust"),
+            "https://a.example/search"
+        );
+    }
+
+    #[test]
+    fn temporary_session_zoom_is_never_persisted() {
+        let mut b = Browser::default();
+        let normal = b
+            .new_tab(Some("https://a.example/"), None, None, None, 1)
+            .unwrap();
+        let tmp = b
+            .new_tab(
+                Some("https://secret.example/"),
+                Some(SessionMode::Temporary),
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+        assert!(b.zoom_persists(&normal));
+        assert!(!b.zoom_persists(&tmp));
+        assert!(!b.zoom_persists("no-such-tab"));
+    }
+}

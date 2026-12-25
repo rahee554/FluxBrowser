@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><style>body{font:15px system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}code,pre{background:#eee;padding:2px 6px}button,input{font:inherit;margin:2px}</style><nav><a href=/>index</a> | <a href=cookie.html>cookie</a> | <a href=storage.html>localStorage</a> | <a href=idb.html>IndexedDB</a> | <a href=login.html>login</a> | <a href=popup.html>popup</a> | <a href=download.html>download</a></nav><h1>IndexedDB</h1><input id=v placeholder=value><button onclick="put()">set</button><button onclick="del()">clear</button>
+<p>idb probe: <code id=c></code></p>
+<script>
+const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('probe-db',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+async function tx(mode,f){const db=await open();return new Promise((res,rej)=>{const t=db.transaction('kv',mode);const q=f(t.objectStore('kv'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}
+async function show(){c.textContent=(await tx('readonly',s=>s.get('probe')))??'(empty)'}
+async function put(){await tx('readwrite',s=>s.put(v.value,'probe'));show()}
+async function del(){await tx('readwrite',s=>s.delete('probe'));show()}
+show()
+</script>

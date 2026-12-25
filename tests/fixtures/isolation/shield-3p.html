@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>third-party cookie probe</title>
+<script>
+  window.tp = 'pending';
+  addEventListener('message', e => { if (e.data && 'tpcookie' in e.data) window.tp = e.data.tpcookie; });
+</script>
+<iframe src="http://localhost:8795/shield-3p-inner.html"></iframe>

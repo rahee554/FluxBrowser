@@ -1,0 +1,151 @@
+# Flux chrome UI design (ui/)
+
+Svelte 5 (runes) + TS + Vite, plain CSS, inline SVG icons (`lib/Icon.svelte`). Build: `cd ui && npm run build` -> `ui/dist` (base `./`).
+Dev in a normal browser: `npm run dev` -> `lib/mock.ts` stands in for Rust when `window.ipc` is undefined.
+
+## Tokens (`src/app.css`, on `:root`)
+Light/dark pairs use `light-dark()`; `color-scheme: light dark` follows the OS, `data-theme="light|dark"` (from `settings.theme`) forces one.
+Surfaces `--bg --surface --surface-2 --surface-3 --raised`; lines `--border --border-strong`; text `--text --text-muted --text-faint`;
+`--accent --accent-soft --danger --warn --dot-neutral --shadow`. Radii `--radius-sm 6px`, `--radius 8px`. Motion `--dur 140ms`, `--ease`
+(all animation/transition collapse under `prefers-reduced-motion`). Sizes `--bar-h 36px --strip-h 30px --sidebar-w 260px`.
+Settings-driven: `--dot-size` (settings.dot_size), `--group-line` (settings.group_line_px, default 2px). Font: Segoe UI Variable / Inter stack, 13px.
+Group colour palette (8): `#5b8def #8b6cf0 #e0699a #e5654f #e8a23a #5bb26a #2fa8a0 #8a93a3` (`PALETTE` in store).
+
+## Signature dot (`Dot.svelte`)
+Colour = group colour, else session colour, else `--dot-neutral`.
+- background: small filled dot (75% opacity)
+- active: filled + 1.5px ring offset 3px
+- loading: spinning ring (partial arc)
+- suspended: hollow ring; unloaded: dotted hollow ring
+- crashed/error: red warning triangle
+
+## Vertical order (top to bottom)
+Tab strip (very top edge, `--bg` surface) -> toolbar (nav + address + session chip, `--surface`, 36px) -> bulk bar (only when >1 selected) -> page area.
+Tabs are floating pills on the strip; the active one is a lighter pill. See Tab strip below.
+
+## Tab strip
+Source: `ui/src/lib/TabStrip.svelte`, `ui/src/lib/DevButton.svelte`.
+
+- **Tabs.** Floating rounded pills (radius 8px, `--radius`) on `--bg`. Hover: a light tint of `--surface`.
+  The active tab is `--surface` (light) or `--surface-3` (dark) with a soft shadow. Selected tabs (ctrl or shift) get an
+  `--accent-soft` fill and a 1.5px accent ring.
+- **Widths.** Normal 240px (shrinks evenly to 56px). Compact 160px. Dots and pinned tabs 38px, icon only.
+- **Groups.** A group is a solid name chip in the group colour (name; the count when collapsed; click toggles collapse)
+  plus one `--group-line` line in the group colour under its label and its tabs. No tinted backgrounds. Collapsed groups
+  hide their tabs except the active one.
+- **Marks on the icon** (the favicon's corner):
+  - Account colour: a small dot at the bottom right. Only for accounts other than the main one, and only with Separate
+    accounts on (Developer Mode).
+  - Network conditions active: a `--warn` dot at the top right. Device emulation active: an `--accent` dot. When both are on,
+    the network dot shows. Both need Developer Mode.
+- **Dev button.** Only in Developer Mode, in the tab strip. It opens a panel with:
+  - quick tools: DevTools, Device, Dock and Sidebar. A tool shows only when its switch is on (Sidebar always);
+  - one switch per Developer Mode feature (`FEATURES` in `ui/src/lib/edition.ts`);
+  - a switch that turns Developer Mode off;
+  - a link to Settings > Developer.
+
+  The button reads "Dev". While an agent is working it reads "Agent" with a pulsing dot. With agent control on and no
+  agent working, it shows a steady dot.
+Selection: ctrl toggles, shift ranges; >1 selected shows the bulk bar (close w/ undo toast, reload, group, suspend, wake, pin, duplicate, navigate all w/ confirm).
+DnD: HTML5; drop on a tab = `move_tab {index, group_id: target.group_id}`, drop on group label = end of group, drop on empty strip = end (group unchanged).
+`index` = final position within `state.tabs` (global array) after removing the dragged tab and inserting it before/after the target.
+Keyboard: arrows/Home/End move focus, Enter/Space activate, Delete closes. Tabs are `role=tab` with `aria-label` "title, session X, state".
+
+## Layout and overlay protocol (IPC.md)
+Chrome covers the whole window and is fully opaque: `html/body` and the page-area element paint `--bg`. Native page webviews are separate child HWNDs stacked
+above the chrome view, so no transparency is needed (it would only expose the desktop). The page-area element is blank unless the active tab has no live
+webview: suspended/unloaded shows a centred "Tab suspended — click to wake" (`wake_tabs`), crashed/error "Tab crashed — reload" (`reload_tabs`).
+`index.html` carries a CSP meta: `default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'`.
+- `layout`: `<main class="page">` measured via ResizeObserver + window resize + sidebar/focus/bulk-bar changes; sends logical-px insets
+  `{top,left,right,bottom}` only when the values change. Sent right after mount, then `ready` precedes it.
+- `overlay`: ref-counted (`acquireOverlay/releaseOverlay`, `useOverlay(() => open)`); `open:true` on first holder, `false` when the last releases.
+  Holders: menus/submenus, dialogs, quick switcher, find bar, address-bar suggestions, tab tooltip, toasts.
+- Sidebar and bulk bar are chrome layout (they shrink the page area), not overlays.
+- Focus mode: bars and sidebar hidden, a 6px strip remains (click or Esc exits; shortcut `focus_mode` toggles).
+
+## Shortcuts handled
+From Rust `{type:"shortcut"}`: `focus_address`, `search_tabs`, `find`, `toggle_sidebar`, `focus_mode`. When the chrome has focus:
+Ctrl+L, Ctrl+Shift+A, Ctrl+F, Ctrl+B, Ctrl+T, Ctrl+Shift+T, Ctrl+W, Esc.
+
+## Files
+`App.svelte` (shell, layout, IPC receive), `lib/`: `ipc.svelte.ts`, `store.svelte.ts`, `ui.svelte.ts`, `actions.ts`, `mock.ts`, `types.ts`, `TopBar`, `AddressBar`,
+`TabStrip`, `BulkBar`, `Sidebar`, `Menu`/`MenuList`, `Dialog`, `QuickSwitcher`, `FindBar`, `Toasts`, `Dot`, `Icon`.
+
+## Fix round 1 notes
+Tokens: light `--bg #e9e9ed / --surface #fff`, dark `#121316 / #1f2025`; `--text-faint` AA (#6e707a / #8a8c95); `accent-color` set; thin themed scrollbars.
+Tabs: min width 112 (normal) / 88 (compact); close button absolute, only on hover/focus/active; edge-fade mask on overflow, "+" stays right, focus/active scrolls into view.
+Active tab: `inset 0 2px 0 accent`. Selected: soft fill + inset 1px accent ring; group line z-index above. Focus ring is an outline on `.in`.
+Dots: min 8px, 1px halo; suspended = hollow ring, unloaded = dotted ring, background = 70% solid. Group label in dots mode = 6px group-coloured dot.
+Tooltip: 700ms (300 dots); warm (1.5s after last) shows instantly; hides on scroll/mousedown.
+Bulk bar: surface-2, 3px accent left border, slides in; selection clears after group/move/pin/reload/suspend/wake/duplicate/close.
+Sidebar: sessions list max 30vh; Settings is sticky at the bottom (max 45vh); empty groups dimmed; temp sessions get a dashed TEMP badge.
+Menus reserve a 16px icon slot. Quick switcher rows: hostname + group dot/name. Dialog: focus trap, `.app` inert while open, focus restored, first palette colour preselected, selected swatch ring uses `--text`.
+
+## Frameless layout (round 2)
+Top row = tab strip: sidebar toggle (far left), tabs + "+", empty drag area (mousedown button 0 -> `window drag`; double-click -> `window toggle_maximize`), then
+46px-wide minimize / maximize-restore (icon from `state.window?.maximized`, may be undefined) / close (red hover) buttons. Nav row: back/forward/reload, left-aligned
+address bar (max 780px), spacer, session chip, devtools (dev), menu. Settings is a centred modal (`Settings.svelte`, sections Appearance/Tabs/Sessions/Performance/Privacy/Developer),
+opened from menu -> Settings or Ctrl+, (shortcut action `settings`); overlay ref-counted, `.app` inert while open. Sidebar keeps Workspaces, Groups, Sessions, Tabs, Recently closed.
+
+## Round 2
+- Tab width is layout-only (flex 0 1 180px); the close button is absolute and the title fades under it via mask on hover/focus/active (no padding/width change).
+- Tab strip: 16px logo mark left of sidebar toggle; empty drag area (>=40px) before window controls; tabs scroll.
+- confirm_external renders a dialog (Open -> open_external {id,url}). Settings > Developer has an Agent control switch; About section with tagline. No-tabs start screen with logo, buttons, shortcut hints.
+
+## Developer dock (Phase 10)
+Toggle: nav-row `<>` button (left-click; right-click menu has "Open native DevTools"), Ctrl+Shift+E, Rust shortcut `toggle_dock`. `DevDock.svelte` is chrome layout (not an overlay): bottom (default) or right,
+resized by the grip (pointer drag or arrow keys, `role=separator`), size/pos/open persisted in localStorage (`dl.dock.*`). The page area shrinks, so the existing ResizeObserver sends `layout` insets on every resize.
+Tabs: Request rules (inline editor, up/down reorder), Conditions (preset segmented, disable cache, UA presets; warn dot on tab strip + dock tab via `Tab.net_conditions_active`), Cookies (masked until reveal, add/edit/delete).
+The dock has no Network or Console panel. Those were removed (OD-017: use what WebView2 provides). The dock button "Open DevTools" runs the `devtools` shortcut, which opens WebView2's own DevTools (Elements, Network, Console). F12 opens it too (`platform.rs`).
+Developer Mode only: the dock and its code load only when Developer Mode is on (see CLAUDE.md product rules; `Settings::effective()`).
+Contract gaps: no rule-reorder command (UI re-appends via delete+upsert), conditions are write-only.
+
+Session settings (`SessionDialog.svelte`, opened from the sidebar Sessions row gear button or right-click): name, colour, User-Agent (presets + custom), proxy
+(validated client-side like Rust, `netopts.ts`), saved with `update_session` (null clears). Sidebar rows show `UA` / globe+host badges; the session chip tooltip lists them.
+Settings -> Privacy has the global proxy ("Applies after restart") via `set_settings {proxy}`.
+
+## Drag URL to tab, and shortcuts
+
+- Drag the address bar's site (lock/globe) icon, or selected address text, to produce `text/uri-list` + `text/plain`. Drop on a tab: `navigate` + `activate_tab`. Drop on empty strip: new tab (default mode). Drop on "+": same session; on ring-plus: new isolated session. Internal tab reorders use the `application/x-flux-tab` MIME and are ignored by the URL handlers. Dropped text is accepted only if http(s)/about or plain search text (`lib/drop.ts`); Rust re-validates.
+- Limitation: page content lives in native child webviews, so drags starting inside a page do not reach the chrome; only drags from the chrome itself or from other apps over the tab strip work.
+- All shortcuts live in `lib/shortcuts.ts` (one table: key handler, cheat-sheet dialog `Ctrl+/`, menu/tooltip hints). F6 only cycles address -> tabs -> blur; it cannot focus the native page.
+
+## Round 3: shields, session I/O, device mode
+
+- **Shields**: shield button right of the address bar (badge = blocked on this page, hidden at 0 or when shields are down). Popover: per-site switch (`shield_site`), page/total counts, link to Settings > Privacy & Shields. Session dialog has a Follow global / Always on / Always off override (`shield_session`).
+- **Settings**: "Privacy & Shields" (global switch, cosmetic, filter lists with rules/updated/error + Update now, privacy toggles; restart note on third-party cookies, WebRTC warning). "Network" holds proxy and the default User-Agent for all tabs.
+- **Session I/O**: sidebar session row "..." menu (settings, export session, cookies.txt/JSON export, import cookies) and an import icon in the Sessions header. Export dialog: passphrase + confirm with strength hint, "Export unencrypted" with a red credential warning. Flow: dialog, then `pick_file`, then `session_export`; results arrive as toasts.
+- **Device mode**: Ctrl+Shift+M or the phone button toggles a slim toolbar under the nav row (preset, custom WxH/DPR/mobile, rotate; X turns emulation off). Targets the active tab, or the tabs chosen via the tab menu / bulk bar "Emulate device...". Emulated tabs show a small accent dot.
+- **User-Agent**: tab menu and bulk bar "Set User-Agent..." (scope tabs).
+- **URL drop**: the outer ~22px of a tab shows the insertion marker; dropping there opens a new tab (new_tab, then move_tab once its id appears). The middle still navigates that tab.
+
+## One build and start page (r4)
+- One UI build: `npm run build` writes `ui/dist`. There is no `VITE_EDITION` and no `DEV` flag (OD-021). Developer Mode UI (dock, device bar, UA, per-account proxy, cookies IO, DevTools, dev shortcuts, Dev menu) is shown or hidden by the runtime switches from Rust state. Status of this change: IN_PROGRESS.
+- General copy says "account" (`acct`/`Acct` helpers); dev keeps "session".
+- Settings, Shortcuts and Account dialogs are lazy chunks. The mock backend is a lazy chunk too (`mock.impl.ts`).
+- Start page: see Round 5 below (replaces the earlier layout).
+
+## Round 5: start page, errors, downloads, notifications (2026-12-25)
+
+Status of each item is in [FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md) and [REGISTRY.md](tasks/REGISTRY.md), not here.
+
+- **Start page** (`StartPage.svelte`): search box; bookmarks and most-visited tiles (on by default); recently closed (off by default; hidden in private tabs); clock (off by default; ticks once a minute, only while shown). Look: wallpapers, two-colour gradients and solid colours (`background.ts`), or your own picture with a darken slider (`Customise.svelte`).
+- **Accent colour** (`theme.ts` `ACCENTS`): eight presets (Blue is the default) and a custom colour.
+- **Error pages** (`ErrorPage.svelte`): offline and connection errors are drawn by the browser with a retry. With reduced motion the animation is hidden.
+- **Site permissions** (`SitePermissions.svelte`, Settings): lists the choices WebView2 saved and lets you change or forget them. See [IPC.md](IPC.md) `permissions`.
+- **Downloads button** (`DownloadsButton.svelte`): progress in the top bar, and a list of the downloads of this run (kept in memory, see `downloads.rs`).
+- **Glass notifications** (`Toasts.svelte`): in-app messages use a blurred background.
+- **Tab animation** (`TabStrip.svelte`): tabs animate on open and close. Off with reduced motion (`prefers-reduced-motion`).
+- **Alt+Enter** (`AddressBar.svelte`): opens the typed address in a new tab.
+- **Website notifications**: shown as Windows toasts (`notify.rs`). A click opens or focuses the site's tab (`app.rs` `NotificationClicked`).
+- Settings -> Performance: Memory saver (on/off, balanced/max) and Cache (smart clean, keep newer than, size cap, CacheStorage trim) with "Cache in use" / "Freed so far" from `metrics`.
+
+## Overlay freeze-frame, tab strip (r5)
+- Overlay: on `overlay open` Rust captures the visible page (CapturePreview JPEG, served at `snapshot/<n>`), sends `page_snapshot {n}`; the UI paints it in `<main class="page">` and sends `overlay_commit`, and only then is the native view hidden (UI fallback 150ms). On close the view returns first, the image is dropped ~120ms later. Tab tooltips no longer use the overlay (one row, under the tab).
+- Tabs: the Chrome-like shapes of this round were replaced by floating pills. See Tab strip above.
+- Loading: `Ev::Load(started)` is now also sent from NavigationStarting (wry's Started is ContentLoading = first response bytes, so slow servers showed no spinner).
+
+## Liquid glass (UI-4)
+- `Settings.glass` (default on). `State.glass_on` says whether Windows draws the acrylic backdrop; the UI then sets `data-glass` on the root. The tokens are in `app.css` under `:root[data-glass]`.
+- Over a page, the native window is cut without smoothing. `ipc.svelte.ts` therefore sends `behind`, shows the picture (`/behind/<n>`) under the popup, and makes the hole 2 px larger, so CSS smooths the edge. The picture is renewed every second while something is open, and dropped after that.
+- A popup over a page (`.cut`) has no outer shadow: it would end at the hole as a dark rim.

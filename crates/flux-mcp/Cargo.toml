@@ -1,0 +1,10 @@
+[package]
+name = "flux-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "MCP server that lets AI agents drive Flux Browser"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rahee554/FluxBrowser"
+
+[dependencies]
+serde_json = "1"

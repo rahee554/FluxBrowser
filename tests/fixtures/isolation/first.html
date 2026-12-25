@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pending</title>
+<script>
+// e2e_net: records what was in effect at the page's very first request.
+window.__ua0 = navigator.userAgent;
+fetch('/api/json?from=first').then(() => { document.title = 'ok'; }, () => { document.title = 'blocked'; });
+</script>

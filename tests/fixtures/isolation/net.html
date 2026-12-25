@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Net fixture</title>
+<h1>Net fixture</h1>
+<input id="name" aria-label="Name">
+<button id="go" onclick="document.getElementById('out').textContent='clicked';fetch('/api/json?from=button')">Go</button>
+<div id="out">idle</div>
+<div id="res"></div>
+<script>
+document.cookie = 'fx=1; Path=/';
+console.log('hello-console');
+fetch('/api/json?from=load').then(r => r.text()).then(t => { document.getElementById('res').textContent = t; });
+</script>

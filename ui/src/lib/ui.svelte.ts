@@ -1,0 +1,104 @@
+import type { Download } from "./types";
+
+export interface MenuItem {
+  label?: string; icon?: string; sep?: boolean; danger?: boolean; disabled?: boolean;
+  /** A tick that can be on or off: the row is announced as a checkbox. */
+  checked?: boolean; swatch?: string; hint?: string; sub?: MenuItem[]; run?: () => void;
+}
+export interface DialogSpec {
+  title: string; message?: string; input?: { value: string; placeholder?: string };
+  colors?: string; ua?: boolean; confirm: string; danger?: boolean; onOk: (value: string, color: string) => void;
+}
+type Act = { label: string; run: () => void };
+/** `dl` = a running download whose progress the message shows; `open` = what a click on the message does; `also` = second button. */
+interface ToastMore { title?: string; icon?: string; dl?: number; file?: boolean; open?: () => void; also?: Act; ms?: number }
+export interface Toast extends ToastMore { id: number; level: "info" | "error"; text: string; count?: number; action?: Act }
+
+const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+
+export const ui = $state({
+  sidebar: ls("dl.sidebar", "0") === "1", // drawn only in Developer Mode
+  focus: false,
+  menu: null as null | { x: number; y: number; items: MenuItem[]; opener: HTMLElement | null },
+  dialog: null as null | DialogSpec,
+  switcher: false,
+  /** Bookmarks and history panel: which tab is open, or null when closed. */
+  library: null as null | "bookmarks" | "history",
+  find: false,
+  /** Bumped to look for the next (+1) or previous (-1) match while the find bar is open. */
+  findStep: { n: 0, dir: 1 as 1 | -1 },
+  findHit: { index: 0, count: 0 },
+  downloads: false,
+  clearData: false,
+  selection: [] as string[],
+  toasts: [] as Toast[],
+  /** Saved site permissions, asked for when Settings shows them. */
+  permissions: null as import("./types").SitePermission[] | null,
+  focusAddress: 0,      // not 0: asked for; the address bar sets it back
+  tasks: false,         // task manager (lazy chunk)
+  memChip: ls("dl.memchip", "0") === "1",
+  sessionEdit: null as string | null,
+  shortcuts: false,
+  addressClear: false,
+  sessionIO: null as null | { mode: "export"; id: string } | { mode: "import"; path: string },
+  shieldPop: false,
+  settingsSec: null as string | null,
+  device: false,        // device toolbar visible
+  deviceIds: [] as string[], // explicit emulation targets (empty = active tab)
+});
+
+export function toggleSidebar(v = !ui.sidebar) {
+  ui.sidebar = v;
+  try { localStorage.setItem("dl.sidebar", v ? "1" : "0"); } catch { /* ignore */ }
+}
+
+export function openMenu(items: MenuItem[], x: number, y: number) {
+  ui.menu = { x, y, items, opener: document.activeElement as HTMLElement | null };
+}
+export function menuAt(el: Element, items: MenuItem[]) {
+  const r = el.getBoundingClientRect();
+  // The same button closes its own menu.
+  if (el === lastOpener && Date.now() - closedAt < 250) return;
+  lastOpener = el;
+  openMenu(items, r.left, r.bottom + 4);
+}
+let lastOpener: Element | null = null, closedAt = 0;
+export const closeMenu = () => { if (ui.menu) { ui.menu = null; closedAt = Date.now(); } };
+export const confirmDialog = (d: DialogSpec) => { ui.dialog = d; };
+
+let tid = 0;
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
+export function dismissToast(id: number) {
+  clearTimeout(timers.get(id)); timers.delete(id);
+  ui.toasts = ui.toasts.filter((t) => t.id !== id);
+}
+const arm = (id: number, ms: number) => {
+  clearTimeout(timers.get(id));
+  timers.set(id, setTimeout(() => dismissToast(id), ms));
+};
+export function toast(text: string, level: "info" | "error" = "info", action?: Act, more: ToastMore = {}) {
+  const dup = !action && !more.dl && ui.toasts.find((t) => t.text === text && t.level === level && !t.action);
+  if (dup) { dup.count = (dup.count ?? 1) + 1; if (level !== "error") arm(dup.id, 4000); return dup.id; }
+  const id = ++tid;
+  ui.toasts.push({ id, level, text, action, ...more });
+  while (ui.toasts.length > 3) dismissToast(ui.toasts[0].id);
+  // An error stays until it is dismissed; the rest leave on their own.
+  if (level !== "error") arm(id, more.ms ?? (action ? 7000 : 4000));
+  return id;
+}
+
+/** While the pointer or the keyboard is on a toast it does not leave. */
+export function holdToasts(hold: boolean) {
+  for (const t of ui.toasts) if (t.level !== "error") hold ? clearTimeout(timers.get(t.id)) : arm(t.id, 3000);
+}
+
+/** Files downloaded since start (newest first), pushed by Rust. `seen` = the newest one the open panel has shown. */
+export const dl = $state<{ items: Download[]; seen: number }>({ items: [], seen: 0 });
+
+/** Latest `processes` sample while the task manager is open. */
+export const procs = $state<{ p: import("./types").Processes | null }>({ p: null });
+export function setMemChip(v: boolean) {
+  ui.memChip = v;
+  try { localStorage.setItem("dl.memchip", v ? "1" : "0"); } catch { /* ignore */ }
+}
+

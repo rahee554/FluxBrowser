@@ -1,0 +1,156 @@
+# Chrome extensions
+
+The public browser and Developer Mode both install Chrome extensions (MV3 and MV2; a future runtime may drop MV2).
+"Load unpacked" is a Developer Mode feature (runtime gate, see Security). Code: `apps/desktop/src/ext/*` (CRX, manifest, registry, WebView2 calls) and
+`apps/desktop/src/app/extcmd.rs` (IPC, popup, sync). UI: `ui/src/lib/Ext*.svelte` (the manager and review dialog are lazy chunks).
+
+## How it works
+
+- WebView2 extensions are per profile. Every view is created with `with_browser_extensions_enabled(true)` (chrome,
+  pages, popups; an environment option, so all views of a data dir must agree).
+- The registry lives in SQLite (`app_state` key `extensions`, JSON): id, name, version, icon, popup/options path, source
+  (`store` / `file` / `unpacked`), global `enabled`, `pinned`, `off_sessions` (per-account off), `applied`
+  (profile -> installed version), compat level and reasons, permissions.
+- **Sync:** when a profile gets its first live view (new account, first use after start) and after any registry change,
+  `ICoreWebView2Profile7::GetBrowserExtensions` is compared with the registry: missing ones are added
+  (`AddBrowserExtension`), changed versions are removed and re-added, `Enable(bool)` follows global + per-account state.
+  Extensions we never installed (Edge built-ins) are never touched. Removed extensions are not added back to any profile
+  (`ext_resync` skips `removed`, `extcmd.rs`). Removal keeps a tombstone until every profile that had
+  it has dropped it. A tab that started loading before its extension attached is reloaded once.
+- **Files:** `<data root>\extensions\<id>\<version>\` (store/file) or the user's own folder (unpacked, never deleted).
+  Old versions are pruned when no profile still uses them.
+- **Ids:** CRX installs write the signing key into `manifest.json` as `"key"`, so WebView2 uses the Web Store id. Unpacked
+  folders without a key get Chromium's path-derived id (SHA-256 of the UTF-16LE absolute path).
+- **Worker wrapper** (`ext/worker.rs`, called from `ext/mod.rs` `prepare` after the signature check): an installed package
+  (store, CRX or zip) with an MV3 background service worker gets two files, `dotlane-worker.js` and `dotlane-compat.js`, next
+  to the worker. The wrapper imports the original worker and does two things: `tabs.query` and `windows.*` answer as in a
+  one-window browser (`popup` windows report as `normal`), and a toolbar click on an extension with no popup reaches
+  `action.onClicked`. `tabs.create`, `tabs.duplicate` and `windows.create`
+  (own pages) return the tab Flux opened, and the extension can open its own pages (next point). The wrapper has no channel to Rust and does not replace an existing file. Unpacked extensions are left
+  as they are. Only new installs and updates get the wrapper; an installed extension keeps its old files until updated.
+- **Extension pages as tabs.** A website must not be able to open `chrome-extension://` pages, but WebView2 names the
+  website in front as the opener when a *worker* calls `tabs.create`. So:
+  - a page of an extension may open pages of the same extension (`platform.rs` `hook_ext_pages`, `same_extension`);
+  - a worker's request carries `#dotlane=<key>`, a random key made at each install (`Ext.page_key`). Rust compares it
+    (`worker.rs` `own_page`), removes it, and opens the clean address. It is never logged or sent to the UI;
+  - no key is written when `web_accessible_resources` lets a website read the wrapper (for example `*` or `*.js`): then
+    worker-opened pages stay blocked for that extension;
+  - at most 3 pages in 5 seconds per tab, and none in an account where the extension is off.
+  Not tested: whether another extension with the `tabs` permission can see the address before Rust removes the key.
+
+## Install sources
+
+On a store page, use **Add to Flux** in the address bar. The store's own "Add to Chrome" button has no installer
+behind it in WebView2, so `STORE_JS` (`ext/mod.rs`, store pages only) ends the call at once and points to Flux's button.
+Package downloads show in the downloads button with progress and can be cancelled.
+
+1. Chrome Web Store link or 32-letter id. Downloads
+   `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=<runtime major>.0.0.0&acceptformat=crx2,crx3&x=id%3D<id>%26uc`.
+   **This endpoint is unofficial** (Chromium's own update protocol). Google can change or block it. Downloads come from the
+   app itself, through the global proxy (`fetch.rs`), HTTPS only. With a SOCKS global proxy the download stops with an
+   error; it never goes direct.
+2. Local `.crx` or `.zip` (file dialog).
+3. Developer Mode only: unpacked folder.
+
+Every install ends in a review dialog (`State.ext_prompt`: permissions, host access, compat level and reasons). Nothing is
+installed without a click. A silent update needs all of: both versions from the store, a newer version, and no new permission
+or host (`silent_update`, `extcmd.rs`). Otherwise the same dialog appears.
+
+## Verification and limits
+
+- CRX3 only. The header is parsed by a tiny protobuf reader. An RSA PKCS#1 v1.5 / SHA-256 proof is accepted only if
+  `sha256(public_key)[..16] == crx_id` and the signature over `"CRX3 SignedData\0" || len || signed_header_data || zip`
+  verifies. The id must also equal the requested Web Store id. CRX2 (SHA-1) and ECDSA-only CRX3 are refused. The Web Store
+  publisher proof is not checked (it needs Google's key).
+- Unzip: `enclosed_name` (no `..`, no absolute path), names with `:` rejected, at most 25 000 files (`crx.rs` `MAX_FILES`) and 200 MB inflated,
+  counted on actual bytes. No links are created.
+- Manifest version strings are limited to digits and dots (they become folder names).
+- Download cap 150 MB. Update checks use the `updatecheck` XML (no full download when nothing is new), at most daily per
+  extension, and on "Check for updates".
+
+## Compatibility levels
+
+Computed from the manifest at install time and shown in the UI (badge + reasons). Source: `Manifest::compat`.
+
+| Level | Triggers |
+|---|---|
+| Full | Nothing below. May still carry a note: toolbar counts not shown, notification clicks untested, DevTools panels need Developer Mode. |
+| Partial | `activeTab` with no host access, toolbar button without a popup, `tabGroups`, `oauth2`, `chrome_url_overrides`, `omnibox`, `commands`, `nativeMessaging`, `bookmarks`, `sessions`, `downloads`, `tabCapture`. |
+| Limited | `userScripts`, side panel, nothing runnable. |
+
+## What works and what does not (2026-12-25)
+
+Measured on WebView2 159: [research/extension-compat-2026-12.md](research/extension-compat-2026-12.md). To the
+extension system every Flux view is one tab in its own window of type `popup`.
+
+| Works | Note |
+|---|---|
+| Tab and window queries, messaging, scripting, content scripts, storage, service worker | Only live views of the same account are listed. MV3 installs get the worker wrapper (see How it works). The two tables below predate it; the notes say where it changes a row. |
+| declarativeNetRequest, webRequest (blocking only in MV2), cookies | |
+| Context-menu items, notifications | Notification clicks are untested. |
+| `action.onClicked` for an extension without a popup (MV3 installs) | Worker wrapper. Picture-in-Picture click verified live 2026-12-25. |
+| DevTools panels | Developer Mode. |
+| `tabs.create`, `tabs.update`, `tabs.remove` from a worker (MV3 installs) | Verified live 2026-12-25 with a test extension: real tab id returned, update and remove act on Flux's tab. |
+| Extension pages opened by a worker, a popup or an extension page (welcome, options) | MV3 installs; see How it works. Unpacked and older installs: from a popup or an extension page only. |
+| MV2 | |
+
+| Does not work | Why |
+|---|---|
+| Userscript managers | `chrome.userScripts` is absent and could not be switched on. |
+| Toolbar badge, per-tab icon | Flux draws the toolbar and does not show them. |
+| `activeTab` without host access | Nothing grants it. |
+| Google-account sign-in (`identity.getAuthToken`) | Refused by the engine. |
+| Tab groups; `windows.*` as normal windows | Every native window is a `popup`. For MV3 installs with the worker wrapper, `windows.*` reports `normal`; real tab groups are still not available. |
+| Side panel, omnibox keywords, new-tab override | No Flux UI is wired to them. |
+| `tabs.duplicate` from an extension page or popup (stray window) | Only the worker wrapper replaces it. |
+| Bookmarks and history APIs | They work on the WebView2 profile's data, not Flux's. |
+
+Unverified: native-messaging round trip, keyboard shortcuts, anything behind a sign-in.
+
+Popups ask for "the active tab" and would find themselves, so `POPUP_JS` (`ext/mod.rs`, popups only, no native
+bridge) answers with the page the user was on, and turns `openOptionsPage` into a tab. The measurements above predate
+this shim; it has not been re-measured.
+
+## UI
+
+- Toolbar: puzzle button (menu of all extensions + Manage) and one icon per pinned extension, right of the Shields button.
+  Right-click an icon for Options / Unpin.
+- Click an extension with a popup: `chrome-extension://<id>/<popup>` loads out of sight in a spare view and is then shown
+  at its measured size (800x600 max), in the **same environment and profile as the active tab**, so it talks to that
+  account's own extension instance. It closes on focus loss, Esc, resize or switching to another account's tab. Extensions
+  without a popup open their options page. Options pages open as a normal tab of the active account (`allowed_nav` accepts
+  `chrome-extension://<32 a-p>/...` only).
+- Settings -> Extensions: add by link/id, install from file, (dev) load unpacked, check for updates; per extension: on/off,
+  show in toolbar, per-account switches, compat details, options, remove.
+
+## Security
+
+- Extension pages and popups are untrusted web content: no IPC handler, no Flux bridge, popup navigation pinned to its
+  own `chrome-extension://<id>/` origin (everything else goes to a tab of the account or is dropped).
+- Extension data is per profile, so accounts stay isolated; the popup is created inside the active tab's profile.
+- Never auto-installs; the review dialog is shown for every new install.
+- `ext_confirm` uses the field `key`, not `token`: the automation API reserves `token` for its own auth.
+- `ext_load_unpacked` is in the protocol but refused unless Developer Mode is on. The gate is `Settings::effective()` in
+  `ipc.rs`; a refused command is logged by name only.
+
+## Live check (2026-12-25)
+
+Run in the real app (one build; Developer Mode items need the switch on) as noted in [CHANGELOG.md](../CHANGELOG.md). Status is in
+[REGISTRY.md](tasks/REGISTRY.md) (EXT-3, EXT-4, EXT-8).
+
+- Web Store installs of Dark Reader and uBlock Origin Lite, with progress.
+- Dark Reader popup names the site it is used on.
+- Toolbar click on Picture-in-Picture is delivered to the extension.
+
+Not verified live: native messaging; a click on a Windows notification from an extension.
+
+## Tests
+
+- Unit: `ext::crx` (real CRX3 built and signed in the test with a generated RSA key: valid, tampered, wrong id, CRX2,
+  garbage; zip-slip and NTFS-stream names), `ext::manifest` (compat levels, sanitising), `ext` (store link parsing, version
+  order, path ids, package prepare pins the id), `ipc` (parse/reject), `webviews::allowed_nav`.
+- E2E (dev, `apps/desktop/tests/e2e_ext.rs`): `unpacked_extension_lifecycle` installs `tests/fixtures/ext/test-ext`
+  (content script marker + MV3 service worker + action popup + options page), checks two accounts, per-account off, global off,
+  popup at `chrome-extension://<id>/popup.html`, options tab, remove.
+  `store_ubo_lite_and_dark_reader` (needs internet) installs uBlock Origin Lite and Dark Reader from the Web Store.
+  Run: `cargo test -p flux --test e2e_ext -- --ignored --nocapture --test-threads=1`

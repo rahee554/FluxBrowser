@@ -1,0 +1,800 @@
+//! Smart cache cleaning, memory saver, idle-with-snapshot and the task manager (docs/EDITIONS.md,
+//! docs/MEMORY.md). Everything runs on the UI thread from `tick` (every ~5 s) and from events; only the
+//! folder-size scans and the process sampler use background threads.
+use super::*;
+use crate::ipc::LifeAction;
+use crate::perf::{self, Facts, Pend, Stage};
+use crate::procs;
+use std::{cell::Cell, rc::Rc};
+
+const THUMB_W: u32 = 240;
+
+impl App {
+    /// Called from `tick`.
+    pub(super) fn perf_tick(&mut self, playing: &[String]) {
+        let now = Instant::now();
+        if self
+            .perf
+            .last_scan
+            .is_none_or(|t| now - t >= perf::SCAN_EVERY)
+        {
+            self.perf.last_scan = Some(now);
+            if let Some(root) = self.perf.root.clone() {
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = px.send_event(Ev::CacheSize(perf::cache_size_mb(&root), None));
+                });
+            }
+        }
+        let c = &self.b.settings.cache;
+        if c.smart_clean && now - self.perf.last_trim >= perf::TRIM_EVERY {
+            let keep = c.keep_minutes;
+            self.cache_trim(keep);
+        }
+        // Abandon idles whose page never answered; forget state of closed tabs.
+        let stuck: Vec<String> = self
+            .perf
+            .pending
+            .iter()
+            .filter(|(_, p)| now - p.since >= perf::SNAP_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stuck {
+            self.idle_abort(&id);
+        }
+        self.perf.restore.retain(|_, (_, until)| now < *until);
+        let tabs: Vec<String> = self.b.tabs.iter().map(|t| t.id.clone()).collect();
+        self.perf.saved.retain(|id, _| tabs.contains(id));
+        self.snap_purge();
+        self.cdp_sweep();
+        self.perf.tab_mem.retain(|id, _| tabs.contains(id));
+        self.perf.manual.retain(|id| tabs.contains(id));
+        self.perf.downloads.retain(|id, _| tabs.contains(id));
+        self.perf.retry_after.retain(|_, t| now < *t);
+        // Memory sample for the saver (the task manager runs its own 2 s sampler while open).
+        if !self.perf.tm_on
+            && self
+                .perf
+                .last_sample
+                .is_none_or(|t| now - t >= perf::PRESSURE_EVERY)
+        {
+            self.perf.last_sample = Some(now);
+            procs::once(self.proxy.clone());
+        }
+        self.saver_tick(playing);
+    }
+
+    /// Drop cached files older than `keep_min` minutes from every live profile. Returns how many
+    /// profiles were asked. Only DISK_CACHE (and optionally CACHE_STORAGE) are ever cleared.
+    pub(super) fn cache_trim(&mut self, keep_min: u32) -> usize {
+        let cs = self.b.settings.cache.trim_cachestorage;
+        self.cache_clear(keep_min, cs, false)
+    }
+
+    /// `full` = "Clear cache (keep logins)": everything cached, also for profiles without a live
+    /// view, and a toast with the freed size.
+    fn cache_clear(&mut self, keep_min: u32, cs: bool, full: bool) -> usize {
+        self.perf.last_trim = Instant::now();
+        let end = now_ms() as f64 / 1000.0 - keep_min as f64 * 60.0;
+        // Last known size: walking the cache tree here would block the UI thread.
+        let before = self.perf.cache_mb;
+        let mut live: Vec<String> = self.views.live().map(|(_, p, _)| p.to_string()).collect();
+        live.sort();
+        live.dedup();
+        let views = self.views.one_view_per_profile();
+        let left = Rc::new(Cell::new(views.len()));
+        let finish = {
+            let (px, root) = (self.proxy.clone(), self.perf.root.clone());
+            Rc::new(move || {
+                // Chromium deletes the files shortly after the call completes.
+                let (px, root, live) = (px.clone(), root.clone(), live.clone());
+                std::thread::spawn(move || {
+                    let Some(root) = root else { return };
+                    if full {
+                        perf::clear_dead_caches(&root, &live);
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                    let after = perf::cache_size_mb(&root);
+                    let _ = px.send_event(Ev::CacheSize(after, before));
+                    if full {
+                        let msg = match before {
+                            Some(b) => format!(
+                                "Cache cleared: freed {:.0} MB. Logins are kept.",
+                                (b - after).max(0.0)
+                            ),
+                            None => "Cache cleared. Logins are kept.".to_string(),
+                        };
+                        let _ = px.send_event(Ev::Toast("info", msg));
+                    }
+                });
+            })
+        };
+        let mut n = 0;
+        for v in views {
+            let (done, fin) = (left.clone(), finish.clone());
+            let r = platform::clear_cache(v, cs, end, move |res| {
+                if let Err(e) = res {
+                    tracing::warn!("cache clear failed: {e}");
+                }
+                done.set(done.get() - 1);
+                if done.get() == 0 {
+                    fin();
+                }
+            });
+            match r {
+                Ok(()) => n += 1,
+                Err(e) => {
+                    tracing::warn!("cache clear not started: {e}");
+                    left.set(left.get() - 1);
+                }
+            }
+        }
+        if left.get() == 0 {
+            finish();
+        }
+        tracing::info!("cache clear: {n} profile(s), keep {keep_min} min, full={full}");
+        n
+    }
+
+    pub(super) fn cache_clear_keep_logins(&mut self) {
+        self.cache_clear(0, true, true);
+    }
+
+    pub(super) fn cache_size_event(&mut self, mb: f64, before: Option<f64>) {
+        if let Some(b) = before {
+            self.perf.freed_mb += (b - mb).max(0.0);
+        }
+        self.perf.cache_mb = Some(mb);
+    }
+
+    fn set_stage(&mut self, id: &str, to: Stage) {
+        let Some(v) = self.views.get(id) else { return };
+        let from = self.perf.tabs.get(id).map_or(Stage::Normal, |t| t.1);
+        if from == Stage::Suspended && to != Stage::Suspended {
+            platform::resume(v);
+        }
+        match to {
+            Stage::Normal => platform::set_memory_low(v, false),
+            Stage::Low => platform::set_memory_low(v, true),
+            Stage::Suspended => {
+                platform::set_memory_low(v, true);
+                platform::try_suspend(v);
+            }
+        }
+        if let Some(t) = self.perf.tabs.get_mut(id) {
+            t.1 = to;
+        }
+        self.b.set_saver_state(
+            id,
+            match to {
+                Stage::Normal => TabState::Background,
+                Stage::Low => TabState::Trimmed,
+                Stage::Suspended => TabState::Frozen,
+            },
+        );
+    }
+
+    fn capturing(&self, id: &str) -> bool {
+        self.net.tabs.get(id).is_some_and(|n| n.capture)
+    }
+
+    /// Why this tab must stay as it is (None = may be frozen / put to sleep).
+    fn block(&self, id: &str, playing: &[String]) -> Option<&'static str> {
+        let t = self.b.tab(id)?;
+        perf::block_reason(&Facts {
+            state: t.state,
+            active: self.b.active_tab_id.as_deref() == Some(id),
+            pinned: t.pinned,
+            keep_awake: t.keep_awake,
+            never_host: perf::is_never(&t.url, &self.b.settings.memory_saver.never_freeze),
+            playing: playing.contains(&id.to_string()),
+            capturing: self.capturing(id) || self.net.agent.recent(id),
+            downloading: self.perf.downloads.get(id).is_some_and(|n| *n > 0),
+        })
+    }
+
+    /// Background tabs: LOW after 15 s, TrySuspend after 2 min, idle after 30 min (balanced; max is
+    /// 10 s / 60 s / 10 min). Audio-playing, loading, pinned, keep-awake, downloading and (dev)
+    /// capturing tabs are exempt.
+    fn saver_tick(&mut self, playing: &[String]) {
+        let now = Instant::now();
+        let st = self.b.settings.memory_saver.clone();
+        let timers = st.timers();
+        let idle_s = st.idle_timer();
+        let mut want: Vec<(String, Stage)> = vec![];
+        let mut sleep: Vec<String> = vec![];
+        let live = self.views.ids();
+        for id in &live {
+            if self.perf.pending.contains_key(id) {
+                continue;
+            }
+            let manual = self.perf.manual.contains(id);
+            let exempt = (timers.is_none() && !manual) || self.block(id, playing).is_some();
+            if exempt {
+                if self.perf.tabs.contains_key(id) {
+                    want.push((id.clone(), Stage::Normal));
+                }
+                continue;
+            }
+            let (since, cur) = *self
+                .perf
+                .tabs
+                .entry(id.clone())
+                .or_insert((now, Stage::Normal));
+            let bg = now - since;
+            let to = perf::target_stage(bg, timers.unwrap_or((u32::MAX, u32::MAX)));
+            if (to as u8) > (cur as u8) {
+                want.push((id.clone(), to));
+            }
+            if idle_s.is_some_and(|s| bg >= Duration::from_secs(s as u64))
+                && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
+            {
+                sleep.push(id.clone());
+            }
+        }
+        for (id, to) in want {
+            self.set_stage(&id, to);
+            if to == Stage::Normal {
+                self.perf.tabs.remove(&id);
+                self.perf.manual.remove(&id);
+            }
+        }
+        for id in sleep {
+            let _ = self.idle_begin(&id, playing);
+        }
+        self.perf.tabs.retain(|id, _| live.contains(id));
+    }
+
+    /// After every state change: the active tab must never stay throttled/suspended.
+    pub(super) fn perf_restore_active(&mut self) {
+        self.snap_purge();
+        if let Some(id) = self.b.active_tab_id.clone() {
+            // A sleep in progress is dropped. No hide: the view is the one on screen now, and late
+            // snapshot/thumbnail events are ignored without a pending entry.
+            self.perf.pending.remove(&id);
+            if self.perf.tabs.contains_key(&id) {
+                self.set_stage(&id, Stage::Normal);
+                self.perf.tabs.remove(&id);
+                self.perf.manual.remove(&id);
+            }
+        }
+    }
+
+    /// Settings changed (saver toggled / level changed): back to normal; the next tick re-evaluates.
+    pub(super) fn perf_apply_all(&mut self) {
+        let ids: Vec<String> = self.perf.tabs.keys().cloned().collect();
+        for id in ids {
+            self.set_stage(&id, Stage::Normal);
+        }
+        self.perf.tabs.clear();
+        self.perf.manual.clear();
+    }
+
+    // ---------- idle with snapshot ----------
+
+    /// Start putting a hidden tab to sleep: snapshot script -> thumbnail -> destroy the view.
+    pub(super) fn idle_begin(&mut self, id: &str, playing: &[String]) -> Result<(), String> {
+        if self.perf.pending.contains_key(id) {
+            return Ok(());
+        }
+        if let Some(r) = self.block(id, playing) {
+            return Err(r.to_string());
+        }
+        let Some(v) = self.views.get(id) else {
+            return Err("tab is not loaded".into());
+        };
+        let prev = self.perf.tabs.get(id).map_or(Stage::Normal, |t| t.1);
+        if prev == Stage::Suspended {
+            platform::resume(v); // a frozen page cannot run the snapshot script
+        }
+        let (px, tid) = (self.proxy.clone(), id.to_string());
+        v.evaluate_script_with_callback(perf::SNAP_JS, move |r| {
+            let _ = px.send_event(Ev::Snap(tid.clone(), r));
+        })
+        .map_err(|e| e.to_string())?;
+        self.perf.pending.insert(
+            id.to_string(),
+            Pend {
+                since: Instant::now(),
+                prev,
+                snap: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn snap_purge(&mut self) {
+        let tabs: Vec<&str> = self.b.tabs.iter().map(|t| t.id.as_str()).collect();
+        self.perf.snaps.purge(&self.store, &tabs);
+    }
+
+    fn is_active(&self, id: &str) -> bool {
+        self.b.active_tab_id.as_deref() == Some(id)
+    }
+
+    /// Let a background tab render: full page size, but far outside the window (clipped, never visible).
+    pub(super) fn show_offscreen(&self, id: &str) {
+        let Some(v) = self.views.get(id).filter(|_| !self.is_active(id)) else {
+            return;
+        };
+        let (w, h) = self.views.size;
+        let l = self.views.layout;
+        let _ = v.set_bounds(wry::Rect {
+            position: wry::dpi::LogicalPosition::new(-30000.0, -30000.0).into(),
+            size: wry::dpi::LogicalSize::new(
+                (w - l.left - l.right).max(1.0),
+                (h - l.top - l.bottom).max(1.0),
+            )
+            .into(),
+        });
+        let _ = v.set_visible(true);
+    }
+
+    /// Hide a view that was shown off-screen (thumbnail, agent). Never the active tab's.
+    pub(super) fn hide_offscreen(&self, id: &str) {
+        if let Some(v) = self.views.get(id).filter(|_| !self.is_active(id)) {
+            let _ = v.set_visible(false);
+        }
+    }
+
+    /// Back to where the tab was before an idle attempt; no retry for a while.
+    fn idle_abort(&mut self, id: &str) {
+        if let Some(p) = self.perf.pending.remove(id) {
+            self.hide_offscreen(id);
+            if p.prev == Stage::Suspended && !self.is_active(id) {
+                self.set_stage(id, Stage::Suspended);
+            }
+        }
+        self.perf
+            .retry_after
+            .insert(id.to_string(), Instant::now() + perf::RETRY_AFTER);
+    }
+
+    /// The page answered the snapshot script.
+    pub(super) fn snap_event(&mut self, id: String, raw: String) {
+        if !self.perf.pending.contains_key(&id) {
+            return;
+        }
+        tracing::debug!("snapshot for {id}: {} bytes", raw.len());
+        match perf::snap_parse(&raw) {
+            Err(true) => {
+                tracing::info!("idle skipped for {id}: WebRTC call");
+                self.idle_abort(&id);
+            }
+            Err(false) => {
+                // No usable snapshot: never destroy the page, freeze it at most.
+                tracing::info!("idle snapshot failed for {id}; freezing instead");
+                self.perf.pending.remove(&id);
+                self.freeze_now(&id, false);
+                self.perf
+                    .retry_after
+                    .insert(id.clone(), Instant::now() + perf::RETRY_AFTER);
+            }
+            Ok(snap) => {
+                if let Some(p) = self.perf.pending.get_mut(&id) {
+                    p.snap = Some(snap);
+                }
+                self.capture_thumb(&id);
+            }
+        }
+    }
+
+    fn capture_thumb(&mut self, id: &str) {
+        let Some(v) = self.views.get(id) else {
+            return self.thumb_event(id.to_string(), None);
+        };
+        let path = std::env::temp_dir().join(format!(
+            "dl-thumb-{}-{}.png",
+            std::process::id(),
+            &id[..8.min(id.len())]
+        ));
+        // A hidden view renders nothing, so CapturePreview would never finish. Hidden again in `thumb_event`.
+        self.show_offscreen(id);
+        let (px, tid, p2) = (self.proxy.clone(), id.to_string(), path.clone());
+        let r = platform::capture(v, &path, move |res| {
+            if let Err(e) = &res {
+                tracing::warn!("thumbnail capture failed: {e}");
+            }
+            let _ = px.send_event(Ev::Thumb(tid, res.ok().map(|_| p2.clone())));
+        });
+        if r.is_err() {
+            self.thumb_event(id.to_string(), None);
+        }
+    }
+
+    pub(super) fn thumb_file_event(&mut self, id: String, file: Option<std::path::PathBuf>) {
+        let img = file.and_then(|f| {
+            let t = perf::thumb_data_url(&f, THUMB_W);
+            let _ = std::fs::remove_file(&f);
+            t
+        });
+        self.thumb_event(id, img);
+    }
+
+    /// Thumbnail done (or failed: a sleeping tab without picture is still fine). Persist and destroy.
+    pub(super) fn thumb_event(&mut self, id: String, thumb: Option<String>) {
+        let Some(p) = self.perf.pending.remove(&id) else {
+            return;
+        };
+        self.hide_offscreen(&id);
+        let Some(snap) = p.snap else { return };
+        let hidden = self.b.active_tab_id.as_deref() != Some(&id)
+            && self.b.tab(&id).is_some_and(|t| t.state.is_background());
+        if !hidden {
+            return; // the user came back meanwhile
+        }
+        // Unknown session counts as private: never write what might be private.
+        let private = self
+            .b
+            .tab(&id)
+            .and_then(|t| self.b.session(&t.session_id))
+            .is_none_or(|s| s.temporary);
+        self.perf.snaps.put(&self.store, &id, &snap, private);
+        let mem = self.perf.tab_mem.get(&id).copied().unwrap_or(0.0);
+        self.perf.saved.insert(id.clone(), mem);
+        self.perf.tabs.remove(&id);
+        self.perf.manual.remove(&id);
+        self.b.set_idle(&id, thumb);
+        tracing::info!(
+            "tab {id} idle (snapshot {} bytes, ~{mem:.0} MB freed)",
+            snap.len()
+        );
+        self.finish();
+    }
+
+    /// Manual or fallback freeze: stays frozen even with the saver off.
+    pub(super) fn freeze_now(&mut self, id: &str, manual: bool) {
+        self.perf
+            .tabs
+            .entry(id.to_string())
+            .or_insert((Instant::now(), Stage::Normal));
+        if manual {
+            self.perf.manual.insert(id.to_string());
+        }
+        self.set_stage(id, Stage::Suspended);
+    }
+
+    /// Tick and settings path. Idle tabs go to sleep through the snapshot path (`idle_begin`). Tabs over
+    /// `max_live_webviews` are only frozen (TrySuspend keeps the page), so returning to them never reloads.
+    pub(super) fn sleep_and_freeze(&mut self, playing: &[String]) {
+        let now = now_ms();
+        let idle: Vec<String> = self
+            .b
+            .idle_due(now, playing)
+            .into_iter()
+            .filter(|id| {
+                self.perf
+                    .retry_after
+                    .get(id)
+                    .is_none_or(|t| Instant::now() >= *t)
+            })
+            .collect();
+        // Time-based idle only freezes (the page is kept): destroying it would reload it on return.
+        // Destroying is left to the Max policy's manual free and to a RAM cap.
+        for id in idle {
+            if self.block(&id, playing).is_none() {
+                self.freeze_now(&id, false);
+            }
+        }
+        // Same exemptions as `saver_tick`, or the two would fight: resume, freeze, resume every tick.
+        let saver_on = self.b.settings.memory_saver.timers().is_some();
+        for id in self.b.lru_overflow(now, playing) {
+            if self.block(&id, playing).is_some() {
+                continue;
+            }
+            if !saver_on && !self.perf.manual.contains(&id) {
+                continue;
+            }
+            if self
+                .perf
+                .tabs
+                .get(&id)
+                .is_none_or(|t| t.1 != Stage::Suspended)
+            {
+                self.freeze_now(&id, false);
+            }
+        }
+    }
+
+    /// New views: install the WebRTC/download hooks and queue a stored snapshot for restore.
+    pub(super) fn perf_views_created(&mut self, created: &[(String, String)]) {
+        for (id, _) in created {
+            if let Some(v) = self.views.get(id) {
+                let tab = self.b.tab(id);
+                let sid = tab.map_or("", |t| &t.session_id);
+                let private = self.b.session(sid).is_none_or(|s| s.temporary);
+                procs::hook_view(v, id, private, &self.proxy);
+                if tab.is_some_and(|t| t.muted) {
+                    let _ = platform::set_muted(v, true); // a new view starts with sound
+                }
+                if private {
+                    crate::permissions::private_view(v);
+                } else {
+                    let icon = self.views.data_dir.with_file_name("notify.ico");
+                    crate::notify::hook(v, (id, sid), icon, self.proxy.clone());
+                }
+            }
+            if let Some(s) = self.perf.snaps.get(&self.store, id) {
+                self.perf
+                    .restore
+                    .insert(id.clone(), (s, Instant::now() + Duration::from_secs(90)));
+            }
+            self.perf.saved.remove(id);
+        }
+    }
+
+    /// A page finished loading: put its scroll/form snapshot back if it is the same document.
+    pub(super) fn perf_loaded(&mut self, id: &str, started: bool, url: &str) {
+        if started || url == crate::browser::BLANK || !self.perf.restore.contains_key(id) {
+            return;
+        }
+        let (snap, _) = self.perf.restore.remove(id).expect("checked");
+        self.perf.snaps.remove(&self.store, id);
+        if !perf::same_page(url, &perf::snap_url(&snap)) {
+            return; // redirected somewhere else: do not paste old values into it
+        }
+        if let Some(v) = self.views.get(id) {
+            let _ = v.evaluate_script(&perf::restore_js(&snap));
+        }
+    }
+
+    pub(super) fn download_event(&mut self, id: String, d: i32) {
+        let n = self.perf.downloads.entry(id).or_insert(0);
+        *n = (*n as i32 + d).max(0) as u32;
+    }
+
+    // ---------- commands ----------
+
+    pub(super) fn tab_lifecycle(&mut self, ids: &[String], action: LifeAction) {
+        let playing = self.views.playing();
+        let mut why = None;
+        for id in ids {
+            let Some(t) = self.b.tab(id) else { continue };
+            let title = if t.title.is_empty() {
+                t.url.clone()
+            } else {
+                t.title.clone()
+            };
+            match action {
+                LifeAction::Wake => self.wake_one(id),
+                LifeAction::Idle => {
+                    if let Err(e) = self.idle_begin(id, &playing) {
+                        why.get_or_insert(format!("Not put to sleep ({title}): {e}"));
+                    }
+                }
+                LifeAction::Freeze | LifeAction::Trim => match self.block(id, &playing) {
+                    Some(r) => {
+                        why.get_or_insert(format!("Not changed ({title}): {r}"));
+                    }
+                    None if action == LifeAction::Freeze => self.freeze_now(id, true),
+                    None => {
+                        self.perf
+                            .tabs
+                            .entry(id.clone())
+                            .or_insert((Instant::now(), Stage::Normal));
+                        self.perf.manual.insert(id.clone());
+                        if self.perf.tabs[id].1 == Stage::Normal {
+                            self.set_stage(id, Stage::Low);
+                        }
+                    }
+                },
+            }
+        }
+        if let Some(w) = why {
+            tracing::info!("{w}");
+            self.toast("info", &w);
+        }
+    }
+
+    pub(super) fn wake_one(&mut self, id: &str) {
+        if self.perf.pending.contains_key(id) {
+            self.idle_abort(id);
+        }
+        if self.perf.tabs.contains_key(id) {
+            self.set_stage(id, Stage::Normal);
+            self.perf.tabs.remove(id);
+            self.perf.manual.remove(id);
+        }
+        self.b.wake(&[id.to_string()]);
+    }
+
+    pub(super) fn keep_awake(&mut self, id: &str, on: bool) {
+        self.b.set_keep_awake(id, on);
+        if on && self.perf.tabs.contains_key(id) {
+            self.wake_one(id);
+        }
+    }
+
+    /// Apply the Max policy once: trim + freeze every eligible hidden tab, sleep those idle > 2 min.
+    pub(super) fn free_memory_now(&mut self) {
+        let playing = self.views.playing();
+        let now = now_ms();
+        let mut n = (0, 0);
+        for id in self.views.ids() {
+            if self.block(&id, &playing).is_some() {
+                continue;
+            }
+            let old = self
+                .b
+                .tab(&id)
+                .is_some_and(|t| now - t.last_active_at > 120_000);
+            if old && self.idle_begin(&id, &playing).is_ok() {
+                n.1 += 1;
+            } else {
+                self.freeze_now(&id, true);
+                n.0 += 1;
+            }
+        }
+        tracing::info!("free memory now: froze {}, sleeping {}", n.0, n.1);
+    }
+
+    // ---------- task manager ----------
+
+    pub(super) fn task_manager(&mut self, on: bool) {
+        if on == self.perf.tm_on {
+            return;
+        }
+        self.perf.tm_on = on;
+        if on {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            procs::start(self.proxy.clone(), stop.clone());
+            self.perf.tm_stop = Some(stop);
+        } else if let Some(s) = self.perf.tm_stop.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A native sample arrived: remember it and ask WebView2 which process runs which tab.
+    pub(super) fn sample_event(&mut self, s: procs::Sample) {
+        self.perf.sample = Some(s);
+        if self
+            .perf
+            .map_busy
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.perf.map_busy = Some(Instant::now());
+        let mut seen = std::collections::HashSet::new();
+        let mut views: Vec<&WebView> = vec![];
+        for v in std::iter::once(&self.chrome).chain(self.views.live().map(|(_, _, v)| v)) {
+            if platform::browser_pid(v).is_some_and(|p| seen.insert(p)) {
+                views.push(v);
+            }
+        }
+        let frames: Vec<(String, u32)> = self
+            .views
+            .live()
+            .filter_map(|(id, _, v)| Some((id.to_string(), procs::main_frame_id(v)?)))
+            .collect();
+        let px = self.proxy.clone();
+        procs::query(&views, frames, move |m| {
+            let _ = px.send_event(Ev::ProcMap(m));
+        });
+    }
+
+    pub(super) fn procmap_event(&mut self, map: Vec<procs::ProcInfo>) {
+        self.perf.map = map;
+        self.perf.map_busy = None;
+        let Some(s) = self.perf.sample.clone() else {
+            return;
+        };
+        let tabs: Vec<procs::TabInfo> = self
+            .b
+            .tabs
+            .iter()
+            .map(|t| procs::TabInfo {
+                id: t.id.clone(),
+                title: t.custom_title.clone().unwrap_or_else(|| t.title.clone()),
+                state: serde_json::to_value(t.state)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let (rows, protected) = procs::build_rows(&s, &self.perf.map, &tabs);
+        self.perf.protected = protected;
+        self.perf.rows = rows.clone();
+        for r in rows.iter().filter(|r| r.kind == "tab") {
+            if let Some(ids) = &r.tab_ids {
+                // A shared renderer's total is split evenly: only used for the saved-memory estimate.
+                for id in ids {
+                    self.perf
+                        .tab_mem
+                        .insert(id.clone(), r.mem_mb / ids.len() as f64);
+                }
+            }
+        }
+        if self.perf.tm_on {
+            self.send(&Msg::Processes {
+                sampled_at: s.at_ms,
+                system: procs::Sys {
+                    total_mb: s.total_mb.round(),
+                    avail_mb: s.avail_mb.round(),
+                },
+                rows: &rows,
+                saved_mb_est: self.perf.saved.values().sum::<f64>().round(),
+            });
+        }
+        let app_mb: f64 = rows.iter().map(|r| r.mem_mb).sum();
+        self.pressure_check(app_mb, s.avail_mb, s.total_mb);
+    }
+
+    /// Over the RAM cap or system RAM under 15% free: sleep least recently used eligible tabs (max every 10 s).
+    fn pressure_check(&mut self, app_mb: f64, avail_mb: f64, total_mb: f64) {
+        let now = Instant::now();
+        if self.perf.pressure_after.is_some_and(|t| now < t) {
+            return;
+        }
+        let st = self.b.settings.memory_saver.clone();
+        // The 15% rule belongs to the saver; the user's cap always applies.
+        let (avail, total) = if st.mode == SaverMode::Off {
+            (f64::MAX, 0.0)
+        } else {
+            (avail_mb, total_mb)
+        };
+        let need = perf::need_mb(app_mb, st.ram_cap_mb, avail, total);
+        if need <= 0.0 {
+            return;
+        }
+        let playing = self.views.playing();
+        let cands: Vec<(String, i64, f64)> = self
+            .views
+            .ids()
+            .into_iter()
+            .filter(|id| {
+                self.block(id, &playing).is_none()
+                    && !self
+                        .perf
+                        .tabs
+                        .get(id)
+                        .is_some_and(|t| t.1 == Stage::Suspended)
+                    && !self.perf.pending.contains_key(id)
+                    && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
+            })
+            .filter_map(|id| {
+                let t = self.b.tab(&id)?;
+                let mb = self.perf.tab_mem.get(&id).copied().unwrap_or(0.0).max(50.0);
+                Some((id, t.last_active_at, mb))
+            })
+            .collect();
+        let victims = perf::pick_lru(&cands, need);
+        self.perf.pressure_after = Some(now + perf::pressure_wait(victims.len()));
+        if !victims.is_empty() {
+            tracing::info!(
+                "memory pressure: need ~{need:.0} MB, freezing {} tab(s)",
+                victims.len()
+            );
+        }
+        // Freeze (TrySuspend keeps the page); destroying frees little and never clears the condition.
+        for id in victims {
+            self.freeze_now(&id, false);
+        }
+    }
+
+    /// Automation `processes`: the last sample's rows (empty until the first sample arrives).
+    pub(super) fn procs_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true,
+            "rows": self.perf.rows,
+            "saved_mb_est": self.perf.saved.values().sum::<f64>(),
+            "sampled_at": self.perf.sample.as_ref().map(|s| s.at_ms),
+            "system": self.perf.sample.as_ref().map(|s| procs::Sys { total_mb: s.total_mb, avail_mb: s.avail_mb }),
+        })
+    }
+
+    pub(super) fn end_process(&mut self, pid: u32) {
+        let known = self
+            .perf
+            .sample
+            .as_ref()
+            .is_some_and(|s| s.procs.iter().any(|p| p.pid == pid));
+        if !known || !procs::pid_allowed(pid, &procs::tree_pids(), &self.perf.protected) {
+            return self.toast("error", "That process cannot be ended from here");
+        }
+        match procs::terminate(pid) {
+            Ok(()) => tracing::info!("ended process {pid}"),
+            Err(e) => self.toast("error", &format!("Could not end the process: {e}")),
+        }
+    }
+}

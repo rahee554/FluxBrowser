@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><style>body{font:15px system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}code,pre{background:#eee;padding:2px 6px}button,input{font:inherit;margin:2px}</style><nav><a href=/>index</a> | <a href=cookie.html>cookie</a> | <a href=storage.html>localStorage</a> | <a href=idb.html>IndexedDB</a> | <a href=login.html>login</a> | <a href=popup.html>popup</a> | <a href=download.html>download</a></nav><h1>Cookie</h1><input id=v placeholder=value><button onclick="document.cookie='probe='+encodeURIComponent(v.value)+'; Path=/; Max-Age=86400';show()">set</button>
+<button onclick="document.cookie='probe=; Path=/; Max-Age=0';show()">clear</button>
+<p>document.cookie: <code id=c></code></p><p><a href=/whoami>server-side view (/whoami)</a></p>
+<script>function show(){c.textContent=document.cookie||'(empty)'}show()</script>

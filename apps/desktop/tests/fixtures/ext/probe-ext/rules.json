@@ -1,0 +1,5 @@
+[
+  { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "blocked-static", "resourceTypes": ["xmlhttprequest"] } },
+  { "id": 2, "priority": 1, "action": { "type": "redirect", "redirect": { "url": "http://127.0.0.1:8791/redirected.txt" } }, "condition": { "urlFilter": "redirect-me", "resourceTypes": ["xmlhttprequest"] } },
+  { "id": 3, "priority": 1, "action": { "type": "modifyHeaders", "requestHeaders": [{ "header": "x-probe", "operation": "set", "value": "dnr" }] }, "condition": { "urlFilter": "echo-headers", "resourceTypes": ["xmlhttprequest"] } }
+]
