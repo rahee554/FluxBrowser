@@ -4,11 +4,13 @@ import { ui, toggleSidebar, closeMenu } from "./ui.svelte";
 import { toggleDock } from "./dock.svelte";
 import { dev, feat } from "./edition";
 import type { DeveloperSettings } from "./types";
-import { closeWithUndo, newGroupDialog } from "./actions";
+import { closeWithUndo, groupNow, newGroupDialog } from "./actions";
 
 export interface Shortcut { id: string; label: string; group: string; keys: string[]; /** Needs Developer Mode, or one of its features. */ dev?: true | keyof DeveloperSettings; run: () => void }
 
 const act = () => activeTab(app.s);
+/** The selected tabs, else the one in front. */
+const chosen = () => { const t = act(); return ui.selection.length ? [...ui.selection] : t ? [t.id] : []; };
 const withTab = (f: (id: string) => void) => () => { const t = act(); if (t) f(t.id); };
 
 function moveActive(dir: -1 | 1) {
@@ -34,13 +36,18 @@ function findNext(dir: 1 | -1) {
 
 /** F6: address bar -> active tab -> page -> address bar. */
 function cycleFocus() {
-  const el = document.activeElement as HTMLElement | null;
-  if (el?.getAttribute("aria-label") === "Address bar") document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  const el = document.activeElement as HTMLElement | null, ask = document.querySelector<HTMLElement>(".ask");
+  // A question of the page comes first.
+  if (ask && !ask.contains(el)) ask.querySelector<HTMLElement>(".opt")?.focus();
+  else if (el?.getAttribute("aria-label") === "Address bar") document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
   else if (el?.getAttribute("role") === "tab") { el.blur(); send({ cmd: "focus_page" }); }
   else ui.focusAddress++;
 }
 const openMainMenu = () => document.querySelector<HTMLElement>("#main-menu")?.click();
 const notWeb = (id: string) => !/^https?:/i.test(app.s.tabs.find((t) => t.id === id)?.url ?? "");
+
+/** The zoom panel shows the new size for a moment. */
+function zoom(id: string, step: -1 | 0 | 1) { send({ cmd: "page_zoom", id, step }); if (!notWeb(id)) ui.zoomSeen++; }
 
 /** ONE table: the shortcuts page, menu hints and tooltips read it. The ids match `map_shortcut` in platform.rs, which catches the keys. */
 export const SHORTCUTS: Shortcut[] = [
@@ -59,7 +66,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "mute", label: "Mute or unmute tab", group: "Tabs", keys: ["Ctrl+M"], run: () => { const t = act(); if (t) send({ cmd: "mute_tabs", ids: [t.id], muted: !t.muted }); } },
   { id: "move_left", label: "Move tab left", group: "Tabs", keys: ["Ctrl+Shift+PageUp"], run: () => moveActive(-1) },
   { id: "move_right", label: "Move tab right", group: "Tabs", keys: ["Ctrl+Shift+PageDown"], run: () => moveActive(1) },
-  { id: "new_group", label: "Group selected tabs", group: "Tabs", keys: ["Ctrl+Shift+G"], run: () => { const t = act(); const ids = ui.selection.length ? [...ui.selection] : t ? [t.id] : []; if (ids.length) newGroupDialog(ids); } },
+  { id: "group_tabs", label: "Group or ungroup the selected tabs", group: "Tabs", keys: ["Ctrl+G"], run: () => groupNow(chosen()) },
+  { id: "new_group", label: "Group the selected tabs with a name", group: "Tabs", keys: ["Ctrl+Shift+G"], run: () => { const ids = chosen(); if (ids.length) newGroupDialog(ids); } },
   { id: "back", label: "Back", group: "Navigation", keys: ["Alt+Left"], run: withTab((id) => send({ cmd: "back", id })) },
   { id: "forward", label: "Forward", group: "Navigation", keys: ["Alt+Right"], run: withTab((id) => send({ cmd: "forward", id })) },
   { id: "reload", label: "Reload", group: "Navigation", keys: ["Ctrl+R", "F5"], run: withTab((id) => send({ cmd: "reload", id })) },
@@ -69,14 +77,14 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "focus_search", label: "Search from the address bar", group: "Navigation", keys: ["Ctrl+K", "Ctrl+E"], run: () => { ui.addressClear = true; ui.focusAddress++; } },
   { id: "cycle_focus", label: "Move between address bar, tabs and page", group: "Navigation", keys: ["F6"], run: cycleFocus },
   { id: "find", label: "Find in page", group: "Page", keys: ["Ctrl+F"], run: () => { const t = act(); if (t && !notWeb(t.id)) { ui.find = true; ui.findStep = { n: ui.findStep.n, dir: 1 }; document.querySelector<HTMLInputElement>("#find-text")?.select(); } } },
-  { id: "find_next", label: "Next match", group: "Page", keys: ["F3", "Ctrl+G"], run: () => findNext(1) },
+  { id: "find_next", label: "Next match", group: "Page", keys: ["F3"], run: () => findNext(1) },
   { id: "find_prev", label: "Previous match", group: "Page", keys: ["Shift+F3"], run: () => findNext(-1) },
   { id: "print", label: "Print", group: "Page", keys: ["Ctrl+P"], run: withTab((id) => send({ cmd: "print_page", id })) },
   { id: "save_page", label: "Save page as", group: "Page", keys: ["Ctrl+S"], run: withTab((id) => send({ cmd: "save_page", id })) },
   { id: "view_source", label: "Page source", group: "Page", keys: ["Ctrl+U"], run: withTab((id) => send({ cmd: "view_source", id })) },
-  { id: "zoom_in", label: "Zoom in", group: "Page", keys: ["Ctrl++"], run: withTab((id) => send({ cmd: "page_zoom", id, step: 1 })) },
-  { id: "zoom_out", label: "Zoom out", group: "Page", keys: ["Ctrl+-"], run: withTab((id) => send({ cmd: "page_zoom", id, step: -1 })) },
-  { id: "zoom_reset", label: "Actual size", group: "Page", keys: ["Ctrl+0"], run: withTab((id) => send({ cmd: "page_zoom", id, step: 0 })) },
+  { id: "zoom_in", label: "Zoom in", group: "Page", keys: ["Ctrl++"], run: withTab((id) => zoom(id, 1)) },
+  { id: "zoom_out", label: "Zoom out", group: "Page", keys: ["Ctrl+-"], run: withTab((id) => zoom(id, -1)) },
+  { id: "zoom_reset", label: "Actual size", group: "Page", keys: ["Ctrl+0"], run: withTab((id) => zoom(id, 0)) },
   { id: "bookmark", label: "Bookmark this page", group: "Library", keys: ["Ctrl+D"], run: withTab((id) => send({ cmd: "toggle_bookmark", id })) },
   { id: "bookmarks", label: "Bookmarks", group: "Library", keys: ["Ctrl+Shift+O"], run: () => (ui.library = ui.library === "bookmarks" ? null : "bookmarks") },
   { id: "toggle_bookmarks_bar", label: "Show or hide the bookmarks bar", group: "Library", keys: ["Ctrl+Shift+B"], run: () => send({ cmd: "set_settings", settings: { show_bookmarks_bar: app.s.settings.show_bookmarks_bar === false } }) },
@@ -89,7 +97,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "task_manager", label: "Task manager", group: "Browser", keys: ["Shift+Esc"], run: () => (ui.tasks = !ui.tasks) },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "Browser", keys: ["F1", "Ctrl+/"], run: () => (ui.shortcuts = !ui.shortcuts) },
   { id: "close_window", label: "Close Flux", group: "Browser", keys: ["Ctrl+Shift+W"], run: () => send({ cmd: "window", action: "close" }) },
-  { id: "devtools", label: "DevTools", group: "Developer", dev: "devtools_shortcut", keys: ["F12", "Ctrl+Shift+I"], run: withTab((id) => send({ cmd: "devtools", id })) },
+  { id: "devtools", label: "DevTools", group: "Page", dev: "devtools_shortcut", keys: ["F12", "Ctrl+Shift+I"], run: withTab((id) => send({ cmd: "devtools", id })) },
   { id: "toggle_dock", label: "Developer dock", group: "Developer", dev: "dock", keys: ["Ctrl+Shift+E"], run: () => toggleDock() },
   { id: "device_mode", label: "Device mode", group: "Developer", dev: "responsive_toolbar", keys: ["Ctrl+Shift+M"], run: () => { ui.deviceIds = []; ui.device = !ui.device; } },
   { id: "toggle_sidebar", label: "Sidebar", group: "Developer", dev: true, keys: [], run: () => toggleSidebar() },

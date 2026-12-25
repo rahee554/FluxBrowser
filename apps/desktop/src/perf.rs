@@ -56,6 +56,8 @@ pub struct Perf {
     pub sample: Option<crate::procs::Sample>,
     pub map: Vec<crate::procs::ProcInfo>,
     pub rows: Vec<crate::procs::Row>,
+    /// Tab whose hover card waits for its memory.
+    pub card: Option<String>,
     pub map_busy: Option<Instant>,
     /// No RAM-pressure freeing before this time.
     pub pressure_after: Option<Instant>,
@@ -89,6 +91,7 @@ impl Perf {
             tab_mem: HashMap::new(),
             saved: HashMap::new(),
             tm_on: false,
+            card: None,
             tm_stop: None,
             sample: None,
             map: vec![],

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
+<title>AI agents and MCP: Flux Browser</title>
+<meta name="description" content="Connect Claude Code, Cursor or VS Code to Flux's built-in MCP server. Off by default, visible while it works, with a Take over button.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0f15" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flux Browser">
+<meta property="og:title" content="AI agents and MCP: Flux Browser">
+<meta property="og:description" content="Connect Claude Code, Cursor or VS Code to Flux's built-in MCP server. Off by default, visible while it works, with a Take over button.">
+<meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Flux Browser. Built for speed. Engineered for automation.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://rahee554.github.io/FluxBrowser/agents.html">
+<meta property="og:url" content="https://rahee554.github.io/FluxBrowser/agents.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg"><img src="logo-wordmark.svg" alt="Flux Browser home" width="165" height="32"></picture></a>
+<button class="menu" type="button" hidden aria-expanded="false" aria-controls="nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+<nav id="nav" aria-label="Main"><ul><li><a href="index.html#features">Features</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html" aria-current="page">AI agents</a></li><li><a href="shortcuts.html">Shortcuts</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li><li><a class="get" href="download.html">Get Flux</a></li></ul></nav>
+</div></header>
+<main id="main" tabindex="-1">
+<div class="phead"><div class="wrap"><h1>AI agents</h1><p class="lead">Flux can be driven by an AI assistant through MCP, the Model Context Protocol. The server is part of the browser, and it is off until you allow it.</p><nav class="toc" aria-label="On this page"><ul><li><a href="#what">What it is</a></li><li><a href="#setup">Set it up</a></li><li><a href="#can">What agents can do</a></li><li><a href="#control">Who is driving</a></li><li><a href="#security">Security limits</a></li><li><a href="#speed">Speed</a></li><li><a href="#cost">Cost without a window</a></li></ul></nav></div></div>
+<section class="wrap doc first" id="what" aria-labelledby="h-what"><h2 id="h-what">What it is</h2><div>
+<p>An assistant such as Claude Code or Cursor can only read and write text on its own. Connected to Flux, it can use a real browser: open a page, read it, click, type and check the result.</p>
+<p>The MCP server is the program you already have, started as <code>flux.exe --mcp</code>. It talks to the running browser over your own computer only. There is no Node process and no second browser.</p>
+</div></section>
+
+<section class="wrap doc" id="setup" aria-labelledby="h-setup"><h2 id="h-setup">Set it up</h2><div>
+<ol class="steps">
+<li>In Flux, open Settings, then Developer.</li>
+<li>Turn on <em>Developer Mode</em>, then <em>Agent control</em>.</li>
+<li>Copy the command shown there. It has the real path of your copy of Flux.</li>
+<li>Give it to your assistant, as below.</li>
+</ol>
+<h3>Claude Code</h3>
+<p>Run this once in a terminal:</p>
+<pre tabindex="0"><code>claude mcp add flux -- "C:\path\to\flux.exe" --mcp</code></pre>
+<h3>Cursor, VS Code and other clients</h3>
+<p>Add a stdio server to the client&rsquo;s MCP settings:</p>
+<pre tabindex="0"><code>{
+  "mcpServers": {
+    "flux": {
+      "command": "C:\\path\\to\\flux.exe",
+      "args": ["--mcp"]
+    }
+  }
+}</code></pre>
+<p class="small">In Cursor this goes in <code>mcp.json</code>. VS Code reads it from <code>.mcp.json</code> in your project folder; add <code>"type": "stdio"</code> to the entry there.</p>
+<h3>Without your own tabs, or without a window</h3>
+<div class="table" tabindex="0" role="region" aria-label="Ways to start the server"><table class="wide-first"><thead><tr><th scope="col">Start the server with</th><th scope="col">What you get</th></tr></thead><tbody><tr><th scope="row"><code>--mcp</code></th><td>Your Flux, with your sessions. Needs the Agent control switch.</td></tr><tr><th scope="row"><code>--mcp --headless</code></th><td>The same, but if Flux is closed it starts without a window on screen.</td></tr><tr><th scope="row"><code>--mcp --isolated</code></th><td>An empty temporary browser with nothing of yours in it, so no switch is needed. It deletes itself when the client ends.</td></tr><tr><th scope="row"><code>--mcp --isolated --headless</code></th><td>Both. Several can run at the same time.</td></tr></tbody></table></div>
+</div></section>
+
+<section class="wrap doc" id="can" aria-labelledby="h-can"><h2 id="h-can">What agents can do</h2><div>
+<p>There are 80 tools. These are the ones you will meet most.</p>
+<div class="table" tabindex="0" role="region" aria-label="Common agent tools"><table class=""><thead><tr><th scope="col">Job</th><th scope="col">Tools</th></tr></thead><tbody><tr><th scope="row">Open and move around</th><td><code>open_tab</code> <code>navigate</code> <code>back</code> <code>reload</code> <code>list_tabs</code> <code>close_tabs</code></td></tr><tr><th scope="row">Read a page</th><td><code>snapshot</code> <code>get_page_text</code> <code>find_in_page</code> <code>screenshot</code> <code>console_logs</code></td></tr><tr><th scope="row">Act on it</th><td><code>click</code> <code>type</code> <code>fill_form</code> <code>select_option</code> <code>press_key</code> <code>upload_file</code> <code>handle_dialog</code></td></tr><tr><th scope="row">Wait and check</th><td><code>expect</code> <code>wait_for</code> <code>run_steps</code></td></tr><tr><th scope="row">Test a site</th><td><code>set_emulation</code> <code>emulate</code> <code>net_rule_add</code> <code>net_set_conditions</code> <code>net_list</code> <code>save_pdf</code></td></tr><tr><th scope="row">Ready-made jobs</th><td><code>script</code> (sign in, search, fill by label, cookie banners, tables, page check) <code>record</code></td></tr></tbody></table></div>
+<p>Some tools work only while their developer switch is on, for example cookies, request rules and network records.</p>
+<p><a class="more" href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md#tools">The full tool list</a></p>
+</div></section>
+
+<section class="wrap doc" id="control" aria-labelledby="h-control"><h2 id="h-control">Who is driving</h2><div>
+<a class="zoom" href="img/agent-lock.webp"><img class="shot" src="img/agent-lock.webp" alt="A tab with a lock, and the button Agent in control, Take over, in the address bar" width="1920" height="1200" loading="lazy" decoding="async"></a>
+<ul class="bands">
+<li><b>The lock.</b> A tab an agent works in shows a lock. The page takes no clicks or keys from you, so you do not disturb each other.</li>
+<li><b>Take over.</b> Click it in the address bar. The agent&rsquo;s running action stops, and its later requests for that tab are refused.</li>
+<li><b>Give back to agent.</b> Only you can do this, never the agent.</li>
+<li><b>By itself.</b> The lock goes away 30 seconds after the agent&rsquo;s last action in the tab.</li>
+</ul>
+<p>Your address bar, tabs and menus always work.</p>
+</div></section>
+
+<section class="wrap doc" id="security" aria-labelledby="h-sec"><h2 id="h-sec">Security limits</h2><div>
+<div class="note"><p><strong>An agent acts as you.</strong> It can use any site you are signed in to in that browser, and read its cookies. Turn agent control on only for programs you trust, and keep your assistant&rsquo;s tool approval on.</p></div>
+<ul>
+<li>Off by default. While it is off, nothing listens for connections.</li>
+<li>Listens on <code>127.0.0.1</code> only, on a random port, with a new token on every run.</li>
+<li>Anyone who can read your Flux data folder can read that token.</li>
+<li>An agent cannot turn on Developer Mode, agent control or any developer switch, approve an extension, change your DNS server, or allow a site your camera, microphone or location.</li>
+<li>Text from web pages is marked as untrusted. This lowers the risk of prompt injection but does not remove it.</li>
+<li>Switching agent control off ends open connections at once.</li>
+</ul>
+</div></section>
+
+<section class="wrap doc" id="speed" aria-labelledby="h-speed"><h2 id="h-speed">Speed, next to Playwright MCP</h2><div>
+<p>Median times on one test page, one computer. <a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md#speed">How it was measured</a>.</p>
+<div class="table" tabindex="0" role="region" aria-label="Speed comparison"><table class="num"><thead><tr><th scope="col">Action</th><th scope="col">Flux</th><th scope="col">Playwright MCP</th></tr></thead><tbody><tr><th scope="row">Click</th><td><b>93 ms</b></td><td>558 ms</td></tr><tr><th scope="row">Run a script</th><td><b>2 ms</b></td><td>514 ms</td></tr><tr><th scope="row">Fill three fields</th><td>23 ms</td><td>23 ms</td></tr><tr><th scope="row">Page snapshot</th><td>42 ms</td><td><b>11 ms</b></td></tr><tr><th scope="row">Screenshot</th><td>91 ms</td><td><b>63 ms</b></td></tr></tbody></table></div>
+<p>Playwright MCP also drives Firefox and WebKit, and runs on macOS and Linux. Flux runs on Windows only.</p>
+</div></section>
+
+<section class="wrap doc" id="cost" aria-labelledby="h-cost"><h2 id="h-cost">What it costs without a window</h2><div>
+<p>Flux started with <code>FLUX_HEADLESS=1</code> as a release build, on one computer, with small pages from a local server. Memory is the private memory of all its processes together.</p>
+<div class="table" tabindex="0" role="region" aria-label="Cost of headless use"><table class="num"><thead><tr><th scope="col">What</th><th scope="col">Cost</th></tr></thead><tbody><tr><th scope="row">Start until an agent can use it</th><td>about 0.9 s</td></tr><tr><th scope="row">One page open</th><td>125 MB</td></tr><tr><th scope="row">Five pages open</th><td>189 MB</td></tr><tr><th scope="row">Doing nothing</th><td>about 1% of one core</td></tr></tbody></table></div>
+<p>An agent can also stop requests with <code>net_intercept</code>: read each one, change it, answer it or drop it. This is the time a request takes in the page, median of 100 or 200.</p>
+<div class="table" tabindex="0" role="region" aria-label="Cost of the interceptor"><table class="num"><thead><tr><th scope="col">Request</th><th scope="col">Time</th></tr></thead><tbody><tr><th scope="row">Interceptor off</th><td>1.9 ms</td></tr><tr><th scope="row">On, for another address</th><td>2.4 ms</td></tr><tr><th scope="row">A rule gives a fixed answer</th><td>1.4 ms</td></tr><tr><th scope="row">The agent answers it</th><td>3.4 ms</td></tr><tr><th scope="row">The agent lets it go</th><td>5.5 ms</td></tr><tr><th scope="row">Stopped at the request and at the answer</th><td>7.3 ms</td></tr></tbody></table></div>
+<p class="small">These are times of the browser itself. The time an AI model takes to decide comes on top and is much longer. A request that gets no decision goes on by itself after 60 seconds.</p>
+</div></section>
+</main>
+<footer><div class="wrap">
+<div><img src="logo.svg" alt="" width="40" height="40"><p>Flux Browser. A fast, small browser for Windows.<br>Open source under the MIT or Apache-2.0 licence.</p></div>
+<nav aria-label="Pages"><h2>Pages</h2><ul><li><a href="index.html">Overview</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="privacy.html">Privacy and your data</a></li><li><a href="download.html">Get Flux</a></li></ul></nav>
+<nav aria-label="Project"><h2>Project</h2><ul><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Source code</a></li><li><a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a></li><li><a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a></li><li><a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></nav>
+</div></footer>
+</body>
+</html>

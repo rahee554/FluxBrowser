@@ -785,6 +785,51 @@ fn call_tool(name: &str, a: &Value) -> Out {
             )?;
             text(format!("rule_id: {}", v["rule_id"].as_str().unwrap_or("")))
         }
+        "net_intercept" => {
+            let id = tab()?;
+            let act = s(a, "action")?;
+            let rid = a["request_id"].clone();
+            let mut edit = json!({});
+            for k in ["url", "method", "headers", "body", "status"] {
+                if !a[k].is_null() {
+                    edit[k] = a[k].clone();
+                }
+            }
+            let req = match act {
+                "on" => json!({"action":"on","pattern":a["pattern"],"responses":a["responses"].as_bool().unwrap_or(false),"all":a["all"].as_bool().unwrap_or(false)}),
+                "off" => json!({"action":"off"}),
+                "list" | "wait" => json!({"action":"list"}),
+                "get" => json!({"action":"get","request_id":rid,"include_secrets":a["include_secrets"].as_bool().unwrap_or(false)}),
+                "continue" => json!({"action":"continue","request_id":rid,"edit":edit}),
+                "abort" => json!({"action":"abort","request_id":rid}),
+                "respond" => {
+                    edit["action"] = json!("respond");
+                    edit["request_id"] = rid;
+                    edit
+                }
+                o => return Err(format!("unknown action '{o}'")),
+            };
+            let end = std::time::Instant::now()
+                + Duration::from_millis(a["timeout_ms"].as_u64().unwrap_or(10_000).min(60_000));
+            loop {
+                let v = cmd("net_intercept", json!({"id":id,"req":req}))?;
+                let none = v["items"].as_array().is_none_or(|i| i.is_empty());
+                if act != "wait" || !none {
+                    break match act {
+                        "list" | "wait" => text(untrusted(v["items"].to_string())),
+                        "get" => text(untrusted(truncate(v.to_string()))),
+                        _ => text("ok"),
+                    };
+                }
+                if v["on"] != true {
+                    return Err("the interceptor is off in this tab: call it with action on first".into());
+                }
+                if std::time::Instant::now() >= end {
+                    return Err("no request was stopped in time".into());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
         "net_rule_remove" => done(
             cmd("net_rule_delete", json!({"rule_id":s(a,"rule_id")?})),
             "removed",
@@ -1012,7 +1057,7 @@ const READ_ONLY: [&str; 18] = [
     "wait_for",
 ];
 /// Tools (or a mode of them) that can lose data, change an account or act on a website.
-const DESTRUCTIVE: [&str; 28] = [
+const DESTRUCTIVE: [&str; 29] = [
     "script",
     "storage",
     "drop",
@@ -1036,6 +1081,7 @@ const DESTRUCTIVE: [&str; 28] = [
     "session_import",
     "net_replay",
     "net_rule_add",
+    "net_intercept",
     "history",
     "bookmarks",
     "downloads",
@@ -1157,6 +1203,7 @@ fn core_tools() -> Value {
         tool("net_wait_for", "Wait until a request whose URL matches a glob (* and ?) has completed; returns its entry. Needs net_start_capture.", json!({"tab_id":tab(),"url_pattern":st(),"timeout_ms":{"type":"integer"}}), &["tab_id","url_pattern"]),
         tool("net_export_har", "Export the tab's recorded requests as HAR 1.2 to the data root exports folder. Cookie/Set-Cookie/Authorization are redacted unless include_secrets.", json!({"tab_id":tab(),"include_secrets":{"type":"boolean"}}), &["tab_id"]),
         tool("net_rule_add", "Add a request rule for a URL glob. action: block | mock (status, headers [[k,v]], body) | redirect (url) | delay (ms) | modify_headers (set [[k,v]], remove [names]). Scope: tab_id, session_id, or global (default). Returns rule_id.", json!({"pattern":st(),"action":st(),"tab_id":st(),"session_id":st(),"status":{"type":"integer"},"headers":{"type":"array"},"body":st(),"url":st(),"ms":{"type":"integer"},"set":{"type":"array"},"remove":{"type":"array"}}), &["pattern","action"]),
+        tool("net_intercept", "Stop requests of a tab and decide on each one. action: on (pattern glob, responses: also stop at the server's answer, all: also images, styles, scripts, fonts) | wait (until something is stopped; returns the list) | list | get (headers and body; secret headers are hidden without include_secrets, a body is shown as it is) | continue (optional changes: url, method, headers [[k,v]], body, status for an answer; no request_id = all) | abort | respond (status, headers, body instead of the server) | off. The page waits meanwhile, at most 60 s. For a fixed answer use net_rule_add.", json!({"tab_id":tab(),"action":acts(&["on","wait","list","get","continue","abort","respond","off"]),"request_id":st(),"pattern":st(),"responses":{"type":"boolean"},"all":{"type":"boolean"},"url":st(),"method":st(),"headers":{"type":"array"},"body":st(),"status":int(),"include_secrets":{"type":"boolean"},"timeout_ms":int()}), &["tab_id","action"]),
         tool("net_rule_remove", "Remove a rule by id.", json!({"rule_id":st()}), &["rule_id"]),
         tool("net_rule_list", "List all rules.", json!({}), &[]),
         tool("net_set_conditions", "Throttle a tab: preset none|offline|slow3g|fast3g|4g|custom (down_kbps, up_kbps, latency_ms); optional disable_cache, user_agent.", json!({"tab_id":tab(),"preset":st(),"down_kbps":{"type":"number"},"up_kbps":{"type":"number"},"latency_ms":{"type":"number"},"disable_cache":{"type":"boolean"},"user_agent":st()}), &["tab_id","preset"]),
@@ -1173,7 +1220,7 @@ fn core_tools() -> Value {
         tool("cookies_export", "Export a session's cookies as Netscape cookies.txt or EditThisCookie-style JSON (format: netscape|json). PLAINTEXT login credentials: handle like a password. Default folder: <data root>/exports.", json!({"session_id":st(),"format":{"type":"string","enum":["netscape","json"]},"path":st()}), &["session_id","format"]),
         tool("cookies_import", "Import cookies from a Netscape cookies.txt or JSON file (e.g. from Chrome extensions) into a session.", json!({"session_id":st(),"format":{"type":"string","enum":["netscape","json"]},"path":st()}), &["session_id","format","path"]),
         tool("set_emulation", "Responsive/device emulation for tabs. preset: iphone-15|iphone-se|pixel-8|galaxy-s23|ipad-air|ipad-pro|laptop-1366|desktop-1920|4k, or custom width+height (+device_scale_factor, mobile, user_agent). rotate:true swaps width/height of the current emulation. off:true clears. The page is laid out at the device size inside the tab area. Mobile presets also set touch and the device User-Agent.", json!({"tab_ids":tabs(),"preset":st(),"width":{"type":"integer"},"height":{"type":"integer"},"device_scale_factor":{"type":"number"},"mobile":{"type":"boolean"},"user_agent":st(),"rotate":{"type":"boolean"},"off":{"type":"boolean"}}), &["tab_ids"]),
-        tool("set_user_agent", "Set the User-Agent. scope 'all' = global default for every tab without its own/session UA; 'tabs' = per-tab override (tab_ids); 'session' = session default (session_id). Omit user_agent to clear. Precedence: tab > device emulation > session > global > engine default.", json!({"scope":{"type":"string","enum":["all","tabs","session"]},"tab_ids":tabs(),"session_id":st(),"user_agent":st()}), &["scope"]),
+        tool("set_user_agent", "Set the User-Agent. scope 'all' = global default for every tab without its own/session UA; 'tabs' = per-tab override (tab_ids); 'session' = session default (session_id). Omit user_agent to clear. Precedence: tab > device emulation > the user's rule for a site > session > global > engine default.", json!({"scope":{"type":"string","enum":["all","tabs","session"]},"tab_ids":tabs(),"session_id":st(),"user_agent":st()}), &["scope"]),
         tool("cookie_delete", "Delete a cookie from a session.", json!({"session_id":st(),"name":st(),"domain":st(),"path":st()}), &["session_id","name","domain"]),
         tool("console_logs", "Recent console output / browser log entries of a tab (ring buffer of 500).", json!({"tab_id":tab(),"level":{"type":"string","description":"log|info|warn|error|debug"},"limit":{"type":"integer"}}), &["tab_id"]),
         tool("snapshot", "The page as a compact text tree (roles, names, values, states), iframes included. Elements carry [ref=e12] or [ref=f1e12] (in a frame); pass refs to the other tools. Refs go stale after navigation or big changes; locators do not. interactive:true lists only controls and headings; ref limits it to one part of a long page.", json!({"tab_id":tab(),"interactive":flag(),"ref":el(),"find":{"type":"string","description":"Only lines with this text, and what they are inside of"}}), &["tab_id"]),
@@ -1349,7 +1396,7 @@ mod tests {
     #[test]
     fn rpc() {
         let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 79);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 80);
         assert!(handle(&json!({"method":"notifications/initialized"})).is_none());
     }
 

@@ -13,9 +13,11 @@ privately per [SECURITY.md](SECURITY.md), not in public issues.
 
 ## How a change gets in
 
+Contributors open pull requests. The owner pushes to `main` directly.
+
 1. Fork the repository and make a branch from `main`.
 2. Make the change, with tests, and run `scripts\check.ps1`.
-3. Open a pull request to `main`. Direct pushes to `main` are blocked, and the CI checks must pass.
+3. Open a pull request to `main`. Contributors cannot push to `main` directly, and the CI checks must pass.
 
 ## Dev setup
 

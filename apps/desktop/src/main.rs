@@ -6,6 +6,8 @@ mod assets;
 mod automation;
 mod browser;
 mod cookie;
+mod devdock;
+mod dns;
 mod downloads;
 mod ext;
 mod fetch;
@@ -22,6 +24,7 @@ mod procs;
 mod shield;
 mod single;
 mod store;
+mod ua;
 mod webviews;
 mod zoom;
 
@@ -45,6 +48,7 @@ pub enum PageMenu {
     OpenPrivate(String),
     Search(String),
     Source,
+    Copy(String),
 }
 
 const TITLE: &str = "Flux Browser";
@@ -193,6 +197,12 @@ pub enum Ev {
     /// Page notifications shown as Windows toasts (notify.rs), by toast number.
     NotificationClicked(u32),
     NotificationClosed(u32),
+    /// A DevTools window appeared (true) or is gone (devdock.rs).
+    Devtools(isize, bool),
+    /// The open permission questions changed (permissions.rs).
+    PermissionAsks,
+    /// Picture of a tab for its hover card.
+    Shot(String, Option<Vec<u8>>),
     /// Site permissions read from the profiles; `None` = something changed, read them again.
     Permissions(Option<Vec<permissions::Item>>),
     NewWindow(String, String),
@@ -225,6 +235,8 @@ pub enum Ev {
     CdpDone(u64, Result<String, String>),
     /// A `delay` rule elapsed: continue the paused Fetch request (tab id, request id).
     FetchGo(String, String),
+    /// A request an agent stopped has waited long enough (tab id, request id).
+    HeldLate,
     /// Shields: blocked request, rewrite, list update (docs/PRIVACY.md).
     Shield(shield::ShieldEv),
     /// Cache dir scan finished: (size MB, size before a trim when this scan follows one).
@@ -425,6 +437,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
     // Browser arguments are environment-wide: set before the first WebView exists.
     shield::init_args(&browser.settings.privacy);
+    dns::apply(&data_dir, browser.settings.dns_server.as_deref());
     let el = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = el.create_proxy();
     let mut wb = WindowBuilder::new()

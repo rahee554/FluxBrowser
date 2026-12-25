@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from "./store.svelte";
   import { radios, send } from "./ipc.svelte";
-  import { background, COLOURS, GRADIENTS, WALLPAPERS } from "./background";
+  import { background, COLOURS, GRADIENTS, LIVE, WALLPAPERS } from "./background";
   import { ACCENTS } from "./theme";
   import type { NewTabSettings } from "./types";
   import Icon from "./Icon.svelte";
@@ -12,6 +12,7 @@
   const cur = $derived(s.page_background ?? "theme");
   const setBg = (v: string) => send({ cmd: "set_settings", settings: { page_background: v } });
   const own = $derived(/^grad:(#[0-9a-f]{6}),(#[0-9a-f]{6})$/i.exec(cur));
+  let over = $state(""); // a live wallpaper moves in its own tile while the pointer is on it
   let a = $state("#5b8def"), b = $state("#8b6cf0");
   $effect(() => { if (own) { a = own[1]; b = own[2]; } });
   const picture = $derived(cur === "image" || (app.s.background_rev ?? 0) > 0);
@@ -21,7 +22,7 @@
 </script>
 
 {#snippet sw(v: string, label: string)}
-  <button class="t" role="radio" aria-checked={cur === v} aria-label={label} title={label} style:background={background(v, app.s.background_rev)?.css ?? "var(--bg)"} onclick={() => setBg(v)}>{#if cur === v}<span class="ck"><Icon name="check" size={14} /></span>{/if}</button>
+  <button class="t" role="radio" aria-checked={cur === v} aria-label={label} title={label} style:background={background(v, app.s.background_rev)?.css ?? "var(--bg)"} onclick={() => setBg(v)} onpointerenter={() => (over = v)} onpointerleave={() => (over = "")}>{#if over === v && v.startsWith("live:")}{#await import("./LiveWallpaper.svelte") then { default: Live }}<Live name={v.slice(5)} />{/await}{/if}{#if cur === v}<span class="ck"><Icon name="check" size={14} /></span>{/if}</button>
 {/snippet}
 
 <div class="cz" class:panel>
@@ -29,6 +30,12 @@
   <div class="grid" role="radiogroup" aria-label="Wallpaper" use:radios>
     {#each WALLPAPERS as [v, l]}{@render sw(`wall:${v}`, l)}{/each}
   </div>
+  <h3>Live wallpaper</h3>
+  <div class="grid" role="radiogroup" aria-label="Live wallpaper" use:radios>
+    {#each LIVE as [v, l]}{@render sw(`live:${v}`, l)}{/each}
+  </div>
+  <p class="muted">They move slowly and follow the pointer. They rest while Flux is not in front.</p>
+  <h3>Your picture</h3>
   <div class="row">
     {#if picture}<span class="mine">{@render sw("image", "Your picture")}</span>{/if}
     <button class="btn" onclick={() => send({ cmd: "pick_background" })}><Icon name="upload" size={14} />{picture ? "Change your picture…" : "Use your own picture…"}</button>
@@ -69,6 +76,7 @@
   .t:focus-visible { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
   .ck { position: absolute; right: 5px; bottom: 5px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
   .sm .ck { right: 50%; bottom: 50%; transform: translate(50%, 50%); }
+  p { margin: 0; font-size: 12px; line-height: 1.4; }
   .row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
   .row .btn { display: inline-flex; align-items: center; gap: 6px; }
   .mine { width: 74px; }

@@ -77,7 +77,7 @@ Evidence goes in the Evidence column when status changes.
 | CORE-4 | Bookmarks and folders, import from Chrome/Edge | - | RE + UI | - | PLANNED |
 | CORE-5 | Downloads panel (list, open, show in folder, cancel), downloads button with progress in the top bar, file actions. Owner request 2026-12-25; SEC-01 still open. Live 2026-12-25: download with progress, finished message and list; open, show in folder and cancel not verified | SEC-01 | UI + RE | - | IMPLEMENTED |
 | P3-5 | Private window (temporary in-private profile, wiped on close, isolation test) | P2-4, SEC-03 | RE + UI → roundtable | OD-006 | PLANNED |
-| CORE-6 | Site permissions handler + prompt UI (camera, mic, location, notifications) + site permissions list (owner request 2026-12-25) | - | RE + UI → SR | - | IMPLEMENTED |
+| CORE-6 | Site permissions handler + prompt UI (camera, mic, location, notifications) + site permissions list (owner request 2026-12-25). Live 2026-12-25: question with until close / always / never (`permissions.rs`, `PermissionAsk.svelte`; main session report). SR review not seen | - | RE + UI → SR | - | LIVE_VERIFIED |
 | CORE-7 | Certificate/connection info in address bar | - | RE + UI | - | PLANNED |
 | CORE-8 | Workspaces UI in public (state exists, UI dev-only) | - | UI | OD-016 | PLANNED |
 | CORE-9 | Multi-window | ARCH-01 | RE + UI → AR | - | PLANNED |
@@ -145,6 +145,23 @@ tasks that are still open (see the Doc conflicts table in docs/decisions/README.
 | MCP-5 | Debugging port for outside Playwright and Puppeteer scripts, a switch of its own | MCP-4 | Opus → SR | OD-022 | off = no port; the interface is never reachable; live `connectOverCDP` run | LIVE_VERIFIED | 2026-12-25: real Playwright script connects, opens, fills, clicks, screenshots; web page connection refused; security review done, findings fixed; e2e `debugging_port_shows_pages_only` |
 | MCP-6 | Close the gaps with Playwright MCP: controlled-tab lock and take-over, headless and isolated runs, background tabs, all sizes, storage, highlight, locator, drop, recording, built-in scripts | MCP-5 | Opus → SR + CR | OD-023 | each new tool in a live run; lock blocks the user and not the agent; taken-over tab refuses the agent; isolated run leaves nothing behind | LIVE_VERIFIED | 2026-12-25: live runs pass; SR and CR findings fixed; 183 + 14 unit tests and all e2e suites pass |
 | DOC-14 | GitHub Pages site and workflow, local only | - | DE → main | Owner: publishing is a public release | Site builds locally; workflow file present; nothing published | IN_PROGRESS | Owner request 2026-12-25 (chat). Publishing needs owner decision |
+
+## M6 Second round of 2026-12-25
+
+Status source "Run": the main session's report of a live run on 2026-12-25. No screenshot or log line is stored in the
+repo. Security and code review of these rows: none recorded. Decisions: OD-025.
+
+| ID | Title | Depends | Agent → Review | Gate | Acceptance | Status | Evidence |
+|---|---|---|---|---|---|---|---|
+| UI-8 | Ctrl+G group/ungroup, tab hover card (picture, memory), tab drag slide, logo animation | - | Opus → CR | - | seen in the running app | LIVE_VERIFIED | Run; `actions.ts` `groupNow`, `TabStrip.svelte`, `Logo.svelte` |
+| UI-9 | Window settings (corners, bar height, tab size, buttons, reset) and six live wallpapers | - | Opus → CR | - | settings persist; seen in the running app | LIVE_VERIFIED | Run; `model.rs` `InterfaceSettings`, `LiveWallpaper.svelte` |
+| UI-10 | Sidebar redesign, numbered and coloured sessions; offline game "Signal run" | - | Opus → CR | - | seen in the running app | LIVE_VERIFIED | Run; `Sidebar.svelte`, `browser.rs`, `OfflineGame.svelte` |
+| UI-11 | `view-source:` address, zoom icon in address bar, tab sleep time and Stay active | - | Opus → CR | - | seen in the running app | LIVE_VERIFIED | Run; `AddressBar.svelte`, `app/pagecmd.rs` |
+| DEV-4 | DevTools docked right/bottom/left or in a window, element picker; Inspect with Developer Mode off | - | Opus → SR | OD-025 | each place used in a live run | LIVE_VERIFIED | Run; `devdock.rs`, `Devtools.svelte`, `platform.rs` |
+| DEV-5 | Request interceptor: UI and agent (`net_intercept`) | - | Opus → SR | OD-025 | hold, change, answer in UI and headless | LIVE_VERIFIED (UI); TEST_VERIFIED (agent) | Run; e2e `agent_intercepts_headless` (`apps/desktop/tests/e2e_net.rs`) |
+| EXT-10 | In-page "Add to Flux", theme note; extensions panel (pin, on/off, remove), off ones hidden | - | Opus → SR | OD-025 | seen in the running app | LIVE_VERIFIED | Run; `app/pagecmd.rs`, `ext/mod.rs`, `ExtBar.svelte` |
+| NET-1 | Custom DNS over HTTPS (applies after restart) | - | Opus → SR | OD-025 | chosen server used after restart | LIVE_VERIFIED | Run; `dns.rs`, `Dns.svelte` |
+| UA-1 | User agents: templates, saved, all tabs, per site or path, per tab | - | Opus → SR | OD-025 | each level used in a live run | LIVE_VERIFIED | Run; `ua.rs`, `UserAgents.svelte` |
 
 ## SEC-08 follow-ups (from the SAFETY-comment security review, 2026-12-05; no undefined behaviour found)
 

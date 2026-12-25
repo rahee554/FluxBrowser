@@ -1,6 +1,6 @@
 // Developer dock UI state (tiny, shared by chrome). The dock holds what the native DevTools lack: request rules,
 // network conditions per tab, and cookies per account. Its data lives in dock.net.svelte.ts (loaded in Developer Mode).
-export type DockTab = "rules" | "conditions" | "cookies";
+export type DockTab = "intercept" | "rules" | "conditions" | "cookies";
 export type DockPos = "bottom" | "right";
 
 const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
@@ -8,7 +8,7 @@ const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } ca
 
 export const dock = $state({
   open: ls("dl.dock.open", "0") === "1",
-  tab: "rules" as DockTab,
+  tab: "intercept" as DockTab,
   pos: (ls("dl.dock.pos", "bottom") === "right" ? "right" : "bottom") as DockPos,
   h: Number(ls("dl.dock.h", "300")) || 300,
   w: Number(ls("dl.dock.w", "520")) || 520,

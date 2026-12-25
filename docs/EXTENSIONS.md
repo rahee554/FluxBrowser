@@ -40,8 +40,11 @@ The public browser and Developer Mode both install Chrome extensions (MV3 and MV
 
 ## Install sources
 
-On a store page, use **Add to Flux** in the address bar. The store's own "Add to Chrome" button has no installer
-behind it in WebView2, so `STORE_JS` (`ext/mod.rs`, store pages only) ends the call at once and points to Flux's button.
+On a store page, use **Add to Flux**: the button in the page itself, or the one in the address bar (OD-025). The
+in-page button takes the place of "Add to Chrome" (`STORE_BUTTON_JS` in `ext/mod.rs`, run by `app/pagecmd.rs` in an
+isolated world; see [SECURITY.md](SECURITY.md)). It reads "Adding…" or "Added to Flux" as fits. A theme page says
+"Themes do not work in Flux". The store's own button has no installer behind it in WebView2, so `STORE_JS`
+(`ext/mod.rs`, store pages only) still ends that call at once and points to Flux's button.
 Package downloads show in the downloads button with progress and can be cancelled.
 
 1. Chrome Web Store link or 32-letter id. Downloads
@@ -113,8 +116,9 @@ this shim; it has not been re-measured.
 
 ## UI
 
-- Toolbar: puzzle button (menu of all extensions + Manage) and one icon per pinned extension, right of the Shields button.
-  Right-click an icon for Options / Unpin.
+- Toolbar: puzzle button (panel of all extensions + Manage) and one icon per pinned extension, right of the Shields button.
+  Each panel row can pin or unpin, turn on or off, and remove. An extension that is off (globally or for the tab's
+  account) has no toolbar icon. Right-click an icon for Options / Unpin.
 - Click an extension with a popup: `chrome-extension://<id>/<popup>` loads out of sight in a spare view and is then shown
   at its measured size (800x600 max), in the **same environment and profile as the active tab**, so it talks to that
   account's own extension instance. It closes on focus loss, Esc, resize or switching to another account's tab. Extensions

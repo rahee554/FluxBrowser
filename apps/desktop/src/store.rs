@@ -413,6 +413,7 @@ impl Store {
                     last_active_at: r.get(9)?,
                     state: TabState::Unloaded,
                     keep_awake: false,
+                    sleep_after: None,
                     thumb: None,
                     audible: false,
                     muted: false,
@@ -420,6 +421,8 @@ impl Store {
                     can_go_back: false,
                     can_go_forward: false,
                     net_capture: false,
+                    net_held: None,
+                    zoom: None,
                     net_conditions_active: false,
                     net_conditions: None,
                     shield_blocked: 0,
@@ -520,6 +523,7 @@ impl Store {
             glass_on: false,
             agent: None,
             debug_port: None,
+            devtools: vec![],
         }))
     }
 

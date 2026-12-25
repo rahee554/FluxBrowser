@@ -7,7 +7,7 @@ Status: first measured results recorded below (2026-11-03, one machine). Do not 
 - Don't load all tabs at startup. Metadata is restored; WebViews are created on activation.
 - Don't recreate WebViews when regrouping or reordering.
 - Don't block the event loop.
-- Metrics are app-wide only. No fabricated per-tab numbers.
+- No fabricated per-tab numbers. Tab memory (task manager, hover card) is per process and says when tabs share it.
 
 ## Policy presets (planned)
 
@@ -131,6 +131,13 @@ shows one for its first 0.4 s.
 Tried and dropped:
 - Starting the engine early from a second thread with a hidden view: the real view then never became ready.
 - Engine switches: every variant was equal or slower.
+
+## Cost of new visuals (2026-12-25, not measured)
+
+- Live wallpapers (`LiveWallpaper.svelte`): reduced size, 30 frames a second, low-power WebGL. They stand still when Flux
+  is not in front or Windows animations are off.
+- Hover card pictures (`shots.svelte.ts`): small, in memory only.
+- No CPU or memory figure is recorded for either.
 
 ## Editions, memory saver and cache (2026-11-04)
 

@@ -18,7 +18,19 @@ The first version.
   task manager.
 - A liquid glass look (Windows 11 22H2 or later), light and dark themes, accent colours and a new tab page of your own.
 - The right-click menu of a page has what Chrome and Edge have: open links and pictures in tabs, save, copy, print, search for
-  the selected text, page source (Ctrl+U), and the engine's own Inspect while DevTools are on.
+  the selected text, page source (Ctrl+U), and Inspect.
+- DevTools at the right, bottom or left of the page, or in a window of their own. The picker shows an element on hover and opens it on click.
+- A site that wants your camera, microphone, location or notifications asks: until you close the site, always, or never.
+- "Add to Flux" is a button on the Chrome Web Store page itself. Themes say there that they do not work in Flux.
+- Turn an extension on or off, pin it or remove it from the extensions button.
+- Tabs: a picture and the memory use on hover, Ctrl+G to group, tabs that make room while you drag, and a choice of when a tab goes to sleep.
+- Zoom in the address bar. The page source opens as `view-source:`.
+- Choose a DNS server; lookups to it are encrypted.
+- Choose the user agent for every tab, for one site or for one tab, from a list or your own.
+- Settings, Appearance, Window: corners, height of the bar, size of tabs, animations, and which buttons are shown.
+- Moving backgrounds for the new tab page that follow the pointer. They stop while the page is not visible.
+- A small game on the page you see without a connection.
+- A clearer sidebar, with numbers and colours for sessions.
 
 - The window opens in its own colour and glass, and the interface settles into it. With reduced motion it appears at once.
   A maximised window opens at full size, without a smaller one first, and a window no longer grows by a pixel with every start.
@@ -26,9 +38,9 @@ The first version.
 - The saved zoom of a site applies as soon as its page appears. Before, a page could show at the zoom of the last site until it had loaded.
 
 ### Developer Mode (off by default)
-- Native DevTools, device mode, request rules, network conditions, cookie tools, isolated sessions, user agent per tab, proxy per
+- Device mode, request rules, a request interceptor (stop, read, change, answer or drop a request), network conditions, cookie tools, isolated sessions, user agent per tab, proxy per
   session, unpacked extensions and a debugging port for Playwright and Puppeteer scripts. Each has its own switch.
-- Agent control: an MCP server with 79 tools inside the browser, a lock on the tab an agent uses, take over at any time, runs
+- Agent control: an MCP server with 80 tools inside the browser, a lock on the tab an agent uses, take over at any time, runs
   without a window, temporary browsers and ready-made scripts.
 
 ### New name

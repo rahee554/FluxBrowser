@@ -40,12 +40,25 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 - **Downloads** go to the user's Downloads folder. (Verified by the manual check in
   [DEVELOPMENT.md](DEVELOPMENT.md), not by automated test.)
 - **Developer features** are in the public binary but off until Developer Mode and the matching toggle are on
-  (`Cmd::dev_gate`, one dispatch point; refused commands are dropped and logged by name only). With the DevTools
-  toggle off, F12 and Ctrl+Shift+I do nothing and WebView2 DevTools is disabled per view. Net capture, replay, HAR
+  (`Cmd::dev_gate`, one dispatch point; refused commands are dropped and logged by name only). The exception is
+  WebView2's own DevTools: with Developer Mode off they work, as in Chrome (OD-025). With Developer Mode on and the
+  DevTools toggle off, F12 and Ctrl+Shift+I do nothing and WebView2 DevTools is disabled per view. Net capture, replay, HAR
   export, request rules and cookie tools refuse private (temporary) sessions; session export excludes private sessions
   and drops cookies unless cookie tools are on; session import ignores cookies unless cookie tools are on; CDP error
   payloads are never logged. The old `dev_features` setting is ignored (OD-021). Developer features are gated by
   their own switches under Developer Mode (`Settings::effective()`); see [EDITIONS.md](EDITIONS.md). Console capture status: [audit/FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md).
+
+## Page-facing features (OD-025)
+
+| Feature | Boundary | Code |
+|---|---|---|
+| Web Store "Add to Flux" button | Script in an isolated world the page cannot reach, on `chromewebstore.google.com` detail pages. No bridge: it only answers one CDP call. Counts only for the same active tab and address. The review dialog still comes first. | `app/pagecmd.rs` `store_refresh`, `store_answer` |
+| Page menu | Our items act in Rust. The page never learns of them. | `platform.rs` `hook_page_menu` |
+| Docked DevTools | WebView2's own window is moved into ours. No debugging port. | `devdock.rs` |
+| Permission question | Flux's own. "Until I close this site" is kept in memory only. Private tabs save nothing. At most 8 open questions per tab. | `permissions.rs` |
+| Request interceptor | Request rules switch. Refused in private tabs. Nothing written to disk. At most 200 wait. Requests held for an agent go on after 60 s. Headers are redacted for agents unless `include_secrets`. | `app/intercept.rs` |
+| Custom DNS | `https://` only, no sign-in. No fall-back to another server. | `dns.rs` |
+| Site user agents | Value and site are validated in Rust. | `ua.rs` |
 
 ## Debugging port (OD-022)
 

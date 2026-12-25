@@ -74,6 +74,11 @@ impl Default for Browser {
     }
 }
 
+/// The palette of the UI (`PALETTE` in ui/src/lib/store.svelte.ts).
+const SESSION_COLOURS: [&str; 7] = [
+    "#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#e8a23a", "#5bb26a", "#2fa8a0",
+];
+
 impl Browser {
     /// Rebuild from persisted state: no views exist at startup, temporary sessions are discarded.
     pub fn from_state(s: State) -> Self {
@@ -304,6 +309,7 @@ impl Browser {
             glass_on: false,
             agent: None,
             debug_port: None,
+            devtools: vec![],
         }
     }
 
@@ -485,15 +491,26 @@ impl Browser {
                     None => Ok(self.add_session("Session 1".into(), None, false, now)),
                 }
             }
-            SessionMode::Isolated => {
-                let n = self.sessions.iter().filter(|s| !s.temporary).count() + 1;
-                Ok(self.add_session(format!("Session {n}"), None, false, now))
-            }
+            SessionMode::Isolated => Ok(self.add_numbered_session(now)),
             SessionMode::Temporary => {
                 let n = self.sessions.iter().filter(|s| s.temporary).count() + 1;
                 Ok(self.add_session(format!("Temporary {n}"), None, true, now))
             }
         }
+    }
+
+    /// "Session 3" in a colour of its own: the first free number, so that no two look the same.
+    fn add_numbered_session(&mut self, now: i64) -> String {
+        let n = (1..)
+            .find(|n| {
+                !self
+                    .sessions
+                    .iter()
+                    .any(|s| s.name == format!("Session {n}"))
+            })
+            .unwrap_or(1);
+        let color = SESSION_COLOURS[(n - 1) % SESSION_COLOURS.len()];
+        self.add_session(format!("Session {n}"), Some(color.into()), false, now)
     }
 
     /// Temporary sessions with no tabs left are deleted (profile queued for deletion).
@@ -613,11 +630,14 @@ impl Browser {
             can_go_back: false,
             can_go_forward: false,
             net_capture: false,
+            net_held: None,
+            zoom: None,
             net_conditions_active: false,
             net_conditions: None,
             shield_blocked: 0,
             emulation: None,
             keep_awake: false,
+            sleep_after: None,
             thumb: None,
             audible: false,
             muted: false,
@@ -743,12 +763,7 @@ impl Browser {
         let sid = if self.session(&c.session_id).is_some() {
             c.session_id
         } else {
-            self.add_session(
-                format!("Session {}", self.sessions.len() + 1),
-                None,
-                false,
-                now,
-            )
+            self.add_numbered_session(now)
         };
         let id = self.insert_tab(c.url, c.title, sid, None, None, now);
         self.activate(&id, now);
@@ -893,6 +908,9 @@ impl Browser {
         for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
             t.group_id = group.map(String::from);
         }
+        if let Some(g) = group {
+            self.gather(g);
+        }
         self.dirty = true;
         Ok(())
     }
@@ -913,8 +931,20 @@ impl Browser {
         {
             t.group_id = Some(id.clone());
         }
+        self.gather(&id);
         self.dirty = true;
         id
+    }
+
+    /// The tabs of a group stand side by side, where its first one is. Pinned tabs stay among the pinned ones.
+    fn gather(&mut self, group: &str) {
+        let of = |t: &Tab| !t.pinned && t.group_id.as_deref() == Some(group);
+        let Some(at) = self.tabs.iter().position(of) else {
+            return;
+        };
+        let (mine, mut rest): (Vec<Tab>, Vec<Tab>) = self.tabs.drain(..).partition(of);
+        rest.splice(at..at, mine);
+        self.tabs = rest;
     }
 
     pub fn update_group(
@@ -1078,9 +1108,11 @@ impl Browser {
         true
     }
 
-    pub fn set_keep_awake(&mut self, id: &str, on: bool) {
+    /// `minutes`: 0 = never sleeps, `None` = as the memory saver says.
+    pub fn set_sleep_after(&mut self, id: &str, minutes: Option<u32>) {
         if let Some(t) = self.tab_mut(id) {
-            t.keep_awake = on;
+            t.keep_awake = minutes == Some(0);
+            t.sleep_after = minutes.filter(|m| *m > 0);
             self.dirty = true;
         }
     }
@@ -1105,13 +1137,16 @@ impl Browser {
 
     /// Saver candidates, least recently active first. Exempt: pinned, the active tab, tabs in `playing`
     /// (audible), tabs not `Background` (loading, idle, crashed), and tabs active in the last 60 s.
-    fn saver_candidates(&self, now: i64, playing: &[String]) -> Vec<(i64, String)> {
+    /// `timed` = for the time-based sleep, which leaves tabs with a time of their own alone (`saver_tick`).
+    fn saver_candidates(&self, now: i64, playing: &[String], timed: bool) -> Vec<(i64, String)> {
         let mut cand: Vec<(i64, String)> = self
             .tabs
             .iter()
             .filter(|t| {
                 t.state.is_background()
                     && !t.pinned
+                    && !t.keep_awake
+                    && !(timed && t.sleep_after.is_some())
                     && Some(&t.id) != self.active_tab_id.as_ref()
                     && !playing.contains(&t.id)
                     && now - t.last_active_at >= 60_000
@@ -1132,7 +1167,7 @@ impl Browser {
             return vec![];
         };
         let idle_ms = idle_s as i64 * 1000;
-        self.saver_candidates(now, playing)
+        self.saver_candidates(now, playing, true)
             .into_iter()
             .filter(|(at, _)| now - at > idle_ms)
             .map(|(_, id)| id)
@@ -1147,7 +1182,7 @@ impl Browser {
         if live <= max {
             return vec![];
         }
-        self.saver_candidates(now, playing)
+        self.saver_candidates(now, playing, false)
             .into_iter()
             .take(live - max)
             .map(|(_, id)| id)
@@ -1194,6 +1229,16 @@ impl Browser {
                 }
                 self.dirty = true;
             }
+        }
+    }
+
+    /// The page view reports its address. It leaves "view-source:" out, which must stay visible.
+    pub fn arrived(&mut self, id: &str, url: &str) {
+        let source = self
+            .tab(id)
+            .is_some_and(|t| t.url.strip_prefix("view-source:") == Some(url));
+        if !source {
+            self.set_url(id, url);
         }
     }
 
@@ -1526,6 +1571,61 @@ mod tests {
 
     fn b() -> Browser {
         Browser::default()
+    }
+
+    #[test]
+    fn source_view_keeps_its_address() {
+        let mut b = b();
+        let id = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        b.set_url(&id, "view-source:https://a.com/");
+        b.arrived(&id, "https://a.com/");
+        assert_eq!(b.tab(&id).unwrap().url, "view-source:https://a.com/");
+        b.arrived(&id, "https://b.com/");
+        assert_eq!(b.tab(&id).unwrap().url, "https://b.com/");
+    }
+
+    #[test]
+    fn a_tab_with_its_own_sleep_time_is_left_to_it() {
+        let mut b = b();
+        let a = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
+        b.tab_mut(&a).unwrap().state = TabState::Background;
+        let due = |b: &Browser| {
+            b.saver_candidates(10_000_000, &[], true)
+                .iter()
+                .any(|c| c.1 == a)
+        };
+        assert!(due(&b));
+        for m in [0, 30] {
+            b.set_sleep_after(&a, Some(m));
+            assert!(!due(&b));
+            assert_eq!(b.tab(&a).unwrap().keep_awake, m == 0);
+        }
+        b.set_sleep_after(&a, None);
+        assert!(due(&b));
+    }
+
+    #[test]
+    fn a_new_group_stands_together() {
+        let mut b = b();
+        let id: Vec<String> = (0..5)
+            .map(|i| {
+                b.new_tab(Some(&format!("{i}.com")), None, None, None, i)
+                    .unwrap()
+            })
+            .collect();
+        let first = b.tabs.len() - 5;
+        let g = b.create_group("G", "#fff", &[id[1].clone(), id[4].clone()]);
+        let order = |b: &Browser| -> Vec<usize> {
+            let l = b.tabs[first..].iter();
+            l.map(|t| id.iter().position(|i| *i == t.id).unwrap())
+                .collect()
+        };
+        assert_eq!(order(&b), [0, 1, 4, 2, 3]);
+        b.assign_group(&[id[3].clone()], Some(&g)).unwrap();
+        assert_eq!(order(&b), [0, 1, 4, 3, 2]);
+        b.assign_group(&[id[4].clone()], None).unwrap();
+        assert_eq!(b.tabs.len(), first + 5);
     }
 
     #[test]

@@ -25,7 +25,9 @@ use wry::WebView;
 mod agentcmd;
 mod cdp;
 mod extcmd;
+pub mod intercept;
 mod netcmd;
+mod pagecmd;
 mod perfcmd;
 pub mod sessionio;
 mod shieldcmd;
@@ -173,6 +175,10 @@ pub struct App {
     rebuilt: Option<Instant>,
     /// Hidden views of profiles without an open page, while their permissions are read or changed.
     perm_views: Vec<(String, WebView)>,
+    /// Tab the DevTools were just asked for.
+    devtools_for: Option<(String, Instant)>,
+    /// Store page that has our install button: tab, address, state of the button.
+    store_page: Option<(String, String, &'static str)>,
 }
 
 /// Theme and glass of the window. Set before it is shown, so that it never appears in the wrong colour.
@@ -252,6 +258,7 @@ impl App {
             net.rules = store.rules_load().unwrap_or_default();
         }
         platform::set_devtools_allowed(b.settings.effective().devtools_shortcut);
+        crate::ua::set_sites(&b.settings.site_user_agents);
         let perf = crate::perf::Perf::new(views.data_dir.parent().map(|p| p.to_path_buf()));
         let mut app = Self {
             win,
@@ -307,8 +314,11 @@ impl App {
                 .and_then(|_| std::env::var("FLUX_OWNER").ok()?.parse().ok()),
             rebuilt: None,
             perm_views: vec![],
+            devtools_for: None,
+            store_page: None,
         };
         app.save_pending();
+        app.load_tab_sleep();
         app.ext_init();
         crate::mark("extensions initialised");
 
@@ -452,6 +462,13 @@ impl App {
             ..a.view()
         });
         st.debug_port = self.views.debug_port;
+        st.devtools = self
+            .views
+            .docks
+            .iter()
+            .filter(|d| d.docked())
+            .map(|d| d.tab.clone())
+            .collect();
         for t in &mut st.tabs {
             t.error = self.b.errors.get(&t.id).copied();
         }
@@ -514,7 +531,7 @@ impl App {
             let Ok(serde_json::Value::Object(all)) = serde_json::to_value(t) else {
                 continue;
             };
-            let fields = [
+            let mut fields: serde_json::Map<_, _> = [
                 "url",
                 "title",
                 "favicon",
@@ -528,6 +545,12 @@ impl App {
             .into_iter()
             .filter_map(|k| Some((k.to_string(), all.get(k)?.clone())))
             .collect();
+            // Not part of the saved tab (`net_fill_state`).
+            fields.insert("zoom".into(), serde_json::json!(self.zoom.get(&id)));
+            fields.insert(
+                "net_held".into(),
+                serde_json::json!(self.net.icpt.count(&id)),
+            );
             self.send(&Msg::TabPatch { id: &id, fields });
         }
     }
@@ -592,6 +615,10 @@ impl App {
         }
         self.b.drop_stale_errors();
         let created = self.views.sync(&self.win, &self.b);
+        if !created.is_empty() {
+            self.devtools_watch();
+        }
+        self.permissions_sweep();
         let live = self.views.ids();
         self.downloads_lost(|id| live.iter().any(|t| t == id));
         let private = self.b.sessions.iter().any(|s| s.temporary);
@@ -610,6 +637,7 @@ impl App {
             self.save_pending();
         }
         self.perf_restore_active();
+        self.store_refresh();
         if let Some(t0) = shown {
             tracing::info!(
                 "bench: tab_activate {:.1}",
@@ -990,9 +1018,15 @@ impl App {
                 }
                 // The initial about:blank of a booting view must not replace the tab's real URL.
                 if allowed_nav(&url) && !self.booting(&t) {
-                    self.b.set_url(&t, &url);
+                    self.b.arrived(&t, &url);
+                    if !started {
+                        self.permissions_moved(&t, &url);
+                    }
                 }
-                if !started {
+                if started {
+                    self.store_page.take_if(|p| p.0 == t);
+                } else {
+                    self.store_refresh();
                     self.b.record_visit(&t, now_ms());
                     self.apply_site_zoom(&t, &url);
                     self.ext_page_loaded(&t, &url);
@@ -1013,7 +1047,9 @@ impl App {
                 if allowed_nav(&url) && !self.booting(&t) {
                     // The zoom of the last site must not stay on this one until it has loaded.
                     self.apply_site_zoom(&t, &url);
-                    self.b.set_url(&t, &url);
+                    self.b.arrived(&t, &url);
+                    self.permissions_moved(&t, &url);
+                    self.store_refresh();
                     self.touch_tab(Some(&t));
                 }
             }
@@ -1028,6 +1064,8 @@ impl App {
             Ev::LoadError(t, e) => {
                 if e.is_none() {
                     self.net.asked.remove(&t); // it has begun
+                    self.intercept_release(&t); // requests of the page that is left
+                    self.ua_live_end(&t);
                 }
                 if e.is_some() {
                     self.b.forget_visit(&t, now_ms());
@@ -1048,6 +1086,9 @@ impl App {
                 self.send(&Msg::Permissions { items: &items });
             }
             Ev::Permissions(None) => self.permissions_list(),
+            Ev::PermissionAsks => self.send_permission_asks(),
+            Ev::Devtools(win, open) => self.devtools_event(win, open),
+            Ev::Shot(t, jpeg) => self.shot_event(&t, jpeg),
             // Reports about the old views, after the browser process ended and they were built again.
             Ev::Crashed(_)
                 if self
@@ -1163,6 +1204,11 @@ impl App {
                         self.open_from(&t, &url, false);
                     }
                     PageMenu::Source => self.view_source(&t),
+                    PageMenu::Copy(text) => {
+                        if !platform::copy_text(&text) {
+                            self.toast("error", "The address could not be copied");
+                        }
+                    }
                 }
                 self.finish();
             }
@@ -1181,6 +1227,7 @@ impl App {
             Ev::Cdp(t, s, m, j) => self.cdp_event(t, s, m, j),
             Ev::CdpDone(id, r) => self.cdp_done(id, r),
             Ev::FetchGo(t, r) => self.fetch_go(&t, &r),
+            Ev::HeldLate => self.intercept_late(),
             Ev::CacheSize(mb, before) => self.cache_size_event(mb, before),
             Ev::Snap(t, raw) => self.snap_event(t, raw),
             Ev::Thumb(t, file) => self.thumb_file_event(t, file),
@@ -1194,6 +1241,7 @@ impl App {
             Ev::Shield(e) => self.shield_ev(e),
             Ev::Ext(e) => {
                 self.ext_event(e);
+                self.store_refresh();
                 self.touch();
             }
             Ev::Shortcut(a) => self.shortcut(a),
@@ -1599,6 +1647,9 @@ impl App {
             Cmd::Ready { patches } => {
                 crate::mark("chrome UI ready");
                 self.ui_ready = true;
+                if crate::dns::NOT_APPLIED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    self.toast("error", "Your DNS server is not in use: its setting could not be written. Restart Flux to try again.");
+                }
                 self.patches = patches;
                 // Fresh UI (first load or reload after a crash): nothing is open, push everything.
                 self.views.overlay = false;
@@ -1823,6 +1874,7 @@ impl App {
                             let saved = (next != 1.0).then_some(next);
                             self.b.set_site_zoom(&h, saved);
                         }
+                        self.touch_tab(Some(&id));
                         self.zoom.insert(id, next);
                     }
                 }
@@ -1878,7 +1930,8 @@ impl App {
             // Legacy alias: sleeping with a snapshot replaces plain discard.
             Cmd::SuspendTabs { ids } => self.tab_lifecycle(&ids, ipc::LifeAction::Idle),
             Cmd::TabLifecycle { ids, action } => self.tab_lifecycle(&ids, action),
-            Cmd::KeepAwake { id, on } => self.keep_awake(&id, on),
+            Cmd::KeepAwake { id, on } => self.tab_sleep(&[id], on.then_some(0)),
+            Cmd::TabSleep { ids, minutes } => self.tab_sleep(&ids, minutes.map(|m| m.min(1440))),
             Cmd::FreeMemoryNow {} => self.free_memory_now(),
             Cmd::EndProcess { pid } => {
                 self.end_process(pid);
@@ -2021,6 +2074,7 @@ impl App {
                         {
                             self.apply_look();
                         }
+                        crate::ua::set_sites(&self.b.settings.site_user_agents);
                         if self.b.settings.user_agent != old_ua
                             || self.b.settings.effective() != old_dev
                         {
@@ -2047,6 +2101,8 @@ impl App {
                         if self.b.settings.proxy != old_proxy {
                             self.toast("info", "Global proxy saved. Restart Flux to apply it.");
                         }
+                        self.devtools_watch();
+                        self.devtools_side();
                         self.shield_settings_changed(old_shield);
                         self.b.dirty = true;
                         let playing = self.views.playing();
@@ -2081,6 +2137,7 @@ impl App {
             | Cmd::NetRuleUpsert { .. }
             | Cmd::NetRuleDelete { .. }
             | Cmd::NetRuleMove { .. }
+            | Cmd::NetIntercept { .. }
             | Cmd::CookiesList { .. }
             | Cmd::CookieSet { .. }
             | Cmd::CookieDelete { .. }
@@ -2119,10 +2176,31 @@ impl App {
                 return;
             }
             Cmd::Devtools { id } => {
-                match self.views.get(&id) {
-                    Some(v) => platform::open_devtools(v),
-                    None => self.toast("info", "Tab is not loaded; activate it first"),
-                }
+                self.devtools(&id);
+                return;
+            }
+            Cmd::DevtoolsClose { id } => {
+                self.devtools_close(&id);
+                return;
+            }
+            Cmd::DevtoolsArea { x, y, w, h } => {
+                let ok = |v: f64| v.is_finite() && (0.0..=20_000.0).contains(&v);
+                let fits = [x, y, w, h].into_iter().all(ok) && w >= 1.0 && h >= 1.0;
+                self.views.dock_area = fits.then_some([x, y, w, h]);
+                self.views.place_docks(None);
+                return;
+            }
+            Cmd::PermissionAnswer { id, answer } => {
+                crate::permissions::answer(id, answer);
+                self.send_permission_asks();
+                return;
+            }
+            Cmd::TabShot {} => {
+                self.tab_shot();
+                return;
+            }
+            Cmd::TabMem { id } => {
+                self.tab_mem(id);
                 return;
             }
             Cmd::Screenshot { ids } => {
@@ -2276,6 +2354,7 @@ impl App {
         let Some(origin) = crate::permissions::valid_origin(origin) else {
             return self.toast("error", "That is not a website address");
         };
+        crate::permissions::forget(&origin, kind);
         let px = self.proxy.clone();
         let views = self.permission_views(true);
         let left = std::cell::Cell::new((views.len(), true));

@@ -1,19 +1,20 @@
 <script lang="ts">
   import { cubicInOut, quintOut } from "svelte/easing";
-  import { dev, feat, acct } from "./edition";
+  import { dev, feat, look, shows, acct } from "./edition";
   import { app, colourName, newTab, visibleTabs, sessionOf, groupOf, tabTitle, PALETTE, isBusy, agentMark, AGENT_NOTE, isChromePage, hostOf } from "./store.svelte";
   import { ui, toggleSidebar, openMenu, menuAt, confirmDialog, type MenuItem } from "./ui.svelte";
-  import { send } from "./ipc.svelte";
+  import { cutout, send } from "./ipc.svelte";
   import { barMenu, tabMenu, targetIds, closeWithUndo, newTabModeItems } from "./actions";
   import type { Group, Tab } from "./types";
   import DevButton from "./DevButton.svelte";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
-  import { TAB_MIME, isUrlDrag, dropUrl } from "./drop";
+  import { isUrlDrag, dropUrl } from "./drop";
+  import { askShot, mem, shotOf } from "./shots.svelte";
   import { withHint } from "./shortcuts";
   import { onColour } from "./theme";
 
-  type Item = { kind: "label"; g: Group; count: number } | { kind: "tab"; t: Tab; g?: Group; last?: boolean };
+  type Item = { kind: "label"; g: Group; key: string; count: number } | { kind: "tab"; t: Tab; g?: Group; last?: boolean };
 
   const mode = $derived(app.s.settings.tab_mode);
   // Tabs of the main account (the first one) carry no mark; the others show their colour on the icon.
@@ -26,7 +27,7 @@
     let prev: string | null = null;
     for (const t of tabs) {
       const g = groupOf(app.s, t.group_id);
-      if (g && g.id !== prev) out.push({ kind: "label", g, count: tabs.filter((x) => x.group_id === g.id).length });
+      if (g && g.id !== prev) out.push({ kind: "label", g, key: `g${g.id}${out.some((x) => x.kind === "label" && x.g.id === g.id) ? t.id : ""}`, count: tabs.filter((x) => x.group_id === g.id).length });
       prev = g?.id ?? null;
       if (g?.collapsed && t.id !== app.s.active_tab_id) continue;
       out.push({ kind: "tab", t, g });
@@ -61,6 +62,7 @@
   // ---- selection / activation
   function click(e: MouseEvent, t: Tab) {
     tip = null;
+    if (moved) return; // the end of a drag
     if (e.ctrlKey || e.metaKey) {
       ui.selection = ui.selection.includes(t.id) ? ui.selection.filter((i) => i !== t.id) : [...ui.selection, t.id];
       anchor = t.id;
@@ -126,12 +128,98 @@
     ], e.clientX, e.clientY);
   }
 
-  // ---- drag & drop
-  let drag: string | null = $state(null);
+  // ---- moving a tab: it follows the pointer, and the others slide aside to make room
+  interface Move { id: string; key: string; from: number; w: number; x: number; scroll: number; slots: { l: number; w: number }[]; lo: number; hi: number; min: number; max: number }
+  let mv = $state.raw<Move | null>(null);
+  let dx = $state(0), to = $state(0), into = $state<string | null>(null), landing = $state(false);
+  let moved = false; // a click follows the release of a dragged tab
+  const order = $derived(items.map((x) => (x.kind === "label" ? "g" + x.g.id : x.t.id + (x.g?.id ?? ""))).join());
+  // With the new order from Rust the tabs stand where they were drawn: the offsets end in the same frame.
+  const on = $derived(mv && mv.key === order ? mv : null);
+  function offset(i: number): string | undefined {
+    if (!on) return undefined;
+    const by = i === on.from ? dx : i > on.from && i <= to ? -on.w : i < on.from && i >= to ? on.w : 0;
+    return by ? `translateX(${by}px)` : undefined;
+  }
+  /** The group a tab joins at this place. At the end of a group it is in or out by how far it is pulled. */
+  function groupAt(m: Move, at: number, slot: number): string | null {
+    const rest = items.filter((_, i) => i !== m.from), prev = rest[at - 1], next = rest[at], me = items[m.from];
+    const g = prev?.kind === "label" ? prev.g : prev?.g;
+    if (!g || g.collapsed) return null;
+    if (next?.kind === "tab" && next.g?.id === g.id) return g.id;
+    return m.slots[m.from].l + dx - slot < (me.kind === "tab" && me.g?.id === g.id ? 14 : -14) ? g.id : null;
+  }
+  const slotOf = (m: Move, at: number) => (at > m.from ? m.slots[at].l + m.slots[at].w - m.w : m.slots[at].l);
+  function grab(e: PointerEvent, t: Tab, i: number) {
+    moved = false;
+    if (e.button !== 0 || mv || e.ctrlKey || e.shiftKey || (e.target as Element).closest("button") || !scroller) return;
+    const el = e.currentTarget as HTMLElement, box = scroller, x0 = e.clientX;
+    let x = x0, raf = 0, m: Move | null = null;
+    const follow = () => {
+      if (!m) return;
+      if (mv !== m || m.key !== order) return stop(); // a tab opened or closed meanwhile
+      // Held at an edge of a long strip: it scrolls.
+      const b = box.getBoundingClientRect();
+      if (box.scrollWidth > box.clientWidth) box.scrollLeft += x < b.left + 28 ? -9 : x > b.right - 28 ? 9 : 0;
+      const l = m.slots[m.from].l;
+      dx = Math.max(m.min, Math.min(m.max, l + x - m.x + box.scrollLeft - m.scroll)) - l;
+      const mid = l + dx + m.w / 2;
+      let n = m.from;
+      while (n < m.hi && mid > m.slots[n + 1].l + m.slots[n + 1].w / 2) n++;
+      while (n > m.lo && mid < m.slots[n - 1].l + m.slots[n - 1].w / 2) n--;
+      to = n;
+      into = t.pinned ? t.group_id : groupAt(m, n, slotOf(m, n));
+      raf = requestAnimationFrame(follow);
+    };
+    const move = (ev: PointerEvent) => {
+      if (!(ev.buttons & 1)) return stop(); // let go outside the tab
+      x = ev.clientX;
+      if (m || Math.abs(x - x0) < 5) return;
+      leave();
+      const base = box.getBoundingClientRect().left - box.scrollLeft;
+      const slots = [...box.children].map((c) => { const r = c.getBoundingClientRect(); return { l: r.left - base, w: r.width }; });
+      if (slots.length !== items.length || !el.isConnected) return stop();
+      // Pinned tabs stay among the pinned ones.
+      const pins = items.filter((it) => it.kind === "tab" && it.t.pinned).length ? items.findLastIndex((it) => it.kind === "tab" && it.t.pinned) + 1 : 0;
+      const lo = t.pinned ? 0 : pins, hi = t.pinned ? pins - 1 : items.length - 1;
+      m = { id: t.id, key: order, from: i, w: slots[i].w, x: x0, scroll: box.scrollLeft, slots, lo, hi, min: slots[lo].l, max: slots[hi].l + slots[hi].w - slots[i].w };
+      el.setPointerCapture(ev.pointerId);
+      moved = true; landing = false; dx = 0; to = i; into = t.group_id;
+      mv = m;
+      raf = requestAnimationFrame(follow);
+    };
+    const quiet = () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", stop);
+      window.removeEventListener("keydown", esc, true);
+    };
+    const stop = () => { quiet(); if (m && mv === m) { landing = true; dx = 0; to = m.from; setTimeout(() => { if (mv === m) mv = null; }, 180); } };
+    const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape" && m) { ev.preventDefault(); ev.stopPropagation(); stop(); } };
+    const up = () => {
+      quiet();
+      if (!m) return;
+      if (mv !== m || m.key !== order) { if (mv === m) mv = null; return; }
+      const done = m, at = to, g = into;
+      if (at === done.from && g === t.group_id) return stop();
+      landing = true; // glides into its place, then the order changes
+      dx = slotOf(done, at) - done.slots[done.from].l;
+      setTimeout(() => {
+        if (mv !== done) return;
+        const next = items.filter((_, k) => k !== done.from)[at], rest = app.s.tabs.filter((y) => y.id !== done.id);
+        const before = !next ? -1 : rest.findIndex((y) => (next.kind === "tab" ? y.id === next.t.id : y.group_id === next.g.id));
+        send({ cmd: "move_tab", id: done.id, index: before < 0 ? rest.length : before, group_id: g });
+        setTimeout(() => { if (mv === done) mv = null; }, 400);
+      }, 170);
+    };
+    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", stop);
+    window.addEventListener("keydown", esc, true);
+  }
+
+  // ---- addresses dropped from a page or another program
   let drop: { id: string; after: boolean } | null = $state(null);
-  // External URL/text drags (not tab reorders): urlTab = highlighted tab, urlEnd = strip/plus target.
+  // urlTab = highlighted tab, urlEnd = strip/plus target.
   let urlTab: string | null = $state(null), urlEnd = $state<string | null>(null);
-  const clearUrl = () => { urlTab = urlEnd = null; if (!drag) drop = null; };
+  const clearUrl = () => { urlTab = urlEnd = drop = null; };
   // URL dropped between tabs: open a new tab, then move it once its id shows up in state.
   let gapOpen = $state<{ before: Set<string>; target: string; after: boolean; group: string | null } | null>(null);
   $effect(() => {
@@ -180,58 +268,37 @@
     else if (k === "ring") send({ cmd: "new_tab", url, mode: "isolated" });
     else newTab(url);
   }
-  function over(e: DragEvent, t: Tab) {
-    if (isUrlDrag(e)) return urlOverTab(e, t);
-    if (!drag || drag === t.id) return;
-    e.preventDefault();
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    drop = { id: t.id, after: e.clientX > r.left + r.width / 2 };
-  }
-  function moveTo(id: string, targetId: string | null, after: boolean, group: string | null | undefined) {
-    const rest = app.s.tabs.filter((t) => t.id !== id);
-    let index = rest.length;
-    if (targetId) index = rest.findIndex((t) => t.id === targetId) + (after ? 1 : 0);
-    send({ cmd: "move_tab", id, index, group_id: group });
-  }
-  function dropOn(e: DragEvent, t: Tab) {
-    if (isUrlDrag(e)) return urlDropTab(e, t);
-    e.preventDefault();
-    if (drag && drop) moveTo(drag, t.id, drop.after, t.group_id);
-    drag = drop = null;
-  }
-  function dropLabel(e: DragEvent, g: Group) {
-    e.preventDefault();
-    if (drag) {
-      const last = [...app.s.tabs].reverse().find((t) => t.group_id === g.id && t.id !== drag);
-      moveTo(drag, last?.id ?? null, true, g.id);
-    }
-    drag = drop = null;
-  }
-  function dropEnd(e: DragEvent) {
-    e.preventDefault();
-    if (drag) moveTo(drag, null, true, undefined);
-    drag = drop = null;
-  }
-
-  // ---- tooltip
-  let tip: { t: Tab; x: number; y: number } | null = $state(null);
+  // ---- hover card: a picture of the page, what it is, and the memory it takes
+  let tip = $state<{ id: string; x: number; y: number } | null>(null);
+  const tipTab = $derived(tip && app.s.tabs.find((t) => t.id === tip!.id));
   let tipTimer: ReturnType<typeof setTimeout> | undefined;
-  // Tooltip lives inside the chrome (one row, right under the tab) so it never overlaps the native page view: no overlay.
-  function enter(e: MouseEvent, t: Tab) {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    clearTimeout(tipTimer);
-    const warm = tip !== null || Date.now() - tipSeen < 1500;
-    tipTimer = setTimeout(() => {
-      if (!drag && !ui.menu) { tip = { t, x: Math.max(8, Math.min(r.left, window.innerWidth - 300)), y: r.bottom + 1 }; tipSeen = Date.now(); }
-    }, warm ? 0 : mode === "dots" ? 300 : 700);
-  }
   let tipSeen = 0;
+  function enter(e: MouseEvent, t: Tab) {
+    if (!look().tab_preview) return;
+    const el = e.currentTarget as HTMLElement;
+    clearTimeout(tipTimer);
+    const warm = tip !== null || Date.now() - tipSeen < 600; // from tab to tab without waiting again
+    tipTimer = setTimeout(() => {
+      if (mv || ui.menu || ui.dialog || !el.isConnected) return;
+      const r = el.getBoundingClientRect();
+      tip = { id: t.id, x: Math.max(8, Math.min(r.left, window.innerWidth - 296)), y: r.bottom + 2 };
+      if (!isChromePage(t.url) && !ASLEEP.includes(t.state)) send({ cmd: "tab_mem", id: t.id });
+    }, warm ? 40 : 450);
+  }
   const leave = () => { clearTimeout(tipTimer); if (tip) tipSeen = Date.now(); tip = null; };
+  $effect(() => { if (ui.menu || ui.dialog) leave(); });
   // A tab grows in and shrinks out, and its neighbours slide with it. Tabs restored at start do not animate.
   let live = false;
+  // The logo greets every new tab.
+  let hello = $state(0), known = new Set<string>();
+  $effect(() => {
+    const ids = tabs.map((t) => t.id);
+    if (live && ids.some((i) => !known.has(i))) hello++;
+    known = new Set(ids);
+  });
   $effect(() => { if (tabs.length) setTimeout(() => (live = true), 400); });
   function grow(node: HTMLElement, _: unknown, { direction }: { direction?: "in" | "out" | "both" } = {}) {
-    if (!live || matchMedia("(prefers-reduced-motion: reduce)").matches) return { duration: 0 };
+    if (!live || look().motion === "less" || matchMedia("(prefers-reduced-motion: reduce)").matches) return { duration: 0 };
     const w = node.getBoundingClientRect().width;
     return {
       duration: direction === "out" ? 140 : 200,
@@ -241,47 +308,47 @@
   }
   const stateLabel = (s: string) => ({ loading: "Loading", suspended: "Asleep", frozen: "Paused", idle: "Asleep", unloaded: "Not loaded yet", crashed: "Stopped working", error: "Stopped working" } as Record<string, string>)[s] ?? "";
   // One short line under the title: the site, then only what is unusual about the tab.
-  const detail = (t: Tab) => [agentMark(t.id) && AGENT_NOTE[agentMark(t.id)!], isChromePage(t.url) ? "" : hostOf(t.url), sessionOf(app.s, t.session_id)?.temporary ? "Private" : dev.on ? sessionOf(app.s, t.session_id)?.name : "", groupOf(app.s, t.group_id)?.name, t.muted ? "Muted" : t.audible ? "Playing sound" : "", stateLabel(t.state)].filter(Boolean).join(" · ");
+  const detail = (t: Tab) => [agentMark(t.id) && AGENT_NOTE[agentMark(t.id)!], isChromePage(t.url) ? "" : hostOf(t.url), sessionOf(app.s, t.session_id)?.temporary ? "Private" : dev.on ? sessionOf(app.s, t.session_id)?.name : "", groupOf(app.s, t.group_id)?.name, t.muted ? "Muted" : t.audible ? "Playing sound" : "", stateLabel(t.state), t.keep_awake ? "Stays active" : ""].filter(Boolean).join(" · ");
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="row" role="presentation" oncontextmenu={stripMenu} ondblclick={dbl} onmousedown={(e) => e.button === 0 && empty(e) && send({ cmd: "window", action: "drag" })} ondragover={(e) => (drag ? e.preventDefault() : urlOverEnd(e, "end"))} ondragleave={(e) => e.currentTarget === e.target && clearUrl()} ondrop={(e) => (drag ? dropEnd(e) : urlDropEnd(e, "end"))}>
+<div class="row" role="presentation" oncontextmenu={stripMenu} ondblclick={dbl} onmousedown={(e) => e.button === 0 && empty(e) && send({ cmd: "window", action: "drag" })} onpointerenter={askShot} ondragover={(e) => urlOverEnd(e, "end")} ondragleave={(e) => e.currentTarget === e.target && clearUrl()} ondrop={(e) => urlDropEnd(e, "end")}>
   {#if !maxed}
     <div class="rz w" onmousedown={(e) => { e.stopPropagation(); send({ cmd: "window", action: "drag_resize_nw" }); }}></div>
     <div class="rz n" onmousedown={(e) => { e.stopPropagation(); send({ cmd: "window", action: "drag_resize_n" }); }}></div>
     <div class="rz e" onmousedown={(e) => { e.stopPropagation(); send({ cmd: "window", action: "drag_resize_ne" }); }}></div>
   {/if}
-  <span class="mark" aria-hidden="true"><Logo size={16} /></span>
-  {#if dev.on}<button class="icon-btn sb" class:on={ui.sidebar} aria-label="Toggle sidebar" aria-pressed={ui.sidebar} title="Sidebar" onclick={() => toggleSidebar()}><Icon name="sidebar" /></button>{/if}
-  <div class="scroller" class:url-end={urlEnd === "end"} role="tablist" aria-label="Tabs" bind:this={scroller} onwheel={wheel} onscroll={() => { leave(); fades(); }}
+  <span class="mark" aria-hidden="true">{#key hello}<Logo size={16} play={hello > 0} />{/key}</span>
+  {#if dev.on && shows("sidebar")}<button class="icon-btn sb" class:on={ui.sidebar} aria-label="Toggle sidebar" aria-pressed={ui.sidebar} title="Sidebar" onclick={() => toggleSidebar()}><Icon name="sidebar" /></button>{/if}
+  <div class="scroller" class:url-end={urlEnd === "end"} class:moving={!!on} role="tablist" aria-label="Tabs" bind:this={scroller} onwheel={wheel} onscroll={() => { leave(); fades(); }}
     class:fl={fadeL} class:fr={fadeR}>
-    {#each items as it (it.kind === "label" ? "g" + it.g.id : it.t.id)}
+    {#each items as it, i (it.kind === "label" ? it.key : it.t.id)}
       {#if it.kind === "label"}
-        <button class="glabel" class:shut={it.g.collapsed} style="--gc:{it.g.color};--on:{onColour(it.g.color)}" aria-expanded={!it.g.collapsed} aria-label="Group {it.g.name}, {it.count} tabs"
+        <button class="glabel" class:shut={it.g.collapsed} style="--gc:{it.g.color};--on:{onColour(it.g.color)}" style:transform={offset(i)} aria-expanded={!it.g.collapsed} aria-label="Group {it.g.name}, {it.count} tabs"
           onclick={() => send({ cmd: "update_group", id: it.g.id, collapsed: !it.g.collapsed })}
-          oncontextmenu={(e) => labelMenu(e, it.g)}
-          ondragover={(e) => drag && e.preventDefault()} ondrop={(e) => dropLabel(e, it.g)}>
+          oncontextmenu={(e) => labelMenu(e, it.g)}>
           <span class="chip">{#if mode !== "dots"}<span class="truncate">{it.g.name}</span>{/if}{#if it.g.collapsed}<span class="cnt">{it.count}</span>{/if}</span>
         </button>
       {:else}
         {@const t = it.t}
         {@const sess = sessionOf(app.s, t.session_id)}
         {@const mark = agentMark(t.id)}
+        {@const held = on?.id === t.id}
+        {@const grp = held ? groupOf(app.s, into) : it.g}
         {@const small = mode === "dots" || t.pinned}
         <div
           in:grow out:grow
           class="tab {mode}" class:pinned={t.pinned} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
-          class:grp={!!it.g} class:last={!!it.g && it.last} class:dragging={drag === t.id} class:url-target={urlTab === t.id}
+          class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:url-target={urlTab === t.id}
           class:drop-before={drop?.id === t.id && !drop.after} class:drop-after={drop?.id === t.id && drop.after}
-          style="--gc:{it.g?.color ?? 'transparent'}"
+          style="--gc:{grp?.color ?? 'transparent'}" style:transform={offset(i)}
           role="tab" data-id={t.id} tabindex={t.id === app.s.active_tab_id ? 0 : -1} aria-selected={t.id === app.s.active_tab_id}
           aria-label={[tabTitle(t), detail(t), t.pinned && "Pinned"].filter(Boolean).join(", ")}
-          draggable="true"
+          onpointerdown={(e) => grab(e, t, i)}
           onclick={(e) => click(e, t)} onauxclick={(e) => aux(e, t)}
           oncontextmenu={(e) => ctx(e, t)} onkeydown={(e) => key(e, t)}
           onmouseenter={(e) => enter(e, t)} onmouseleave={leave} onfocus={reveal} onmousedown={(e) => { leave(); if (e.button === 1) e.preventDefault(); }}
-          ondragstart={(e) => { drag = t.id; leave(); e.dataTransfer?.setData(TAB_MIME, t.id); e.dataTransfer?.setData("text/plain", t.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
-          ondragend={() => (drag = drop = null)} ondragover={(e) => over(e, t)} ondrop={(e) => dropOn(e, t)}
+          ondragover={(e) => isUrlDrag(e) && urlOverTab(e, t)} ondrop={(e) => isUrlDrag(e) && urlDropTab(e, t)}
         >
           <span class="in">
             <span class="fav" class:faded={ASLEEP.includes(t.state)}>
@@ -323,11 +390,19 @@
   </div>
 </div>
 
-{#if tip}
-  {@const t = tip.t}
-  <div class="tip popup" style:left="{tip.x}px" style:top="{tip.y}px" role="tooltip">
-    <div class="tt truncate">{tabTitle(t)}</div>
-    {#if detail(t)}<div class="tm truncate">{detail(t)}</div>{/if}
+{#if tip && tipTab}
+  {@const t = tipTab}
+  {@const pic = shotOf(t)}
+  {@const m = mem[t.id]}
+  <div class="tip popup" style:left="{tip.x}px" style:top="{tip.y}px" role="tooltip" use:cutout={[tip.x, tip.y]}>
+    {#key t.id}
+      {#if pic}<img class="pic" src={pic} alt="" />{/if}
+      <div class="tx">
+        <div class="tt">{tabTitle(t)}</div>
+        {#if detail(t)}<div class="tm truncate">{detail(t)}</div>{/if}
+        {#if m && !ASLEEP.includes(t.state)}<div class="tr"><Icon name="activity" size={14} />Memory: {m.mb} MB{#if m.tabs > 1}<span class="tm">, shared by {m.tabs} tabs</span>{/if}</div>{/if}
+      </div>
+    {/key}
   </div>
 {/if}
 
@@ -352,11 +427,12 @@
   .win .wb:hover { background: var(--surface-3); color: var(--text); }
   .win .wb.close:hover { background: #e81123; color: #fff; }
   .win .wb:focus-visible { box-shadow: inset var(--focus); }
-  .add { display: flex; align-items: center; flex: none; margin: 4px 0 3px -4px; align-self: center; }
-  .add .icon-btn { width: 28px; height: 28px; }
+  .add { display: flex; align-items: center; flex: none; gap: 2px; margin: 4px 0 5px -4px; align-self: stretch; }
+  /* The same shape and height as a tab next to it. */
+  .add .icon-btn { width: calc(var(--strip-h) - 5px); height: calc(var(--strip-h) - 5px); border-radius: var(--radius); }
 
   /* Tabs are rounded pills on the window colour. The space around a pill still belongs to its tab, so it can be clicked. */
-  .tab { position: relative; width: 240px; flex: 0 1 auto; min-width: 56px; padding: 4px 1px 5px; outline: none; container-type: inline-size; }
+  .tab { position: relative; width: var(--tab-w); flex: 0 1 auto; min-width: 56px; padding: 4px 1px 5px; outline: none; container-type: inline-size; }
   .tab.compact { width: 160px; min-width: 48px; }
   .tab.dots, .tab.pinned { flex: none; min-width: 0; width: 38px; }
   .in { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; height: 100%; padding: 0 10px; border-radius: var(--radius); transition: background var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out); }
@@ -365,6 +441,7 @@
   .tab.active { z-index: 2; }
   .tab.active { --pill: light-dark(var(--surface), var(--surface-3)); }
   .tab.active .in { background: var(--pill); box-shadow: 0 0 0 0.5px light-dark(#0f101a14, #ffffff14), 0 1px 3px light-dark(#0f101a1f, #00000059); }
+  :global(:root[data-glass]) .tab.active .in { box-shadow: var(--edge), 0 1px 4px light-dark(#0f101a1f, #00000059); }
   .tab.selected .in { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .tab.active.selected .in { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
   .fav { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
@@ -378,12 +455,17 @@
   .tab.active .sep, .tab:hover .sep, .tab:has(+ .tab:hover) .sep, .tab:has(+ .tab.active) .sep, .tab.pinned .sep, .tab.last .sep, .scroller > :last-child .sep { opacity: 0; }
   .title { flex: 1; font-size: 12.5px; color: var(--text-muted); text-overflow: clip; mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); transition: color var(--dur) var(--ease-out); }
   .tab.active .title { color: var(--text); }
-  .tab.dragging { opacity: 0.4; }
+  /* Moving a tab. */
+  .scroller.moving > * { transition: transform 200ms var(--ease-out); will-change: transform; }
+  .scroller.moving > .lift { transition: none; z-index: 4; }
+  .scroller.moving > .lift.landing { transition: transform 170ms var(--ease-out); }
+  .tab.lift .in { background: light-dark(#ffffff, #3b3d47); box-shadow: 0 0 0 0.5px light-dark(#0f101a1f, #ffffff2e), 0 4px 14px light-dark(#0f101a33, #00000080); }
+  .scroller.moving .sep, .scroller.moving .x { opacity: 0 !important; }
   .ic { display: grid; flex: none; width: 16px; place-items: center; color: var(--text-muted); }
   .ic.bad { color: var(--danger); }
   .held { display: grid; place-items: center; flex: none; color: var(--accent); }
   .held.paused { color: var(--text-muted); }
-  .snd { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-right: 18px; border-radius: 12px; color: var(--text-muted); }
+  .snd { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-right: 18px; border-radius: var(--r-full); color: var(--text-muted); }
   .snd:hover { background: var(--surface-3); color: var(--text); }
   .tab.url-target .in { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft); }
   .scroller.url-end { box-shadow: inset -2px 0 0 var(--accent); }
@@ -396,7 +478,7 @@
   .tab.drop-before::before, .tab.drop-after::before { content: ""; position: absolute; top: 4px; bottom: 5px; width: 2px; border-radius: 1px; background: var(--accent); z-index: 2; }
   .tab.drop-before::before { left: -1px; }
   .tab.drop-after::before { right: -1px; }
-  .x { position: absolute; right: 4px; top: 50%; margin-top: -12px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 12px; color: var(--text-faint); opacity: 0; transition: opacity var(--dur), background var(--dur); background: transparent; }
+  .x { position: absolute; right: 4px; top: 50%; margin-top: -12px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-full); color: var(--text-faint); opacity: 0; transition: opacity var(--dur), background var(--dur); background: transparent; }
   .tab:hover .x, .tab:focus-within .x, .tab.active .x { opacity: 1; }
   .tab:hover .title, .tab:focus-within .title, .tab.active .title { mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent calc(100% - 22px)); }
   .x:hover { background: var(--surface-3); color: var(--text); }
@@ -410,13 +492,18 @@
   .glabel::after { left: 4px; border-radius: 2px 0 0 2px; }
   .glabel.shut { margin-right: 4px; }
   .glabel.shut::after { display: none; }
-  .chip { display: flex; align-items: center; gap: 6px; height: 22px; min-width: 14px; max-width: 130px; padding: 0 8px; border-radius: 7px; background: var(--gc); color: var(--on); font-size: 12px; font-weight: 600; transition: filter var(--dur); }
+  .chip { display: flex; align-items: center; gap: 6px; height: 22px; min-width: 14px; max-width: 130px; padding: 0 8px; border-radius: var(--radius-sm); background: var(--gc); color: var(--on); font-size: 12px; font-weight: 600; transition: filter var(--dur); }
   .glabel:hover .chip { filter: brightness(1.08); }
   .glabel:focus-visible { box-shadow: none; }
   .glabel:focus-visible .chip { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
   .cnt { min-width: 16px; padding: 0 4px; border-radius: 8px; background: color-mix(in srgb, var(--on) 20%, transparent); font-size: 11px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
 
-  .tip { position: fixed; z-index: 60; width: max-content; max-width: 320px; height: 36px; box-sizing: border-box; padding: 2px 10px; display: flex; flex-direction: column; justify-content: center; pointer-events: none; }
-  .tt { font-weight: 600; font-size: 12.5px; line-height: 16px; }
-  .tm { font-size: 11.5px; line-height: 15px; color: var(--text-muted); }
+  .tip { position: fixed; z-index: 60; width: 288px; overflow: hidden; pointer-events: none; }
+  .tip > * { animation: card 180ms var(--ease-out); }
+  @keyframes card { from { opacity: 0; transform: translateY(-4px); } }
+  .pic { display: block; width: 100%; height: 162px; object-fit: cover; object-position: top; border-radius: 0; border-bottom: 1px solid var(--border); }
+  .tx { display: grid; gap: 3px; padding: 10px 12px 11px; }
+  .tt { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .tm { font-size: 12px; color: var(--text-muted); }
+  .tr { display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 12px; font-variant-numeric: tabular-nums; } .tr .tm { margin-left: -6px; }
 </style>

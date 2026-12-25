@@ -78,7 +78,7 @@ Columns: Feature | Source (file:line, key fn) | Ed | Status | Docs | Tests | Lim
 | Downloads | `procs.rs:362 add_DownloadStarting`, `:407 StateChanged`, `unique_name`; toast in `app.rs` | P | IMPLEMENTED | IMPROVEMENT_PLAN P0-1 | `unique_name_never_overwrites` (helper only). Live 2026-12-25: file download with progress, finished message and list (`downloads.rs`, `DownloadsButton.svelte`) | L: open, show in folder and cancel not verified live. S: filename sanitising via `file_name()` only | CORE-5 |
 | Picture-in-picture | none in src (only `Picture` snapshot wording) | P | PROPOSED | none | - | L: Chromium native PiP button may work in page | Live-check |
 | Media controls / audio indicator / mute | `platform.rs:269 IsDocumentPlayingAudio` used only to exempt tabs from sleep | P | PARTIAL | MEMORY | `eligibility_rules` | L: no speaker icon, no mute, no media-key UI | Surface playing state in tab strip |
-| Site permissions (camera, mic, location, notifications) | `permissions.rs`, `app.rs permission_views`, `SitePermissions.svelte` | P | IMPLEMENTED | IPC (`permissions_list`, `permission_set`) | Live 2026-12-25: permission set and list | L: prompt UI not verified live. S: no per-site policy beyond WebView2's saved choices | CORE-6 |
+| Site permissions (camera, mic, location, notifications) | `permissions.rs`, `app.rs permission_views`, `SitePermissions.svelte` | P | LIVE_VERIFIED | IPC (`permissions_list`, `permission_set`) | Live 2026-12-25: permission set and list; question UI (section 2.3a) | S: lasting answers are WebView2's own, per profile | CORE-6 |
 | Certificate / connection info | grep `certificate`: none | P | PROPOSED | none | - | L: no padlock info; `http://` colour only (AddressBar) | Add ServerCertificate display |
 | External-protocol open with confirm | `app.rs:1003 OpenExternal`, `ipc.rs ConfirmExternal`, test `external_requests` | P | VERIFIED | SECURITY | `external_requests`, `rate_limit` | S: confirm required, url must match stored | - |
 | New-window requests become tabs | `webviews.rs:259,307`; `app.rs:589` | P | BUILT | - | `nav_rules` | L: popup windows (OAuth) lose opener relationship | Test OAuth flows |
@@ -95,6 +95,32 @@ Columns: Feature | Source (file:line, key fn) | Ed | Status | Docs | Tests | Lim
 | Themes (system/light/dark) | `model.rs apply` validates; `app.css` | P | BUILT | UI_DESIGN | `presets_and_settings_patch` | - | - |
 | Liquid glass look | `platform.rs set_glass, picture`; `app.rs apply_look, behind`; `app.css :root[data-glass]` | P | LIVE_VERIFIED | UI_DESIGN, IPC | none; seen live 2026-12-25 | L: needs Windows 11 22H2 | - |
 | Toasts, dialogs | `Toasts.svelte`, `Dialog.svelte` | P | BUILT | UI_DESIGN | none | - | - |
+
+### 2.3a Round of 2026-12-25
+
+Listed here to keep one table. Status source "Run": the main session's report of a live run on 2026-12-25, passed to the
+doc engineer. No screenshot or log line is stored in the repo, and nothing was re-run for this table. Paths are under
+`apps/desktop/src` and `ui/src/lib`. These rows are not counted in section 1. Tasks: REGISTRY M6.
+
+| Feature | Source | Ed | Status | Evidence | Notes |
+|---|---|---|---|---|---|
+| Ctrl+G group/ungroup; hover card with picture and memory | `actions.ts groupNow`, `shortcuts.ts`, `TabStrip.svelte`, `app/pagecmd.rs tab_shot, tab_mem` | P | LIVE_VERIFIED | Run | Memory is per process |
+| Page menu as in Chrome; Inspect also with Developer Mode off | `platform.rs hook_page_menu`; `model.rs DeveloperSettings::public` | P | LIVE_VERIFIED | Run | OD-025 |
+| DevTools docked right/bottom/left or window; element picker | `devdock.rs`, `Devtools.svelte` | P | LIVE_VERIFIED | Run; unit `only_devtools_windows_are_taken` | No debugging port |
+| Permission question: until close / always / never | `permissions.rs`, `PermissionAsk.svelte` | P | LIVE_VERIFIED | Run | OD-025 |
+| Extensions panel pin, on/off, remove; off ones hidden | `ExtBar.svelte` | P | LIVE_VERIFIED | Run | - |
+| In-page "Add to Flux"; theme note | `app/pagecmd.rs`, `ext/mod.rs STORE_BUTTON_JS` | P | LIVE_VERIFIED | Run | OD-025 |
+| Tab drag slide; F logo animation | `TabStrip.svelte`, `Logo.svelte` | P | LIVE_VERIFIED | Run | - |
+| `view-source:` address; zoom icon in address bar | `browser.rs set_url`, `AddressBar.svelte` | P | LIVE_VERIFIED | Run | - |
+| Tab sleep time and Stay active | `app/pagecmd.rs tab_sleep`, `browser.rs set_sleep_after` | P | LIVE_VERIFIED | Run | Private tabs not saved |
+| Custom DNS over HTTPS | `dns.rs`, `Dns.svelte` | P | LIVE_VERIFIED | Run; unit tests in `dns.rs` | Applies after restart |
+| User agents: templates, saved, all tabs, per site/path, per tab | `ua.rs`, `UserAgents.svelte` | P; per tab DM | LIVE_VERIFIED | Run; unit tests in `ua.rs` | OD-025 |
+| Window settings: corners, bar height, tab size, buttons, reset | `model.rs InterfaceSettings`, `Settings.svelte`, `app.css` | P | LIVE_VERIFIED | Run; unit `interface_changes_only_to_known_values` | - |
+| Six live wallpapers that react to the pointer | `live.ts`, `LiveWallpaper.svelte` | P | LIVE_VERIFIED | Run | CPU cost not measured |
+| Request interceptor, UI | `app/intercept.rs`, `InterceptPanel.svelte` | DM | LIVE_VERIFIED | Run; unit tests in `intercept.rs` | OD-025 |
+| Request interceptor, agent (`net_intercept`) | `app/intercept.rs`, `crates/flux-mcp/src/lib.rs` | DM | TEST_VERIFIED | e2e `agent_intercepts_headless` (`tests/e2e_net.rs`), headless, automation API | MCP tool itself not covered by that test |
+| Sidebar redesign; numbered, coloured sessions | `Sidebar.svelte`, `browser.rs add_numbered_session` | DM | LIVE_VERIFIED | Run | - |
+| Offline page game "Signal run" | `OfflineGame.svelte`, `ErrorPage.svelte` | P | LIVE_VERIFIED | Run | - |
 
 ### 2.4 Privacy and security
 
@@ -133,7 +159,7 @@ Columns: Feature | Source (file:line, key fn) | Ed | Status | Docs | Tests | Lim
 | Feature | Source | Ed | Status | Docs | Tests | Notes | Improve |
 |---|---|---|---|---|---|---|---|
 | Developer Mode setting + `effective()` | `model.rs:215-222,446`; `DeveloperSettings` | DM | PARTIAL | IMPROVEMENT_PLAN | `developer_mode_model` | L: no caller of `effective()` outside model (grep) (D-07). `#[allow(dead_code)]` at `model.rs:445` | P1-2b |
-| Native DevTools (WebView2's own: Elements, Network, Console) | `app.rs:1757 Cmd::Devtools`; `platform.rs:130` (F12, Ctrl+Shift+I/J/C); dock button `DevDock.svelte:55` | DEV | BUILD_VERIFIED | EDITIONS | general 159 and dev 169 tests pass; clippy clean (main session run 2026-12-25) | Live DevTools open from the dock not run | P3-2, DEV-2 |
+| Native DevTools (WebView2's own: Elements, Network, Console) | `app/pagecmd.rs devtools`, `devdock.rs`; `platform.rs` keys; dock button `DevDock.svelte` | P (OD-025) | LIVE_VERIFIED | EDITIONS | Docked and window modes: section 2.3a | Open from the dock button not separately reported | DEV-4, DEV-2 |
 | Developer dock (Request rules, Conditions, Cookies) | `DevDock.svelte`, `dock.svelte.ts`, `dock.net.svelte.ts` | DEV | BUILD_VERIFIED | UI_DESIGN | general 159 and dev 169 tests pass (main session run 2026-12-25) | Live dock check not run | P3-4, DEV-2 |
 | Network panel (capture, detail, HAR, replay, cURL) | REMOVED per OD-017. `NetworkPanel.svelte` and `NetDetailPane.svelte` deleted (git status). WebView2's DevTools Network tab replaces it | DEV | BUILD_VERIFIED | NETWORK | general 159 and dev 169 tests pass (main session run 2026-12-25). Backend tests (`lifecycle_and_ring`, `har_redaction`, ...) not re-checked in this pass | Backend in `net.rs` not reviewed for dead code | DEV-2 |
 | Console panel | REMOVED per OD-017. `ConsolePanel.svelte` deleted. WebView2's DevTools Console replaces it | DEV | BUILD_VERIFIED | - | general 159 and dev 169 tests pass (main session run 2026-12-25). `net.rs` console ring not reviewed | Remove dead console backend if nothing uses it | DEV-2 |

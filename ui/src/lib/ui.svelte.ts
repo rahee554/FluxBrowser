@@ -12,7 +12,7 @@ export interface DialogSpec {
 type Act = { label: string; run: () => void };
 /** `dl` = a running download whose progress the message shows; `open` = what a click on the message does; `also` = second button. */
 interface ToastMore { title?: string; icon?: string; dl?: number; file?: boolean; open?: () => void; also?: Act; ms?: number }
-export interface Toast extends ToastMore { id: number; level: "info" | "error"; text: string; count?: number; action?: Act }
+export interface Toast extends ToastMore { id: number; level: "info" | "error"; text: string; count?: number; /** Counts up when a message takes the place of the last one. */ rev?: number; action?: Act }
 
 const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 
@@ -34,6 +34,12 @@ export const ui = $state({
   toasts: [] as Toast[],
   /** Saved site permissions, asked for when Settings shows them. */
   permissions: null as import("./types").SitePermission[] | null,
+  /** Questions of pages (camera, location, …) that wait for an answer. */
+  asks: [] as import("./types").PermissionAsk[],
+  /** Address of a store page that offers a theme, which cannot be installed. */
+  themeUrl: "",
+  zoomPop: false,
+  zoomSeen: 0,          // counts up when a key changed the zoom
   focusAddress: 0,      // not 0: asked for; the address bar sets it back
   tasks: false,         // task manager (lazy chunk)
   memChip: ls("dl.memchip", "0") === "1",
@@ -77,13 +83,19 @@ const arm = (id: number, ms: number) => {
   timers.set(id, setTimeout(() => dismissToast(id), ms));
 };
 export function toast(text: string, level: "info" | "error" = "info", action?: Act, more: ToastMore = {}) {
-  const dup = !action && !more.dl && ui.toasts.find((t) => t.text === text && t.level === level && !t.action);
-  if (dup) { dup.count = (dup.count ?? 1) + 1; if (level !== "error") arm(dup.id, 4000); return dup.id; }
+  if (level === "error") {
+    const dup = ui.toasts.find((t) => t.text === text && t.level === level && !t.action);
+    if (dup) { dup.count = (dup.count ?? 1) + 1; return dup.id; }
+  } else if (!action && !Object.keys(more).length) {
+    // A short note takes the place of the last one: "Bookmarked", then "Bookmark removed". They do not pile up.
+    const last = ui.toasts.find((t) => t.level === "info" && !t.action && !t.dl && !t.title && !t.open);
+    if (last) { last.text = text; last.rev = (last.rev ?? 0) + 1; arm(last.id, 3200); return last.id; }
+  }
   const id = ++tid;
   ui.toasts.push({ id, level, text, action, ...more });
   while (ui.toasts.length > 3) dismissToast(ui.toasts[0].id);
   // An error stays until it is dismissed; the rest leave on their own.
-  if (level !== "error") arm(id, more.ms ?? (action ? 7000 : 4000));
+  if (level !== "error") arm(id, more.ms ?? (action ? 7000 : 3200));
   return id;
 }
 

@@ -56,18 +56,20 @@
     ], e.clientX, e.clientY);
   }
   const bg = $derived(priv ? undefined : background(app.s.settings.page_background, app.s.background_rev));
+  const live = $derived(!priv && app.s.settings.page_background?.startsWith("live:") ? app.s.settings.page_background.slice(5) : "");
   const dim = $derived(app.s.settings.page_background === "image" && !priv ? show.dim / 100 : 0);
   let custom = $state(false);
   let edit: HTMLElement | undefined = $state();
   const closeCustom = async () => { custom = false; await tick(); edit?.focus(); };
 </script>
 
-<div class="start" class:pic={!!bg} class:open={custom} style:background={bg?.css} style:color-scheme={bg?.tone} style:--dim={dim}>
+{#if live}{#await import("./LiveWallpaper.svelte") then { default: Live }}<Live name={live} />{/await}{/if}
+<div class="start" class:pic={!!bg} class:open={custom} style:background={live ? "none" : bg?.css} style:color-scheme={bg?.tone} style:--dim={dim}>
   <div class="col">
     {#if priv}<span class="pi"><Icon name="private" size={48} /></span><h1>Private tab</h1>
       <p class="muted">Pages you open here are not saved in your history. Cookies and site data are deleted when you close the tab.</p>
     {:else if show.clock}<div class="clock"><time>{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time><span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</span></div>
-    {:else}<Logo size={56} />{/if}
+    {:else}{#key tab?.id}<Logo size={56} play />{/key}{/if}
     {#if show.search || priv}<form class="sbox" onsubmit={(e) => { e.preventDefault(); search(); }}>
       <Icon name="search" size={16} />
       <input bind:value={q} placeholder="Search or enter address" aria-label="Search or enter address" autocomplete="off" spellcheck="false" />
@@ -107,13 +109,15 @@
   .clock { display: grid; justify-items: center; gap: 4px; } .clock time { font-size: 64px; font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; } .clock span { font-size: 14px; }
   /* On a picture, boxes are glass and text sits on a plate, so it reads on any picture. */
   .pic .sbox, .pic .fav { background: light-dark(#ffffffc7, #1c1e25a8); border-color: light-dark(#ffffff, #ffffff33); backdrop-filter: blur(18px) saturate(1.5); color: var(--text); }
+  :global(:root[data-glass]) .pic .sbox:not(:focus-within), :global(:root[data-glass]) .pic .fav, :global(:root[data-glass]) .pic .clock, :global(:root[data-glass]) .pic .recent, :global(:root[data-glass]) .edit { box-shadow: var(--edge); }
+  :global(:root[data-glass]) .pic .sbox, :global(:root[data-glass]) .pic .fav, :global(:root[data-glass]) .pic .clock { background: var(--sheen), light-dark(#ffffff94, #1c1e2578); backdrop-filter: blur(16px) saturate(1.9); }
   .pic .tile > .truncate { padding: 2px 9px; border-radius: 10px; background: light-dark(#ffffff94, #1417208c); backdrop-filter: blur(12px); text-shadow: none; }
-  .pic .clock, .pic .col > p, .pic .recent { padding: 10px 16px; border-radius: 16px; background: light-dark(#ffffffc7, #141720a8); backdrop-filter: blur(18px) saturate(1.5); text-shadow: none; }
+  .pic .clock, .pic .col > p, .pic .recent { padding: 10px 16px; border-radius: var(--radius); background: light-dark(#ffffffc7, #141720a8); backdrop-filter: blur(18px) saturate(1.5); text-shadow: none; }
   .pic .tile, .pic .clock, .pic p, .pic .recent button { color: var(--text); }
   .recent { width: 100%; margin-top: 10px; display: grid; gap: 2px; } h2 { margin: 0 0 4px 10px; font-size: 12px; font-weight: 600; color: var(--text-muted); } .pic h2 { color: var(--text); }
   .recent button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: var(--radius); text-align: left; } .recent button:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
   .recent .muted { margin-left: auto; font-size: 12px; } .pic .recent .muted { color: inherit; }
-  .edit { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px 0 11px; border-radius: 16px; font-size: 12.5px; color: var(--text); background: light-dark(#ffffffb8, #24262eb0); border: 1px solid light-dark(#00000014, #ffffff24); backdrop-filter: blur(16px); }
+  .edit { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px 0 11px; border-radius: var(--radius); font-size: 12.5px; color: var(--text); background: light-dark(#ffffffb8, #24262eb0); border: 1px solid light-dark(#00000014, #ffffff24); backdrop-filter: blur(16px); }
   .edit:hover { background: var(--raised); }
   .side { position: absolute; top: 0; right: 0; bottom: 0; width: 332px; display: flex; flex-direction: column; background: var(--bar); border-left: 1px solid var(--border); animation: slide 220ms var(--ease-out); }
   @keyframes slide { from { transform: translateX(40px); opacity: 0; } }
@@ -123,7 +127,7 @@
   h1 { margin: 0; font-size: 20px; font-weight: 600; }
   p { margin: 0; text-align: center; max-width: 420px; line-height: 1.6; }
   .pi { color: var(--text-muted); }
-  .sbox { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 16px; border-radius: 22px; background: var(--surface); border: 1px solid var(--border-input); color: var(--text-muted); }
+  .sbox { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 16px; border-radius: var(--r-full); background: var(--surface); border: 1px solid var(--border-input); color: var(--text-muted); }
   .sbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .sbox input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--text); font-size: 14px; }
   .sbox input::placeholder { color: var(--text-muted); opacity: 1; } .pic .sbox input::placeholder { color: var(--text); }

@@ -6,13 +6,16 @@ doesn't parse into the command enum (`#[serde(tag = "cmd", rename_all = "snake_c
 
 ## Developer Mode gate (one build)
 
-The developer commands (`devtools`, `net_*`, `cookies_*`, `cookie_set`, `cookie_delete`, `set_emulation`,
-`ext_load_unpacked`, `set_user_agent` scopes `tabs`/`session`, `net_conditions` with `user_agent`, and
-`update_session` with `user_agent` or `proxy`) now parse in the public binary too. They are refused at one point
+The developer commands (`devtools`, `devtools_area`, `devtools_close`, `agent_pause`, `window_size`, `net_*`,
+`cookies_*`, `cookie_set`, `cookie_delete`, `set_emulation`, `ext_load_unpacked`, `set_user_agent` scopes
+`tabs`/`session`, `net_conditions` with `user_agent`, and `update_session` with `user_agent` or `proxy`) now parse in
+the public binary too. They are refused at one point
 (`Cmd::dev_gate`, called first in `App::cmd`) unless `Settings::effective()` has the matching toggle on; a refused
-command is dropped, a warning names only the command, and the UI gets an error toast. Toggles: devtools_shortcut,
-network_console_panels (`net_*`), request_rules (`net_rule_*`), cookie_tools, responsive_toolbar (`set_emulation`),
-per_tab_ua, load_unpacked_extensions, isolated_accounts (`update_session.proxy`). `set_user_agent` scope `all` is public
+command is dropped, a warning names only the command, and the UI gets an error toast. Toggles: devtools_shortcut
+(`devtools*`), agent_control (`agent_pause`, `window_size`), network_console_panels (`net_*`), request_rules
+(`net_rule_*`, `net_intercept`), cookie_tools, responsive_toolbar (`set_emulation`), per_tab_ua,
+load_unpacked_extensions, isolated_accounts (`update_session.proxy`). While Developer Mode is off,
+`effective()` still has `devtools_shortcut` on (OD-025), so the `devtools*` commands pass in public mode. `set_user_agent` scope `all` is public
 and writes `settings.user_agent`, the same field as `set_settings.user_agent` (validated by `valid_ua`).
 `net_export_har` has a new field `confirm: boolean` (default false), required when `include_secrets` is true.
 `session_export` only includes cookies when `cookie_tools` is on and never exports private sessions. Agent control
@@ -75,7 +78,13 @@ type Cmd =
   | { cmd: "delete_workspace"; id: string }
   | { cmd: "switch_workspace"; id: string }
   | { cmd: "set_settings"; settings: Partial<Settings> }
-  | { cmd: "devtools"; id: string }                         // Developer Mode (devtools_shortcut)
+  | { cmd: "devtools"; id: string }   // devtools_shortcut. Opens the tab's DevTools; closes them if docked beside it
+  | { cmd: "devtools_close"; id: string }
+  | { cmd: "devtools_area"; x: number; y: number; w: number; h: number } // room for docked DevTools, window logical px; w or h < 1 = none
+  | { cmd: "permission_answer"; id: number; answer: "always" | "visit" | "block" | "dismiss" } // to `permission_asks`; refused over automation
+  | { cmd: "tab_shot" }               // picture of the visible page for the tab hover card; answers with `tab_shot`
+  | { cmd: "tab_mem"; id: string }    // memory of the tab's process; answers with `tab_mem`
+  | { cmd: "net_intercept"; id: string; req: InterceptReq } // request_rules; see "Request interceptor" below
   | { cmd: "screenshot"; ids: string[] }
   | { cmd: "find"; id: string; text: string; forward: boolean }  // same text again = next/previous match; answers with find_result
   | { cmd: "find_stop"; id: string }                   // remove the highlights
@@ -97,6 +106,14 @@ type Msg =
   | { type: "metrics"; metrics: State["metrics"] }
   | { type: "permissions"; items: { origin: string; kind: PermissionKind; state: "allow" | "block" }[] }  // choices saved by WebView2, for the normal profiles that have an open page, and always the main profile. `permission_set` writes to every normal profile, also one without an open page
   | { type: "behind"; rev: number }  // answer to `behind`: picture of the page at `/behind/<rev>` (memory only, chrome origin only); 0 = none
+  | { type: "permission_asks"; items: PermissionAsk[] } // all open site questions (at most 8 per tab); replaces the last list
+  | { type: "tab_shot"; id: string; rev: number }    // picture at `/shot/<rev>`, handed out once; none if minimised or no page
+  | { type: "tab_mem"; id: string; mb: number; tabs: number } // `tabs` = tabs sharing that process
+  | { type: "store_theme"; id: string; url: string } // the Web Store page in front offers a theme, which Flux cannot install
+  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[] }
+  | { type: "net_held_detail"; tab_id: string; request_id: string; headers: [string, string][]; body: string | null;
+      truncated?: boolean; binary?: boolean; no_body?: boolean }  // the last three only for a held response
+  // `net_batch`, `net_detail`, `cookies`, `console`: docs/NETWORK.md. `tab_patch`, `processes`, `file_picked`: below.
   | { type: "find_result"; id: string; index: number; count: number }  // index is 1-based; 0 = none
   | { type: "downloads"; items: Download[] }           // Download.kind: "file" | "extension" (a package on its way to the review dialog: cancel only; it leaves the list when it is ready)
                                                      //           // newest first, at most 4 a second; kept in memory only
@@ -104,13 +121,25 @@ type Msg =
   | { type: "toast"; level: "info" | "error"; text: string }
   | { type: "confirm_external"; id: string; url: string }; // page tried to open mailto:/tel:; UI shows a dialog
 
-type TabState = "unloaded" | "loading" | "active" | "background" | "suspended" | "crashed" | "error";
+type TabState = "unloaded" | "loading" | "active" | "background" | "trimmed" | "frozen" | "idle" | "suspended"
+  | "crashed" | "error";
 interface Tab { id: string; workspace_id: string; group_id: string | null; session_id: string;
   url: string; title: string; custom_title: string | null; favicon: string | null;
-  state: TabState; pinned: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number; }
+  state: TabState; pinned: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
+  zoom?: number | null;          // page zoom of the tab now (1.0 = 100%)
+  net_capture: boolean; net_conditions_active: boolean;
+  net_conditions?: object | null; // docs/NETWORK.md
+  net_held?: number | null;      // interceptor on: how many requests wait; null = off
+  shield_blocked: number; emulation?: Emulation | null;
+  keep_awake: boolean;
+  sleep_after?: number | null;   // minutes in the background until it sleeps; null = as the memory saver says
+  thumb?: string | null;         // data URL, idle tabs only, never saved
+  audible: boolean; muted: boolean;
+  error?: null | "offline" | "not_found" | "refused" | "timeout" | "failed"; }
 interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean; }
 interface Session { id: string; name: string; profile: string; color: string | null; temporary: boolean;
-  created_at: number; last_used_at: number; user_agent?: string | null; proxy?: string | null; }
+  created_at: number; last_used_at: number; user_agent?: string | null; proxy?: string | null;
+  shields?: boolean | null; }
 interface Workspace { id: string; name: string; }
 interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "compact" | "dots";
   default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
@@ -118,7 +147,22 @@ interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "c
   search_url: string;
   developer_mode: boolean;      // Developer Mode master switch, off by default (OD-019)
   developer: DeveloperSettings; // one switch per feature; all read as off while developer_mode is off
-  proxy?: string | null; }      // global proxy for the default environment; applied at next start (toast says so)
+  proxy?: string | null;        // global proxy for the default environment; applied at next start (toast says so)
+  https_upgrade: boolean; show_bookmarks_bar: boolean; // bookmarks bar default true
+  devtools_side: "right" | "bottom" | "left" | "window"; // default "right"
+  dns_server?: string | null;   // DNS-over-HTTPS https:// address, null/"" clears; after a restart (docs/NETWORK.md)
+  user_agent?: string | null;   // overall User-Agent (null/"" clears)
+  site_user_agents: { site: string; ua: string }[]; // at most 200; a patch replaces the list (docs/NETWORK.md)
+  user_agents: { name: string; ua: string }[];      // saved ones: at most 20, names 1-40 chars, unique ignoring case
+  interface: InterfaceSettings; // window look; a patch may carry any part
+  shields: object; privacy: object;     // see "Shields and privacy"
+  cache: { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean };
+  memory_saver: { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
+    ram_cap_mb: number | null; never_freeze: string[] }; } // docs/MEMORY.md
+interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy";
+  tab_width: number;            // 120-360 px, default 240
+  motion: "full" | "less"; tab_preview: boolean; // picture card on tab hover
+  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session")[]; }
 interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: boolean; dock: boolean;
   network_console_panels: boolean; // Settings label "Network conditions"
   isolated_accounts: boolean;      // "Isolated sessions"
@@ -133,22 +177,38 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   settings: Settings;
   agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused"> } | null; // tabs under an agent's control, or taken over by the user // set while agent control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
   debug_port?: number | null; // the debugging port open in this run; null = none
-  metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number } }
+  devtools: string[];         // ids of tabs whose DevTools are docked beside the page
+  window: { maximized: boolean; focused: boolean; fullscreen: boolean };
+  net_rules: object[];        // docs/NETWORK.md
+  bookmarks: { id: string; url: string; title: string; created_at: number; favicon?: string | null }[];
+  history: { id: string; url: string; title: string; at: number }[];
+  site_zoom: Record<string, number>;  // host -> zoom, only zoomed hosts
+  shield_stats: object; shield_sites_disabled: string[];
+  extensions: object[]; ext_prompt: object | null;  // see "Chrome extensions"
+  background_rev: number; glass_on: boolean;
+  metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number;
+    cache_mb?: number | null; cache_freed_mb?: number | null } }
 ```
 
 ```ts
-interface Download { id: number; name: string; host: string; received: number; total: number | null;
+interface Download { id: number; kind: "file" | "extension"; name: string; host: string; received: number; total: number | null;
   state: "in_progress" | "paused" | "completed" | "cancelled" | "failed"; at: number; }
 // Tab additions: audible: boolean; muted: boolean. State.window addition: fullscreen: boolean.
 // Tab.error: null | "offline" | "not_found" | "refused" | "timeout" | "failed": the main document did not load. The chrome draws
 // its own page and the native view is hidden until the next navigation. Certificate errors keep WebView2's own page (null).
 // Settings.glass?: boolean (default true): liquid glass look. State.glass_on: Windows draws it (11 22H2 or later).
 // Settings additions: startup: "restore" | "new_tab"; accent: "default" | "#rrggbb";
-//   page_background: "theme" | "#rrggbb" | "grad:<preset>" | "grad:#rrggbb,#rrggbb" | "wall:<preset>" | "image";
+//   page_background: "theme" | "#rrggbb" | "grad:<preset>" | "grad:#rrggbb,#rrggbb" | "wall:<preset>"
+//     | "live:<id>" (liquid, aurora, silk, stars, tide, bokeh) | "image";
 //   new_tab: { search, clock, bookmarks, visited, recent: boolean; dim: number /* 0..80 % shade over a picture */ }
 // State.background_rev: number. The user's picture is GET flux://ui/background/<rev> (404 when there is none).
 type PermissionKind = "notifications" | "camera" | "microphone" | "location" | "clipboard" | "other";
+interface PermissionAsk { id: number; tab: string; origin: string; kind: PermissionKind; private: boolean }
 ```
+
+**Site questions.** `always` and `block` are kept in the profile. `visit` lasts until the tab leaves the site or closes.
+`dismiss` means "not now". A private tab keeps nothing in the profile, so there is no "always" there. One answer
+settles every open question with the same tab, origin and kind.
 
 **Page cutouts.** Page views are native windows above the chrome. Instead of hiding a page while a menu, panel, toast or
 find bar is open, the UI sends the rectangles it draws over the page and Rust removes them from the page window's region
@@ -158,6 +218,23 @@ find bar is open, the UI sends the rectangles it draws over the page and Rust re
 Timestamps: unix ms. IDs: UUID v4 strings. Colors: `#rrggbb`.
 
 - `window` actions `drag_resize_n|nw|ne` start an OS resize drag from the top edge/corners (sent by the 4px hit strip at the top of the tab strip when not maximized).
+
+## Request interceptor (behaviour: docs/NETWORK.md)
+
+```ts
+type InterceptReq =
+  | { action: "on"; pattern?: string; responses?: boolean; all?: boolean } // defaults "*", false, false
+  | { action: "off" }
+  | { action: "list" }                                      // UI: answered with `net_held`
+  | { action: "get"; request_id: string; include_secrets?: boolean } // UI: answered with `net_held_detail`
+  | { action: "continue"; request_id?: string; edit?: HeldEdit }    // no request_id = all, unchanged
+  | { action: "abort"; request_id?: string }                        // no request_id = all
+  | { action: "respond"; request_id: string; status?: number; headers?: [string, string][]; body?: string }; // status 200
+interface HeldEdit { url?: string; method?: string; headers?: [string, string][]; body?: string; status?: number }
+interface HeldItem { request_id: string; url: string; method: string; type: string;
+  stage: "request" | "response"; status: number | null; since: number }
+```
+`include_secrets` matters only over automation: without it, headers are redacted there. The UI gets them as they are.
 
 ## Session / cookie import-export, emulation, User-Agent scopes
 
@@ -186,8 +263,7 @@ interface Emulation { name: string; width: number; height: number; device_scale_
   (custom, 50-10000 px, scale 0.5-8). The page view keeps its allotted size: the page is laid out at the emulated
   size inside it (a UI may draw a device frame from `Tab.emulation`). Re-applied at every view creation (before the
   first load). Clearing a background tab takes effect when it is next shown.
-- **User-Agent precedence:** tab condition (`net_conditions.user_agent` / scope `tabs`) > tab emulation device UA >
-  session UA (scope `session`) > global `Settings.user_agent` (scope `all`) > engine default. `null`/`""` clears.
+- **User-Agent:** `null`/`""` clears. Which one wins: [NETWORK.md](NETWORK.md#user-agent-precedence).
 - **Export/import** results arrive as a toast (path, counts). Over automation (`session_export`, `session_import`,
   `cookies_export`, `cookies_import`) the reply carries `path`, `cookies`, `tabs`, `failed`, `session_id`, `message`.
   Export: `passphrase` (>= 8 chars) is required unless `plaintext:true` (the toast then warns that the file is unencrypted).
@@ -251,22 +327,26 @@ must stay the page.
 // UI -> Rust: opt in to deltas. Without `patches: true` every change is still a full "state" push.
 { cmd: "ready", patches?: boolean }
 // Rust -> UI: high-frequency tab events (title, url, loading state, favicon, back/forward) after the 150 ms debounce.
-{ type: "tab_patch"; id: string; fields: Partial<Pick<Tab, "url" | "title" | "favicon" | "state" | "can_go_back" | "can_go_forward">> }
+{ type: "tab_patch"; id: string; fields: Partial<Pick<Tab, "url" | "title" | "favicon" | "state" | "can_go_back" | "can_go_forward"
+  | "shield_blocked" | "audible" | "muted">> }
 ```
 Contract: a `tab_patch` only ever updates fields of an existing tab (merge `fields` into the tab with that `id`; ignore unknown ids).
 Structural changes (tabs/groups/sessions/settings/metrics/net/shield data, window state) and commands that touch anything else
-still send the full `state`, which also replaces any patched values. A patch may also carry `shield_blocked`; metrics have their own message.
+still send the full `state`, which also replaces any patched values. Metrics have their own message.
 
-Native page-focused accelerators arrive as `{ type: "shortcut", action }` and are marked handled (the page does not see them):
-`new_tab, reopen_closed, close_tab, next_tab, prev_tab, reload, back, forward, find, focus_address, search_tabs, toggle_dock,
-tab_1..tab_9` (handled natively, plus `focus_address` for new_tab) and, forwarded to the UI with chrome focused:
-`new_temp (Ctrl+Shift+N), new_same (Ctrl+Shift+S), duplicate (Ctrl+D), pin (Ctrl+Shift+P), focus_search (Ctrl+K / Ctrl+E),
-toggle_sidebar (Ctrl+Shift+B), cycle_focus (F6), move_left / move_right (Ctrl+Shift+PageUp / PageDown), new_group (Ctrl+Shift+G),
-shortcuts (Ctrl+/), toggle_device (Ctrl+Shift+M), settings (Ctrl+,)`, and `toggle_dock` (Ctrl+Shift+E).
+Native page-focused accelerators are marked handled (the page does not see them). The key map is `map_shortcut`
+(`apps/desktop/src/platform.rs`).
+
+| Handled | Actions |
+|---|---|
+| In Rust | `new_tab` (then sends `focus_address`), `close_tab`, `reopen_closed`, `next_tab`, `prev_tab`, `tab_1..tab_9`, `reload`, `hard_reload`, `back`, `forward`, `home`, `zoom_in`, `zoom_out`, `zoom_reset`, `print`, `save_page`, `view_source`, `bookmark` (Ctrl+D), `duplicate` (Ctrl+Shift+K), `pin` (Ctrl+Shift+P), `mute` (Ctrl+M), `toggle_bookmarks_bar` (Ctrl+Shift+B), `fullscreen`, `close_window` |
+| Sent to the UI as `{ type: "shortcut", action }`, chrome focused | `new_temp` (Ctrl+Shift+N), `new_same` (Ctrl+Shift+S), `move_left` / `move_right` (Ctrl+Shift+PageUp / PageDown), `group_tabs` (Ctrl+G), `new_group` (Ctrl+Shift+G), `search_tabs` (Ctrl+Shift+A), `focus_address`, `focus_search` (Ctrl+K / Ctrl+E), `cycle_focus` (F6), `find`, `find_next`, `find_prev`, `bookmarks`, `history`, `downloads`, `clear_data`, `task_manager`, `menu`, `settings` (Ctrl+,), `shortcuts` (Ctrl+/, F1), `toggle_dock` (Ctrl+Shift+E), `device_mode` (Ctrl+Shift+M) |
 
 ## Memory and task manager (docs/MEMORY.md)
 UI -> Rust: `tab_lifecycle {ids, action: trim|freeze|idle|wake}`, `keep_awake {id, on}`, `free_memory_now`, `end_process {pid}`,
-`task_manager {on}`, `clear_cache_keep_logins`. `suspend_tabs` still works and now means `idle`.
+`task_manager {on}`, `clear_cache_keep_logins`, `tab_sleep {ids, minutes: number|null}`. `suspend_tabs` still works
+and now means `idle`. `tab_sleep`: 0 = stays awake, null = as the memory saver says, at most 1440. Times are saved,
+except for private tabs.
 Rust -> UI (only while `task_manager` is on, every 2 s): `{type:"processes", sampled_at, system:{total_mb, avail_mb}, rows:[{kind:
 "browser"|"tab"|"gpu"|"utility"|"extension", pid, mem_mb, cpu, tab_ids?, title?, state?}], saved_mb_est}`. Dev automation:
 `{cmd:"processes"}` returns the latest rows.

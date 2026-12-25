@@ -3,13 +3,16 @@
   import { app } from "./store.svelte";
   import { ui, confirmDialog, setMemChip, toast } from "./ui.svelte";
   import { copyText, radios, send } from "./ipc.svelte";
-  import type { MemorySaverSettings, PrivacySettings, SettingsPatch } from "./types";
-  import { proxyError, UA_PRESETS } from "./netopts";
-  import { dev, feat, FEATURES } from "./edition";
+  import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch } from "./types";
+  import { proxyError } from "./netopts";
+  import { BUTTONS, look, shows, dev, feat, FEATURES, DT_SIDES } from "./edition";
+  import { toggleButton } from "./actions";
   import { withHint } from "./shortcuts";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import Customise from "./Customise.svelte";
+  import Dns from "./Dns.svelte";
+  import UserAgents from "./UserAgents.svelte";
   import SitePermissions from "./SitePermissions.svelte";
   import ExtManager from "./ExtManager.svelte";
 
@@ -72,15 +75,11 @@
     setTimeout(() => (copied = ""), 1500);
   };
   const CAPS = [1024, 2048, 4096, 8192];
+  const l = $derived(look());
+  const sameLook = $derived(l.corners === "soft" && l.density === "normal" && l.tab_width === 240 && l.motion === "full" && l.tab_preview && !l.hidden.length);
+  const win = (p: Partial<InterfaceSettings>) => set({ interface: p });
   let nf = $state("");
   let px = $state(app.s.settings.proxy ?? "");
-  let uaName = $state(""), uaStr = $state("");
-  function addUa() {
-    const name = uaName.trim(), ua = uaStr.trim();
-    if (!name || !ua) return;
-    set({ user_agents: [...(s.user_agents ?? []), { name, ua }] });
-    uaName = uaStr = "";
-  }
   const ago = (t?: number | null) => { if (!t) return "never"; const n = Math.round((Date.now() - t) / 60000); return n < 1 ? "just now" : n < 60 ? `${n} min ago` : n < 2880 ? `${Math.round(n / 60)} hours ago` : `${Math.round(n / 1440)} days ago`; };
   const mb = (v: number | null | undefined) => (v == null ? "Not measured yet" : v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`);
   function clearData(id: string, name: string) {
@@ -134,17 +133,25 @@
         {@render seg("Theme", "", [["system", "Same as Windows"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => set({ theme: v as "system" | "light" | "dark" }))}
         {@render sw("Liquid glass", app.s.glass_on || s.glass === false ? "The desktop shines through the bars, and pages through menus and messages." : "This version of Windows cannot draw it behind the window. Menus and messages still use it.", s.glass ?? true, (v) => set({ glass: v }))}
       </section>
-      <section><h2>New tab page and colours</h2>
-        <div class="set block pad" data-k="background color colour wallpaper picture gradient accent clock bookmarks visited"><Customise /></div>
-      </section>
-      <section><h2>Tabs and toolbar</h2>
+      <section><h2>Window</h2>
+        {@render seg("Corners", "Of tabs, buttons, menus and the address bar.", [["square", "Square"], ["soft", "Soft"], ["round", "Round"]], l.corners, (v) => win({ corners: v as typeof l.corners }))}
+        {@render seg("Height of the bars", "", [["compact", "Low"], ["normal", "Normal"], ["roomy", "High"]], l.density, (v) => win({ density: v as typeof l.density }))}
         {@render seg("Tab size", "", [["normal", "Normal"], ["compact", "Compact"], ["dots", "Icons only"]], s.tab_mode, (v) => set({ tab_mode: v as "normal" | "compact" | "dots" }))}
+        {#if s.tab_mode === "normal"}<label class="set">{@render text("Widest tab")}<span class="rng"><input type="range" min="120" max="360" step="20" value={l.tab_width} onchange={(e) => win({ tab_width: +e.currentTarget.value })} />{l.tab_width} px</span></label>{/if}
+        {@render sw("Picture when pointing at a tab", "Shows the page, its address and its memory use.", l.tab_preview, (v) => win({ tab_preview: v }))}
+        {@render sw("Animations", "Turn this off to make every change instant.", l.motion === "full", (v) => win({ motion: v ? "full" : "less" }))}
         {@render sw("Show the bookmarks bar", "Appears once you have a bookmark.", s.show_bookmarks_bar !== false, (v) => set({ show_bookmarks_bar: v }))}
         {@render sw("Show memory use in the toolbar", "", ui.memChip, setMemChip)}
+        <div class="set block pad" data-k="hide show customise toolbar star forward reload">{@render text("Buttons", "What you hide here stays in the main menu or on its shortcut.")}
+          <div class="btns">{#each BUTTONS.filter((b) => b.needs?.() ?? true) as b (b.key)}<button aria-pressed={shows(b.key)} onclick={() => toggleButton(b.key)}><Icon name={shows(b.key) ? "check" : "plus"} size={13} />{b.label}</button>{/each}</div></div>
+        <div class="set">{@render text("Back to the original look", "")}<button class="btn" disabled={sameLook} onclick={() => win({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, hidden: [] })}>Reset</button></div>
         {#if feat("isolated_accounts")}
           <label class="set">{@render text("Session dot size")}<span class="rng"><input type="range" min="6" max="12" value={s.dot_size} onchange={(e) => set({ dot_size: +e.currentTarget.value })} />{s.dot_size} px</span></label>
           <label class="set">{@render text("Group line")}<span class="rng"><input type="range" min="1" max="4" value={s.group_line_px} onchange={(e) => set({ group_line_px: +e.currentTarget.value })} />{s.group_line_px} px</span></label>
         {/if}
+      </section>
+      <section><h2>New tab page and colours</h2>
+        <div class="set block pad" data-k="background color colour wallpaper picture gradient accent clock bookmarks visited"><Customise /></div>
       </section>
     {/if}
 
@@ -168,6 +175,8 @@
           {#each PRIV as [k, label, note]}{@render sw(label, note, pv[k], (v) => set({ privacy: { [k]: v } }))}{/each}
         </section>
       {/if}
+      <section><h2>DNS</h2><Dns /></section>
+      <UserAgents />
       {#if !q}<SitePermissions />{/if}
       {#if feat("isolated_accounts")}
         <section><h2>Sessions</h2>
@@ -241,27 +250,15 @@
           {/if}
         </section>
         <section><h2>Tools</h2>
-          {#each FEATURES.filter((f) => f.key !== "agent_control" && f.key !== "debug_port") as f (f.key)}{@render sw(f.label, f.note, s.developer[f.key], (v) => set({ developer: { [f.key]: v } }))}{/each}
+          {#each FEATURES.filter((f) => f.key !== "agent_control" && f.key !== "debug_port") as f (f.key)}{@render sw(f.label, f.note, s.developer[f.key], (v) => set({ developer: { [f.key]: v } }))}
+            {#if f.key === "devtools_shortcut" && s.developer.devtools_shortcut}{@render seg("DevTools open at", "", DT_SIDES.map(([v, l]) => [v, l]), s.devtools_side ?? "right", (v) => set({ devtools_side: v as DevtoolsSide }))}{/if}{/each}
         </section>
         {#if s.developer.isolated_accounts}
           <section><h2>Isolated sessions</h2>
             {@render seg("A new tab opens in", "", [["shared", "The same session"], ["isolated", "A new session"]], s.default_session_mode, (v) => set({ default_session_mode: v as "isolated" | "shared" }))}
           </section>
         {/if}
-        <section><h2>User agent</h2>
-          <div class="set" data-k="ua">{@render text("User agent", "Used for pages you open or reload from now on.")}
-            <select class="field w" aria-label="User agent" value={s.user_agent ?? ""} onchange={(e) => set({ user_agent: e.currentTarget.value || null })}>
-              <option value="">Normal</option>{#each s.user_agents ?? [] as x (x.name)}<option value={x.ua}>{x.name}</option>{/each}
-              {#if s.user_agent && !(s.user_agents ?? []).some((x) => x.ua === s.user_agent)}<option value={s.user_agent}>Other</option>{/if}</select></div>
-          {#each s.user_agents ?? [] as x (x.name)}
-            <div class="set"><span class="tx"><span>{x.name}</span><span class="note mono clip" title={x.ua}>{x.ua}</span></span><button class="btn" aria-label="Remove {x.name}" onclick={() => set({ user_agents: (s.user_agents ?? []).filter((y) => y.name !== x.name) })}>Remove</button></div>
-          {/each}
-          <form class="set col2" onsubmit={(e) => { e.preventDefault(); addUa(); }}>{@render text("Add a user agent")}
-            <select class="field" aria-label="Start from a preset" value="" onchange={(e) => { const p = UA_PRESETS.find((x) => x.id === e.currentTarget.value); if (p) { uaName = p.label; uaStr = p.ua; e.currentTarget.value = ""; } }}>
-              <option value="">Start from a preset…</option>{#each UA_PRESETS.filter((p) => p.id !== "default" && p.id !== "custom") as p}<option value={p.id}>{p.label}</option>{/each}</select>
-            <input class="field" bind:value={uaName} placeholder="Name" aria-label="User agent name" maxlength="40" />
-            <span class="add"><input class="field mono" bind:value={uaStr} placeholder="Mozilla/5.0 …" aria-label="User agent" /><button class="btn" type="submit" disabled={!uaName.trim() || !uaStr.trim()}>Add</button></span></form>
-        </section>
+        <section><h2>Network</h2><Dns /></section>
       {/if}
     {/if}
 
@@ -293,6 +290,10 @@
   .note { font-size: 12px; line-height: 1.4; color: var(--text-muted); }
   .set.col2 { display: grid; gap: 8px; }
   .w { width: 180px; flex: none; }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .btns button { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-size: 12.5px; }
+  .btns button:hover { background: var(--surface-2); color: var(--text); }
+  .btns button[aria-pressed="true"] { background: var(--accent-soft); border-color: transparent; color: var(--text); }
   .seg { display: flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--radius); background: var(--surface-2); }
   .seg button { height: 28px; padding: 0 12px; border-radius: var(--radius-sm); font-size: 12.5px; color: var(--text-muted); white-space: nowrap; }
   .seg button:hover { color: var(--text); }
@@ -316,11 +317,10 @@
   .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: 12px; color: var(--text-muted); }
   .three label { display: grid; gap: 4px; }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tag { display: flex; align-items: center; height: 26px; padding-left: 10px; border-radius: 13px; background: var(--surface-2); font-size: 12px; }
-  .tag button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 13px; color: var(--text-muted); }
+  .tag { display: flex; align-items: center; height: 26px; padding-left: 10px; border-radius: var(--r-full); background: var(--surface-2); font-size: 12px; }
+  .tag button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--r-full); color: var(--text-muted); }
   .tag button:hover { color: var(--text); background: var(--surface-3); }
   .mono { font-family: var(--mono); font-size: 12px; }
-  .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acc { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
   .acc i { width: 10px; height: 10px; border-radius: 50%; }
   @media (max-width: 860px) {

@@ -208,6 +208,25 @@ impl App {
             if self.perf.pending.contains_key(id) {
                 continue;
             }
+            // A tab with a time of its own runs until then, and sleeps after it, whatever the saver is set to.
+            if let Some(min) = self.b.tab(id).and_then(|t| t.sleep_after) {
+                if self.block(id, playing).is_some() {
+                    self.perf.tabs.remove(id);
+                    continue;
+                }
+                let since = self
+                    .perf
+                    .tabs
+                    .entry(id.clone())
+                    .or_insert((now, Stage::Normal))
+                    .0;
+                if now - since >= Duration::from_secs(min as u64 * 60)
+                    && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
+                {
+                    sleep.push(id.clone());
+                }
+                continue;
+            }
             let manual = self.perf.manual.contains(id);
             let exempt = (timers.is_none() && !manual) || self.block(id, playing).is_some();
             if exempt {
@@ -507,9 +526,8 @@ impl App {
                 if tab.is_some_and(|t| t.muted) {
                     let _ = platform::set_muted(v, true); // a new view starts with sound
                 }
-                if private {
-                    crate::permissions::private_view(v);
-                } else {
+                crate::permissions::hook(v, id, private, self.proxy.clone());
+                if !private {
                     let icon = self.views.data_dir.with_file_name("notify.ico");
                     crate::notify::hook(v, (id, sid), icon, self.proxy.clone());
                 }
@@ -596,13 +614,6 @@ impl App {
             self.perf.manual.remove(id);
         }
         self.b.wake(&[id.to_string()]);
-    }
-
-    pub(super) fn keep_awake(&mut self, id: &str, on: bool) {
-        self.b.set_keep_awake(id, on);
-        if on && self.perf.tabs.contains_key(id) {
-            self.wake_one(id);
-        }
     }
 
     /// Apply the Max policy once: trim + freeze every eligible hidden tab, sleep those idle > 2 min.
@@ -704,6 +715,9 @@ impl App {
                         .insert(id.clone(), r.mem_mb / ids.len() as f64);
                 }
             }
+        }
+        if let Some(id) = self.perf.card.take() {
+            self.send_tab_mem(&id);
         }
         if self.perf.tm_on {
             self.send(&Msg::Processes {

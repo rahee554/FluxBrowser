@@ -10,11 +10,14 @@ export interface Tab {
   id: string; workspace_id: string; group_id: string | null; session_id: string;
   url: string; title: string; custom_title: string | null; favicon: string | null;
   state: TabState; pinned: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
+  zoom?: number | null;
+  /** The request interceptor is on: how many requests wait. */ net_held?: number | null;
   net_capture?: boolean; net_conditions_active?: boolean;
   shield_blocked?: number; // requests Shields blocked on the page now loaded
   emulation?: Emulation | null;
   audible?: boolean; muted?: boolean;
   error?: LoadError | null; // the page could not be loaded: the chrome draws ErrorPage
+  sleep_after?: number | null; // minutes in the background until it sleeps; null = as the memory saver says
   keep_awake?: boolean; thumb?: string; // docs/MEMORY.md; thumb = data URL, idle only
 }
 export interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean }
@@ -34,6 +37,7 @@ export interface Settings {
   shields?: ShieldSettings; privacy?: PrivacySettings; // docs/PRIVACY.md
   cache?: CacheSettings; memory_saver?: MemorySaverSettings; // docs/EDITIONS.md
   user_agent?: string | null; // global default User-Agent (below session and tab UA)
+  site_user_agents?: { site: string; ua: string }[]; // sites that always get this User-Agent
   user_agents?: NamedUa[];    // saved User-Agents (Settings > User agents); at most 20, names unique
   developer_mode?: boolean;   // Developer Mode master switch (off by default)
   /** Developer sub-settings. Each one is a separate tool; all are ignored while developer_mode is off. */
@@ -42,11 +46,30 @@ export interface Settings {
   page_background?: string;        // see background.ts: "theme" | "#rrggbb" | "grad:…" | "wall:…" | "image"
   glass?: boolean;                 // liquid glass look (default on)
   accent?: string;                 // "default" | "#rrggbb"
+  interface?: InterfaceSettings;
   new_tab?: NewTabSettings;
+  dns_server?: string | null;      // DNS-over-HTTPS address; null = as Windows says (after a restart)
+  devtools_side?: DevtoolsSide;    // where the DevTools of a tab open (default "right")
   show_bookmarks_bar?: boolean;   // Bookmarks bar under the address bar (default on; Ctrl+Shift+B)
 }
 /** What the new tab page shows. dim = % shade over the user's own picture. */
+/** What can be hidden from the bars. */
+export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session";
+export interface InterfaceSettings {
+  corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy"; tab_width: number;
+  motion: "full" | "less"; tab_preview: boolean; hidden: BarButton[];
+}
+/** A request or an answer that waits in the interceptor. */
+export interface HeldItem { request_id: string; url: string; method: string; type: string; stage: "request" | "response"; status: number | null; since: number }
+export interface HeldEdit { url?: string; method?: string; headers?: [string, string][]; body?: string; status?: number }
+export type InterceptReq =
+  | { action: "on"; pattern: string; responses: boolean; all: boolean } | { action: "off" } | { action: "list" }
+  | { action: "get"; request_id: string } | { action: "continue"; request_id?: string; edit?: HeldEdit } | { action: "abort"; request_id?: string }
+  | { action: "respond"; request_id: string; status: number; headers: [string, string][]; body: string };
 export interface NewTabSettings { search: boolean; clock: boolean; bookmarks: boolean; visited: boolean; recent: boolean; dim: number }
+export type DevtoolsSide = "right" | "bottom" | "left" | "window";
+/** A page asks for something: the UI shows the question (docs/IPC.md). */
+export interface PermissionAsk { id: number; tab: string; origin: string; kind: PermissionKind; private: boolean }
 export type LoadError = "offline" | "not_found" | "refused" | "timeout" | "failed";
 export type PermissionKind = "notifications" | "camera" | "microphone" | "location" | "clipboard" | "other";
 export interface SitePermission { origin: string; kind: PermissionKind; state: "allow" | "block" }
@@ -59,7 +82,8 @@ export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: Sh
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
   strip_params: boolean; webrtc_protect: boolean; gpc: boolean; password_save: boolean }
 /** set_settings payload: shields/privacy are partial, lists need only { id, enabled }. */
-export type SettingsPatch = Omit<Partial<Settings>, "new_tab" | "shields" | "privacy" | "cache" | "memory_saver" | "developer"> & {
+export type SettingsPatch = Omit<Partial<Settings>, "new_tab" | "interface" | "shields" | "privacy" | "cache" | "memory_saver" | "developer"> & {
+  interface?: Partial<InterfaceSettings>;
   new_tab?: Partial<NewTabSettings>;
   cache?: Partial<CacheSettings>; memory_saver?: Partial<MemorySaverSettings>; developer?: Partial<DeveloperSettings>;
   shields?: { enabled?: boolean; cosmetic?: boolean; lists?: { id: string; enabled: boolean }[] };
@@ -121,6 +145,8 @@ export interface State {
   net_rules?: NetRule[];
   /** Set while agent control is on: this program (for the setup command), and whether an agent is working now. */
   agent?: { exe: string; active: boolean; tabs?: Record<string, AgentMark> } | null;
+  /** Tabs whose DevTools are docked beside the page. */
+  devtools?: string[];
   /** The debugging port that is open in this run. */
   debug_port?: number | null;
   metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number; cache_mb?: number | null; cache_freed_mb?: number | null };
@@ -176,7 +202,11 @@ export type Cmd =
   | { cmd: "set_settings"; settings: SettingsPatch }
   | { cmd: "window"; action: "minimize" | "toggle_maximize" | "close" | "drag" | "drag_resize_n" | "drag_resize_nw" | "drag_resize_ne" | "show" | "hide" }
   | { cmd: "open_external"; id: string; url?: string }
-  | { cmd: "devtools"; id: string }
+  | { cmd: "devtools" | "devtools_close" | "tab_mem"; id: string }
+  | { cmd: "devtools_area"; x: number; y: number; w: number; h: number }
+  | { cmd: "permission_answer"; id: number; answer: "always" | "visit" | "block" | "dismiss" }
+  | { cmd: "tab_shot" }
+  | { cmd: "tab_sleep"; ids: string[]; minutes: number | null }
   | { cmd: "screenshot"; ids: string[] }
   | { cmd: "find"; id: string; text: string; forward: boolean }
   | { cmd: "find_stop"; id: string }
@@ -189,6 +219,7 @@ export type Cmd =
   | { cmd: "net_conditions"; id: string; preset: NetPreset; down_kbps?: number; up_kbps?: number; latency_ms?: number; disable_cache?: boolean; user_agent?: string | null }
   | { cmd: "net_rule_upsert"; rule: NetRule }
   | { cmd: "net_rule_delete"; rule_id: string }
+  | { cmd: "net_intercept"; id: string; req: InterceptReq }
   | { cmd: "cookies_list"; session_id: string; url?: string }
   | { cmd: "cookie_set"; session_id: string; cookie: Cookie }
   | { cmd: "shield_site"; host: string; enabled: boolean }
@@ -254,6 +285,10 @@ export type Msg =
   | { type: "state"; state: State; stale?: ("history" | "bookmarks" | "metrics")[] }
   | { type: "metrics"; metrics: State["metrics"] }
   | { type: "permissions"; items: SitePermission[] }
+  | { type: "permission_asks"; items: PermissionAsk[] }
+  | { type: "tab_shot"; id: string; rev: number }
+  | { type: "tab_mem"; id: string; mb: number; tabs: number }
+  | { type: "store_theme"; id: string; url: string }
   | { type: "behind"; rev: number }
   | { type: "find_result"; id: string; index: number; count: number }
   | { type: "downloads"; items: Download[] }
@@ -263,6 +298,8 @@ export type Msg =
   | { type: "file_picked"; purpose: "export" | "import"; path: string | null }
   | { type: "toast"; level: "info" | "error"; text: string }
   | { type: "net_batch"; tab_id: string; entries: NetEntry[] }
+  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[] }
+  | { type: "net_held_detail"; tab_id: string; request_id: string; headers: [string, string][]; body: string | null; binary?: boolean; no_body?: boolean; truncated?: boolean }
   | ({ type: "net_detail" } & NetDetail)
   | { type: "cookies"; session_id: string; cookies: Cookie[] }
   | { type: "console"; tab_id: string; entries: ConsoleEntry[] }; // PROPOSED, see ConsoleEntry

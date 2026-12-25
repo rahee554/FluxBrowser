@@ -1,5 +1,5 @@
 import { app } from "./store.svelte";
-import type { DeveloperSettings } from "./types";
+import type { BarButton, DeveloperSettings, DevtoolsSide, InterfaceSettings } from "./types";
 
 /** Developer Mode: a Settings switch, off by default. Reading these inside a component is reactive,
  *  because they read the live `app.s.settings`. */
@@ -8,15 +8,15 @@ export const dev = {
     return !!app.s.settings.developer_mode;
   },
 };
-/** Is one Developer Mode feature switched on? Always false while Developer Mode is off. */
-export const feat = (k: keyof DeveloperSettings): boolean => dev.on && !!app.s.settings.developer?.[k];
+/** Is one Developer Mode feature switched on? While Developer Mode is off only WebView2's own DevTools work (Inspect, F12), as in Chrome. */
+export const feat = (k: keyof DeveloperSettings): boolean => dev.on ? !!app.s.settings.developer?.[k] : k === "devtools_shortcut";
 
 /** Every Developer Mode feature, each with its own switch. The Dev panel and Settings > Developer read this list. */
 export const FEATURES: { key: keyof DeveloperSettings; label: string; note: string }[] = [
-  { key: "devtools_shortcut", label: "DevTools", note: "Inspect elements, network and console. Press F12, or right-click a page and choose Inspect." },
+  { key: "devtools_shortcut", label: "DevTools", note: "Inspect elements, network and console. They open beside the page. Press F12, or right-click a page and choose Inspect." },
   { key: "responsive_toolbar", label: "Device mode", note: "Show a page at the size of a phone or tablet." },
   { key: "dock", label: "Developer dock", note: "Request rules, network conditions and cookies beside the page." },
-  { key: "request_rules", label: "Request rules", note: "Block, change or redirect requests." },
+  { key: "request_rules", label: "Request rules", note: "Block, change or redirect requests, or stop each one to look at it and edit it." },
   { key: "network_console_panels", label: "Network conditions", note: "Slow or offline network and no cache, for one tab. Agents also use it to record requests." },
   { key: "cookie_tools", label: "Cookie tools", note: "List, edit, import and export cookies. Never in private tabs." },
   { key: "isolated_accounts", label: "Isolated sessions", note: "Give a tab its own cookies, storage and sign-ins, so you can use one site as several people at once. Each session can have its own proxy." },
@@ -25,6 +25,19 @@ export const FEATURES: { key: keyof DeveloperSettings; label: string; note: stri
   { key: "agent_control", label: "Agent control", note: "Let AI agents and other programs on this computer use Flux." },
   { key: "debug_port", label: "Debugging port", note: "Let your own Playwright or Puppeteer scripts connect. It has no password. Applies after a restart." },
 ];
+
+/** How the window looks (Settings > Appearance). */
+export const look = (): InterfaceSettings => ({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, hidden: [], ...app.s.settings.interface });
+/** Is this button in the bars? */
+export const shows = (b: BarButton): boolean => !app.s.settings.interface?.hidden?.includes(b);
+export const BUTTONS: { key: BarButton; label: string; needs?: () => boolean }[] = [
+  { key: "forward", label: "Forward" }, { key: "reload", label: "Reload" }, { key: "star", label: "Bookmark star" }, { key: "shield", label: "Ad blocking" }, { key: "extensions", label: "Extensions" },
+  { key: "sidebar", label: "Sidebar", needs: () => dev.on }, { key: "session", label: "Session of the tab", needs: () => feat("isolated_accounts") },
+  { key: "device", label: "Device mode", needs: () => feat("responsive_toolbar") }, { key: "dock", label: "Developer dock", needs: () => feat("dock") },
+];
+
+/** Where DevTools open: value, name, icon. */
+export const DT_SIDES: [DevtoolsSide, string, string][] = [["right", "Right", "dockr"], ["bottom", "Bottom", "dock"], ["left", "Left", "sidebar"], ["window", "Own window", "popout"]];
 
 /** The one word for a separate set of cookies, storage and sign-ins. Only Developer Mode shows it. */
 export const acct = "session";

@@ -17,7 +17,9 @@
   import FindBar from "./lib/FindBar.svelte";
   import { dropCards, onDownloads } from "./lib/downloads";
   import { dock } from "./lib/dock.svelte";
-  import { dev, feat } from "./lib/edition";
+  import { look, dev, feat } from "./lib/edition";
+  import PermissionAsk from "./lib/PermissionAsk.svelte";
+  import { askShot, dropShots, mem, onShot } from "./lib/shots.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import Icon from "./lib/Icon.svelte";
   import { handleKey, runShortcut } from "./lib/shortcuts";
@@ -34,6 +36,7 @@
     shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"),
     extPrompt: () => import("./lib/ExtPrompt.svelte"), sessionEdit: () => import("./lib/SessionDialog.svelte"), sessionIO: () => import("./lib/SessionIODialog.svelte"),
     sidebar: () => import("./lib/Sidebar.svelte"), device: () => import("./lib/DeviceBar.svelte"), dock: () => import("./lib/DevDock.svelte"),
+    devtools: () => import("./lib/Devtools.svelte") as unknown as ReturnType<Load>,
   };
   let got = $state.raw<Record<string, Component>>({});
   let missed = $state.raw<Record<string, boolean>>({}); // chunks that failed to load
@@ -49,20 +52,23 @@
       toast("This panel could not be opened. Try again.", "error");
     });
   }
+  const dtSide = $derived(app.s.settings.devtools_side ?? "right");
   const want = $derived<Record<string, boolean>>({
     settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher,
     extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
+    devtools: feat("devtools_shortcut") && !!active && !!app.s.devtools?.includes(active.id) && dtSide !== "window",
   });
   $effect(() => { for (const k in want) if (want[k]) need(k); });
 
   // Network, console and cookie messages belong to the developer dock.
   let onDockMsg: (m: Msg) => boolean = () => false;
+  let dropWatch: (ids: Set<string>) => void = () => {};
   let dockReady = false;
   $effect(() => {
     if (!dev.on || dockReady) return;
     dockReady = true;
-    import("./lib/dock.net.svelte").then((d) => (onDockMsg = d.onDockMsg), () => (dockReady = false));
+    import("./lib/dock.net.svelte").then((d) => { onDockMsg = d.onDockMsg; dropWatch = d.dropWatch; }, () => (dockReady = false));
   });
 
   // The window is already on screen, empty, in its theme and glass. With the first state the bars and the page come in.
@@ -87,6 +93,7 @@
         app.s = next;
         opened();
         const ids = new Set(next.tabs.map((t) => t.id));
+        dropShots(ids); dropWatch(ids);
         if (ui.selection.some((i) => !ids.has(i))) ui.selection = ui.selection.filter((i) => ids.has(i));
         break;
       }
@@ -95,6 +102,10 @@
         if (t) Object.assign(t, m.fields);
         break;
       }
+      case "permission_asks": ui.asks = m.items; break;
+      case "tab_shot": void onShot(m.id, m.rev); break;
+      case "tab_mem": mem[m.id] = { mb: m.mb, tabs: m.tabs }; break;
+      case "store_theme": ui.themeUrl = m.url; break;
       case "behind": void onBehind(m.rev); break;
       case "permissions": ui.permissions = m.items; break;
       case "metrics": app.s.metrics = m.metrics; break;
@@ -137,6 +148,14 @@
     if (at !== findOn) { findOn = at; ui.find = false; }
   });
 
+  // A picture for the hover card, once the page has settled.
+  $effect(() => {
+    void [active?.id, active?.url];
+    if (active?.state !== "active") return;
+    const t = setTimeout(askShot, 1300);
+    return () => clearTimeout(t);
+  });
+
   // ---- layout protocol: report page-area insets (logical px) whenever they change
   let last = "";
   function measure() {
@@ -163,6 +182,9 @@
     const st = app.s.settings, root = document.documentElement;
     if (st.theme === "system") root.removeAttribute("data-theme"); else root.dataset.theme = st.theme;
     applyAccent(st.accent);
+    const l = look();
+    root.dataset.corners = l.corners; root.dataset.density = l.density; root.dataset.motion = l.motion;
+    root.style.setProperty("--tab-w", `${l.tab_width}px`);
     root.toggleAttribute("data-glass", !!app.s.glass_on);
     root.style.setProperty("--dot-size", `${st.dot_size}px`);
     root.style.setProperty("--group-line", `${st.group_line_px}px`);
@@ -193,6 +215,7 @@
     </div>
   {/if}
   <div class="body">
+    {#if dtSide === "left"}{@render devtools("left")}{/if}
     {#if want.sidebar && got.sidebar}{@const Side = got.sidebar}<svelte:boundary onerror={failed("sidebar")}><Side />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>{/if}
     <div class="col">
       <main class="page" bind:this={page} aria-label="Page">
@@ -214,12 +237,17 @@
         {/if}
         {#if ui.find && active && !isChromePage(active.url)}<FindBar />{/if}
       </main>
+      {#if dtSide === "bottom"}{@render devtools("bottom")}{/if}
       {#if want.dock && got.dock && dock.pos === "bottom"}{@render devDock()}{/if}
     </div>
+    {#if dtSide === "right"}{@render devtools("right")}{/if}
     {#if want.dock && got.dock && dock.pos === "right"}{@render devDock()}{/if}
   </div>
 </div>
 
+{#snippet devtools(side: "left" | "right" | "bottom")}
+  {#if want.devtools && got.devtools}{@const Tools = got.devtools as unknown as Component<{ side: typeof side }>}<svelte:boundary onerror={failed("devtools")}><Tools {side} />{#snippet failed()}{/snippet}</svelte:boundary>{/if}
+{/snippet}
 {#snippet devDock()}
   {@const Dock = got.dock}
   <svelte:boundary onerror={failed("developer dock")}><Dock />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
@@ -231,6 +259,7 @@
 <Menu />
 <Dialog />
 {#each ["library", "tasks", "shortcuts", "clearData", "switcher", "extPrompt", "sessionEdit", "sessionIO"] as k (k)}{@render panel(k)}{/each}
+<PermissionAsk />
 <Toasts />
 {#if !window.ipc}<div class="mock-pill">Mock backend: run <code>cargo run -p flux</code> for the real browser</div>{/if}
 

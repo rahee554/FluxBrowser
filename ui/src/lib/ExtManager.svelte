@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app, newTab } from "./store.svelte";
-  import { confirmDialog, menuAt, type MenuItem } from "./ui.svelte";
+  import { menuAt } from "./ui.svelte";
+  import { extItems } from "./actions";
   import { send } from "./ipc.svelte";
   import { dev, feat } from "./edition";
   import { COMPAT } from "./extcompat";
@@ -12,17 +13,9 @@
   const exts = $derived(app.s.extensions ?? []);
   const accounts = $derived(app.s.sessions.filter((s) => !s.temporary));
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
-  function remove(e: ExtInfo) {
-    confirmDialog({ title: `Remove “${e.name}”?`, message: "Its saved data is deleted too.", danger: true, confirm: "Remove", onOk: () => send({ cmd: "ext_remove", id: e.id }) });
-  }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
-  const more = (e: ExtInfo): MenuItem[] => [
-    { label: "Show in toolbar", checked: e.pinned, run: () => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned }) },
-    ...(e.has_options ? [{ label: "Options", icon: "sliders", disabled: !e.enabled, run: () => send({ cmd: "ext_options", id: e.id }) }] : []),
-    ...(e.source === "store" ? [{ label: "View in Chrome Web Store", icon: "globe", run: () => newTab(`https://chromewebstore.google.com/detail/${e.id}`) }] : []),
-    { sep: true },
-    { label: "Remove…", icon: "trash", run: () => remove(e) },
-  ];
+  // This is already the page to manage them.
+  const more = (e: ExtInfo) => extItems(e).filter((i) => i.label !== "Manage extensions");
 </script>
 
 <div class="acts">

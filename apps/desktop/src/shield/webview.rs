@@ -170,6 +170,9 @@ pub fn hook(
                 if s.gpc() {
                     req.Headers()?.SetHeader(w!("Sec-GPC"), w!("1"))?;
                 }
+                if let Some(ua) = crate::ua::late(&t) {
+                    req.Headers()?.SetHeader(w!("User-Agent"), &ua)?;
+                }
                 if !s.wait_engine() {
                     return Ok(());
                 }

@@ -134,10 +134,33 @@ pub fn set_behind(jpeg: Vec<u8>) -> u64 {
     b.0
 }
 
+/// Picture of one tab on its way to the UI, which makes a small one of it. Handed out once.
+static SHOT: std::sync::Mutex<(u64, Vec<u8>)> = std::sync::Mutex::new((0, vec![]));
+
+pub fn set_shot(jpeg: Vec<u8>) -> u64 {
+    let mut s = SHOT.lock().unwrap_or_else(|e| e.into_inner());
+    *s = (s.0 + 1, jpeg);
+    s.0
+}
+
+fn take_shot(uri_path: &str) -> Vec<u8> {
+    let mut s = SHOT.lock().unwrap_or_else(|e| e.into_inner());
+    if uri_path.strip_prefix("/shot/") == Some(s.0.to_string().as_str()) {
+        std::mem::take(&mut s.1)
+    } else {
+        vec![]
+    }
+}
+
 pub fn serve(uri_path: &str) -> Response<Cow<'static, [u8]>> {
-    if uri_path.starts_with("/behind/") {
-        let b = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
-        let status = if b.1.is_empty() {
+    if uri_path.starts_with("/behind/") || uri_path.starts_with("/shot/") {
+        let jpeg = if uri_path.starts_with("/shot/") {
+            take_shot(uri_path)
+        } else {
+            let b = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
+            b.1.clone()
+        };
+        let status = if jpeg.is_empty() {
             StatusCode::NOT_FOUND
         } else {
             StatusCode::OK
@@ -147,7 +170,7 @@ pub fn serve(uri_path: &str) -> Response<Cow<'static, [u8]>> {
             .header(header::CONTENT_TYPE, "image/jpeg")
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .header(header::CACHE_CONTROL, "no-store")
-            .body(Cow::Owned(b.1.clone()))
+            .body(Cow::Owned(jpeg))
             .unwrap();
     }
     if uri_path.starts_with("/background/") {

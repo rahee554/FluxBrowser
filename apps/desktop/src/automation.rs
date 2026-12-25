@@ -72,6 +72,11 @@ pub enum Net {
         #[serde(default)]
         include_secrets: bool,
     },
+    #[serde(rename = "net_intercept")]
+    Intercept {
+        id: String,
+        req: crate::app::intercept::InterceptReq,
+    },
     #[serde(rename = "net_rule_list")]
     RuleList {},
     #[serde(rename = "net_rule_add")]
@@ -352,8 +357,8 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             return Err("use upload to add files, and drag to drag elements".into())
         }
         "net_list" | "net_get" | "net_export_har" | "net_rule_list" | "net_rule_add"
-        | "console_logs" | "cookies_list" | "cookie_set" | "cookie_delete" | "cdp"
-        | "page_info" | "handle_dialog" => Kind::Net(Box::new(
+        | "net_intercept" | "console_logs" | "cookies_list" | "cookie_set" | "cookie_delete"
+        | "cdp" | "page_info" | "handle_dialog" => Kind::Net(Box::new(
             serde_json::from_value(v).map_err(|e| e.to_string())?,
         )),
         "processes" => Kind::Procs,
@@ -383,6 +388,8 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         for (k, set) in [
             ("developer_mode", s.developer_mode.is_some()),
             ("developer", s.developer.is_some()),
+            // Where every site's address comes from.
+            ("dns_server", s.dns_server.is_some()),
         ] {
             if set {
                 return Err(format!("setting '{k}' cannot be changed over automation"));
@@ -417,6 +424,11 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
     match name {
         "ext_install_file" | "ext_load_unpacked" if !v["path"].is_string() => {
             Err(format!("{name} over automation needs a path"))
+        }
+        "permission_answer" => Err("only the user can answer a site's question".into()),
+        // The same answer given beforehand. Taking a permission away is fine.
+        "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
+            Err("only the user can allow a site something".into())
         }
         "agent_pause" => Err("only the user can take a tab over or hand it back".into()),
         _ => Ok(()),
@@ -857,6 +869,7 @@ mod tests {
         for (k, v) in [
             ("developer_mode", json!(false)),
             ("developer", json!({"cookie_tools": true})),
+            ("dns_server", json!("https://dns.google/dns-query")),
         ] {
             let e = p(json!({"cmd":"set_settings","settings":{k:v}})).unwrap_err();
             assert!(e.contains(k), "{e}");
@@ -885,6 +898,13 @@ mod tests {
         assert!(p(json!({"cmd":"ext_load_unpacked"})).is_err());
         let e = p(json!({"cmd":"agent_pause","id":"a","paused":false})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
+        let e = p(json!({"cmd":"permission_answer","id":1,"answer":"always"})).unwrap_err();
+        assert!(e.contains("only the user"), "{e}");
+        let set = |s: &str| {
+            p(json!({"cmd":"permission_set","origin":"https://a.com","kind":"camera","state":s}))
+        };
+        assert!(set("allow").unwrap_err().contains("only the user"));
+        assert!(set("ask").is_ok());
         // Every tab a command is about is known, so a tab the user took over cannot be reached in a list.
         let r = parse(
             json!({"token":"tok","cmd":"reload_tabs","ids":["a","b"]}),

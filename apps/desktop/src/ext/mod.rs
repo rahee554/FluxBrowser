@@ -232,6 +232,30 @@ e.textContent='Use “Add to Flux” in the address bar to install this extensio
 typeof cb==='function'&&setTimeout(()=>cb('user_cancelled'),0);return Promise.resolve('user_cancelled')};
 try{w.beginInstallWithManifest3=go;w.install=go}catch{}})()"#;
 
+/// Runs on the detail pages of the Chrome Web Store, in a world of its own that the page cannot reach. Puts Flux's
+/// button where the store's "Add to Chrome" is. Resolves with "add" when the user really clicked it, with "theme" when
+/// the page offers a theme (its button goes away: WebView2 cannot run themes), or null when it is called again.
+pub const STORE_BUTTON_JS: &str = r#"mode=>new Promise(done=>{const g=globalThis,ours=()=>location.origin==='https://chromewebstore.google.com';if(!ours())return done(null);g.fluxDone&&g.fluxDone(null);g.fluxDone=done;g.fluxMode=mode;
+const seen=e=>e&&e.offsetParent!==null,label=b=>(b.querySelector('[jsname="V67aGc"]')||b);
+const draw=()=>{if(!/^\/detail\//.test(location.pathname))return;
+const theme=[...document.querySelectorAll('a[href*="category/themes"]')].some(seen);
+const h=[...document.querySelectorAll('h1')].find(seen);if(!h)return;
+let box=h.parentElement,b;
+for(let i=0;box&&i<8&&!b;i++,box=box.parentElement)b=[...box.querySelectorAll('button:not([data-flux])')].find(x=>(seen(x)||x.dataset.fluxHid)&&!x.ariaLabel&&/Chrome/.test(label(x).textContent));
+if(!b)return;
+let mine=b.nextElementSibling;
+if(!mine||!mine.dataset.flux){b.dataset.fluxHid='1';b.style.setProperty('display','none','important');
+if(theme){mine=document.createElement('span');mine.style.cssText='display:inline-block;padding:10px 16px;border-radius:20px;background:#8882;font:500 14px/1.4 Roboto,Segoe UI,sans-serif'}
+else{mine=b.cloneNode(true);mine.style.removeProperty('display');delete mine.dataset.fluxHid;
+for(const e of[mine,...mine.querySelectorAll('*')])for(const a of['jsaction','jscontroller','jsmodel','data-idom-class','aria-describedby','id'])e.removeAttribute(a);
+mine.addEventListener('click',e=>{e.stopImmediatePropagation();e.preventDefault();if(!e.isTrusted||mine.disabled||!ours())return;g.fluxMode='busy';draw();g.fluxDone('add')},true)}
+mine.dataset.flux='1';b.after(mine)}
+const text=theme?'Themes do not work in Flux':{added:'Added to Flux',busy:'Adding…'}[g.fluxMode]||'Add to Flux',t=theme?mine:label(mine);
+if(t.textContent!==text)t.textContent=text;
+if(theme)g.fluxDone('theme');else if(mine.disabled!==!!g.fluxMode)mine.disabled=!!g.fluxMode};
+g.fluxDraw=draw;if(!g.fluxSeen){g.fluxSeen=new MutationObserver(()=>g.fluxDraw());g.fluxSeen.observe(document,{childList:true,subtree:true})}
+draw()})"#;
+
 /// Runs in extension popups only, and tells Flux nothing. To the extension system each of our views is a
 /// window with one active tab, so a popup that asks for "the active tab" finds itself. These wrappers answer
 /// with the page the user was on, as in Chrome. `openOptionsPage` would open a window Flux does not manage;

@@ -4,9 +4,10 @@
   import { app, colourName, PALETTE } from "./store.svelte";
   import { cutout, modal, radios, send } from "./ipc.svelte";
   import { feat, Acct } from "./edition";
-  import { proxyError, UA_PRESETS, uaPresetOf } from "./netopts";
+  import UaSelect from "./UaSelect.svelte";
+  import { proxyError } from "./netopts";
 
-  let name = $state(""), color = $state(PALETTE[0]), ua = $state(""), preset = $state("default"), proxy = $state(""), shields = $state<"default" | "on" | "off">("default");
+  let name = $state(""), color = $state(PALETTE[0]), ua = $state(""), proxy = $state(""), shields = $state<"default" | "on" | "off">("default");
   const x = $derived(app.s.sessions.find((s) => s.id === ui.sessionEdit));
   // Load form once per open (untrack: state pushes must not reset edits).
   $effect(() => {
@@ -15,12 +16,11 @@
     untrack(() => {
       const s = app.s.sessions.find((v) => v.id === id);
       if (!s) { ui.sessionEdit = null; return; }
-      name = s.name; color = s.color ?? PALETTE[0]; ua = s.user_agent ?? ""; preset = uaPresetOf(ua); proxy = s.proxy ?? ""; shields = s.shields == null ? "default" : s.shields ? "on" : "off";
+      name = s.name; color = s.color ?? PALETTE[0]; ua = s.user_agent ?? ""; proxy = s.proxy ?? ""; shields = s.shields == null ? "default" : s.shields ? "on" : "off";
     });
   });
   const err = $derived(proxyError(proxy));
   const close = () => (ui.sessionEdit = null);
-  function pick(id: string) { preset = id; if (id !== "custom") ua = UA_PRESETS.find((p) => p.id === id)!.ua; }
   function save() {
     if (!x || err || !name.trim()) return;
     send({ cmd: "update_session", id: x.id, name: name.trim(), color, ...(feat("per_tab_ua") ? { user_agent: ua.trim() || null } : {}), ...(feat("isolated_accounts") ? { proxy: proxy.trim() || null } : {}) });
@@ -45,14 +45,7 @@
           <button class="s" class:sel={c === color} style:background={c} role="radio" aria-checked={c === color} aria-label={colourName(c)} title={colourName(c)} onclick={() => (color = c)}></button>
         {/each}
       </div>
-      {#if feat("per_tab_ua")}<label>User agent
-        <select class="field" value={preset} onchange={(e) => pick(e.currentTarget.value)}>
-          {#each UA_PRESETS as p}<option value={p.id}>{p.label}</option>{/each}
-        </select>
-      </label>
-      {#if preset !== "default"}
-        <input class="field mono" aria-label="User-Agent string" bind:value={ua} oninput={() => (preset = uaPresetOf(ua.trim()))} placeholder="Mozilla/5.0 ..." />
-      {/if}{/if}
+      {#if feat("per_tab_ua")}<div class="lbl">User agent<UaSelect label="User agent" value={ua} onpick={(v) => (ua = v)} /></div>{/if}
       <div class="lbl">Shields
         <div class="seg" role="radiogroup" aria-label="Shields override" use:radios>
           {#each [["default", "Follow global"], ["on", "Always on"], ["off", "Always off"]] as [v, l]}

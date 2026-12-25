@@ -26,8 +26,10 @@
   --focus: 0 0 0 2px var(--accent);
   accent-color: var(--accent);
 
-  --radius-sm: 6px;
+  --radius-sm: 5px;
   --radius: 8px;
+  --r-full: 8px; /* address bar, chips, small round buttons */
+  --tab-w: 240px;
   --dur: 120ms;
   --dur-slow: 180ms;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -41,6 +43,11 @@
   --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
 }
+/* Settings > Appearance > Window */
+:root[data-corners="round"] { --radius-sm: 6px; --radius: 14px; --r-full: 999px; }
+:root[data-corners="square"] { --radius-sm: 2px; --radius: 3px; --r-full: 3px; }
+:root[data-density="compact"] { --strip-h: 30px; --bar-h: 36px; }
+:root[data-density="roomy"] { --strip-h: 40px; --bar-h: 48px; }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
@@ -59,14 +66,16 @@
   --text-muted: light-dark(#474a54, #b9bbc4);
   --text-faint: light-dark(#474a54, #b1b3bc);
   --pane: light-dark(#e9ecf5db, #1d1f27de); /* must stand out on a white page too */
-  --rim: light-dark(#0f101a3d, #ffffff3d);
-  --radius: 14px;
+  --rim: light-dark(#0f101a30, #ffffff2e);
+  /* Light caught by the edge of the glass: bright at the top left, softer where it leaves at the bottom right, and a faint glow inside. */
+  --sheen: radial-gradient(120% 90% at 0% 0%, light-dark(#ffffff8c, #ffffff21), transparent 55%), radial-gradient(90% 70% at 100% 100%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 60%);
+  --edge: inset 1.5px 1.5px 1px -1px light-dark(#ffffff, #ffffff8c), inset -1.5px -1.5px 1px -1px light-dark(#ffffffb3, #ffffff40), inset 0 0 14px light-dark(#ffffff73, #ffffff12);
 }
 :root[data-glass] body { background: none; }
 :root[data-glass] .popup {
-  background: linear-gradient(160deg, light-dark(#ffffff59, #ffffff14), transparent 45%), var(--pane);
-  backdrop-filter: blur(28px) saturate(1.8); border-color: var(--rim);
-  box-shadow: inset 0 1px 0 light-dark(#ffffff, #ffffff33), var(--shadow);
+  background: var(--sheen), var(--pane);
+  backdrop-filter: blur(22px) saturate(2); border-color: var(--rim);
+  box-shadow: var(--edge), var(--shadow);
 }
 
 /* Opening (App.svelte): nothing is drawn before the first state, then the interface settles into the window. */
@@ -147,7 +156,7 @@ svg { flex: none; }
 .cut { animation: none !important; }
 /* A shadow would end at the cut, as a dark rim. */
 .popup.cut { box-shadow: none; }
-:root[data-glass] .popup.cut { box-shadow: inset 0 1px 0 light-dark(#ffffff, #ffffff33); }
+:root[data-glass] .popup.cut { box-shadow: var(--edge); }
 kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -155,6 +164,7 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; ba
   /* A loading indicator is status, not decoration: it keeps spinning (the rule above would freeze it). */
   .fav-spin { animation-duration: 0.8s !important; animation-iteration-count: infinite !important; }
 }
+:root[data-motion="less"] :is(*, *::before, *::after):not(.fav-spin) { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 @media (forced-colors: active) {
   .icon-btn.on, .btn, .swt { border: 1px solid ButtonText; }
   .swt i { background: ButtonText; }

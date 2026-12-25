@@ -15,7 +15,8 @@
 | WebRTC IP protection | Page shim forcing `iceTransportPolicy: 'relay'`. | e2e (no ICE candidates; without the shim a host and a srflx public address appear) |
 | Passwords and autofill | `IsPasswordAutosaveEnabled` and `IsGeneralAutofillEnabled` off by default (`privacy.password_save`). | log (`ok: true`) |
 
-SmartScreen and other browser security features are left on.
+Microsoft Defender SmartScreen is switched off (`webviews.rs`, `browser_args`): Flux does not warn about known dangerous
+sites or downloads. Task SEC-01 is open. Other browser security features are left on.
 
 ## Filter lists
 

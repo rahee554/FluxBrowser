@@ -26,6 +26,9 @@ pub struct NetState {
     next_gen: u64,
     /// `eval` requests that arrived while their tab was booting; replayed once its URL is loading.
     parked: Vec<(String, crate::automation::Req)>,
+    /// Tabs whose open page got a user agent by override (`ua_step`).
+    ua_live: HashSet<String>,
+    pub icpt: super::intercept::Intercepts,
     /// Tabs agents work in (agentcmd.rs).
     pub agent: super::agentcmd::Agents,
 }
@@ -276,28 +279,49 @@ impl App {
         }
     }
 
-    /// Effective UA: tab condition > tab emulation device > session > global default (`net::effective_ua`).
-    /// Only the global default applies to everyone; the other layers need their Developer Mode toggle.
-    fn ua_step(&self, tab: &str, fresh: bool) -> Option<(String, Value)> {
+    /// Effective UA: tab condition > tab emulation device > rule for the site > session > global default.
+    /// The first two are overrides over CDP; the rest is set on the view when a page is opened (ua.rs).
+    /// Site rules and the global default apply to everyone; the other layers need their Developer Mode toggle.
+    /// An open page hears of a change at once, by an override that ends with the next page (`ua_live_end`).
+    fn ua_step(&mut self, tab: &str, fresh: bool) -> Option<(String, Value)> {
         let eff = self.b.settings.effective();
         let cond = self.net.conds.get(tab).filter(|_| eff.per_tab_ua);
+        let has_cond = cond.is_some();
         let t = self.b.tab(tab);
         let sess = t.and_then(|t| self.b.session(&t.session_id));
-        let ua = net::effective_ua(
-            cond.and_then(|c| c.user_agent.as_deref()),
-            t.and_then(|t| t.emulation.as_ref())
-                .filter(|_| eff.responsive_toolbar)
-                .and_then(|e| e.user_agent.as_deref()),
-            sess.and_then(|s| s.user_agent.as_deref())
-                .filter(|_| eff.per_tab_ua),
-            self.b.settings.user_agent.as_deref(),
-        );
-        (!fresh || cond.is_some() || ua.is_some()).then(|| {
+        let ua = cond.and_then(|c| c.user_agent.as_deref()).or(t
+            .and_then(|t| t.emulation.as_ref())
+            .filter(|_| eff.responsive_toolbar)
+            .and_then(|e| e.user_agent.as_deref()));
+        let normal = sess
+            .and_then(|s| s.user_agent.clone())
+            .filter(|_| eff.per_tab_ua)
+            .or_else(|| self.b.settings.user_agent.clone());
+        let live = (!fresh && ua.is_none())
+            .then(|| crate::ua::now(t.map_or("", |t| t.url.as_str()), normal.as_deref()))
+            .flatten();
+        let ua = ua.map(String::from);
+        crate::ua::set_tab(tab, normal, ua.is_some());
+        if live.is_some() {
+            self.net.ua_live.insert(tab.into());
+        } else {
+            self.net.ua_live.remove(tab);
+        }
+        let ua = ua.or(live);
+        (!fresh || has_cond || ua.is_some()).then(|| {
             (
                 "Emulation.setUserAgentOverride".to_string(),
                 json!({"userAgent": ua.unwrap_or_default()}),
             )
         })
+    }
+
+    /// Another page starts: from now on the setting of the view counts again (ua.rs).
+    pub(super) fn ua_live_end(&mut self, tab: &str) {
+        if self.net.ua_live.remove(tab) {
+            let none = json!({"userAgent": ""});
+            self.cdp0(tab, "Emulation.setUserAgentOverride", none);
+        }
     }
 
     fn net_apply(&mut self, tab: &str, fresh: bool) {
@@ -350,6 +374,11 @@ impl App {
             for t in self.net.tabs.values_mut() {
                 t.capture = false;
             }
+        }
+        if !eff.request_rules {
+            self.intercept_off_all(true);
+        } else if !eff.dock {
+            self.intercept_off_all(false);
         }
         if !eff.agent_control {
             self.agents_leave();
@@ -478,7 +507,13 @@ impl App {
         } else {
             &no_rules
         };
-        let pats = net::patterns_for(rules, tab, &sess);
+        let mut pats: Vec<Value> = net::patterns_for(rules, tab, &sess)
+            .iter()
+            .map(|p| json!({"urlPattern": p, "requestStage": "Request"}))
+            .collect();
+        if self.b.settings.effective().request_rules {
+            pats.extend(self.net.icpt.patterns(tab));
+        }
         if pats.is_empty() {
             return self
                 .net
@@ -487,14 +522,10 @@ impl App {
                 .then(|| ("Fetch.disable".to_string(), json!({})));
         }
         self.net.fetch_on.insert(tab.to_string());
-        let p: Vec<Value> = pats
-            .iter()
-            .map(|p| json!({"urlPattern": p, "requestStage": "Request"}))
-            .collect();
-        Some(("Fetch.enable".to_string(), json!({"patterns": p})))
+        Some(("Fetch.enable".to_string(), json!({"patterns": pats})))
     }
 
-    fn net_fetch(&mut self, tab: &str) {
+    pub(super) fn net_fetch(&mut self, tab: &str) {
         if let Some((m, p)) = self.fetch_step(tab) {
             self.cdp0(tab, &m, p);
         }
@@ -517,16 +548,24 @@ impl App {
         let b = &self.b;
         self.net.tabs.retain(|id, _| b.tab(id).is_some());
         self.net.conds.retain(|id, _| b.tab(id).is_some());
+        self.net.icpt.retain(|id| b.tab(id).is_some());
+        crate::ua::retain(|id| b.tab(id).is_some());
         // A boot whose view is gone (closed, suspended, dropped) can never finish.
         let views = &self.views;
         self.net.boot.retain(|id, _| views.get(id).is_some());
         self.net.agent.retain(|id| views.get(id).is_some());
+        self.net.ua_live.retain(|id| views.get(id).is_some());
+        for t in self.net.icpt.drop_dead(|id| views.get(id).is_some()) {
+            self.intercept_changed(&t);
+        }
         self.release_parked();
     }
 
     pub(super) fn net_fill_state(&self, st: &mut State) {
         for t in &mut st.tabs {
             t.net_capture = self.net.tabs.get(&t.id).is_some_and(|n| n.capture);
+            t.zoom = self.zoom.get(&t.id).copied();
+            t.net_held = self.net.icpt.count(&t.id);
             t.net_conditions_active = self.net.conds.get(&t.id).is_some_and(Conds::active);
             t.net_conditions = self.net.conds.get(&t.id).map(Conds::to_json);
         }
@@ -589,9 +628,17 @@ impl App {
             .tab(tab)
             .map(|t| t.session_id.clone())
             .unwrap_or_default();
-        let rule = net::rule_for(&self.net.rules, tab, &sess, url).cloned();
+        // Rules act on requests; at the answer only the interceptor stops.
+        let answer = !v["responseStatusCode"].is_null() || !v["responseErrorReason"].is_null();
+        let on = self.b.settings.effective().request_rules;
+        let rule = net::rule_for(&self.net.rules, tab, &sess, url)
+            .filter(|_| on && !answer)
+            .cloned();
         let capture = self.net.tabs.get(tab).is_some_and(|t| t.capture);
         let Some(rule) = rule else {
+            if self.intercept_hold(tab, v) {
+                return;
+            }
             return self.cdp0(tab, "Fetch.continueRequest", json!({"requestId": rid}));
         };
         match rule.action {
@@ -696,6 +743,7 @@ impl App {
 
     /// The user takes a tab over or hands it back: nothing they do in between is kept where an agent can read it.
     pub(super) fn net_forget_tab(&mut self, tab: &str) {
+        self.intercept_off(tab);
         if self.net.tabs.get(tab).is_some_and(|t| t.capture) {
             self.net_capture(tab, false);
         }
@@ -885,6 +933,7 @@ impl App {
     pub(super) fn net_cmd(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::NetCapture { id, on } => self.net_capture(&id, on),
+            Cmd::NetIntercept { id, req } => self.intercept(id, req, None),
             Cmd::NetClear { id } => {
                 if let Some(t) = self.net.tabs.get_mut(&id) {
                     t.clear();
@@ -1015,7 +1064,9 @@ impl App {
             Net::CookiesList { .. } | Net::CookieSet { .. } | Net::CookieDelete { .. } => {
                 (!d.cookie_tools).then_some("Cookie tools")
             }
-            Net::RuleList {} | Net::RuleAdd { .. } => (!d.request_rules).then_some("Request rules"),
+            Net::RuleList {} | Net::RuleAdd { .. } | Net::Intercept { .. } => {
+                (!d.request_rules).then_some("Request rules")
+            }
             Net::List { .. } | Net::Get { .. } | Net::ExportHar { .. } => {
                 (!d.network_console_panels).then_some("Network tools")
             }
@@ -1084,6 +1135,7 @@ impl App {
                     Err(e) => json!({"ok": false, "error": e}),
                 },
             ),
+            Net::Intercept { id, req } => self.intercept(id, req, Some(tx)),
             Net::RuleList {} => reply(&tx, json!({"ok": true, "rules": self.net.rules})),
             Net::RuleAdd { mut rule } => {
                 if rule.get("id").is_none() {

@@ -76,7 +76,7 @@ Tokens: light `--bg #e9e9ed / --surface #fff`, dark `#121316 / #1f2025`; `--text
 Tabs: min width 112 (normal) / 88 (compact); close button absolute, only on hover/focus/active; edge-fade mask on overflow, "+" stays right, focus/active scrolls into view.
 Active tab: `inset 0 2px 0 accent`. Selected: soft fill + inset 1px accent ring; group line z-index above. Focus ring is an outline on `.in`.
 Dots: min 8px, 1px halo; suspended = hollow ring, unloaded = dotted ring, background = 70% solid. Group label in dots mode = 6px group-coloured dot.
-Tooltip: 700ms (300 dots); warm (1.5s after last) shows instantly; hides on scroll/mousedown.
+Tooltip: replaced by the hover card (Round 6).
 Bulk bar: surface-2, 3px accent left border, slides in; selection clears after group/move/pin/reload/suspend/wake/duplicate/close.
 Sidebar: sessions list max 30vh; Settings is sticky at the bottom (max 45vh); empty groups dimmed; temp sessions get a dashed TEMP badge.
 Menus reserve a 16px icon slot. Quick switcher rows: hostname + group dot/name. Dialog: focus trap, `.app` inert while open, focus restored, first palette colour preselected, selected swatch ring uses `--text`.
@@ -85,7 +85,7 @@ Menus reserve a 16px icon slot. Quick switcher rows: hostname + group dot/name. 
 Top row = tab strip: sidebar toggle (far left), tabs + "+", empty drag area (mousedown button 0 -> `window drag`; double-click -> `window toggle_maximize`), then
 46px-wide minimize / maximize-restore (icon from `state.window?.maximized`, may be undefined) / close (red hover) buttons. Nav row: back/forward/reload, left-aligned
 address bar (max 780px), spacer, session chip, devtools (dev), menu. Settings is a centred modal (`Settings.svelte`, sections Appearance/Tabs/Sessions/Performance/Privacy/Developer),
-opened from menu -> Settings or Ctrl+, (shortcut action `settings`); overlay ref-counted, `.app` inert while open. Sidebar keeps Workspaces, Groups, Sessions, Tabs, Recently closed.
+opened from menu -> Settings or Ctrl+, (shortcut action `settings`); overlay ref-counted, `.app` inert while open. Sidebar: see Round 6.
 
 ## Round 2
 - Tab width is layout-only (flex 0 1 180px); the close button is absolute and the title fades under it via mask on hover/focus/active (no padding/width change).
@@ -95,7 +95,7 @@ opened from menu -> Settings or Ctrl+, (shortcut action `settings`); overlay ref
 ## Developer dock (Phase 10)
 Toggle: nav-row `<>` button (left-click; right-click menu has "Open native DevTools"), Ctrl+Shift+E, Rust shortcut `toggle_dock`. `DevDock.svelte` is chrome layout (not an overlay): bottom (default) or right,
 resized by the grip (pointer drag or arrow keys, `role=separator`), size/pos/open persisted in localStorage (`dl.dock.*`). The page area shrinks, so the existing ResizeObserver sends `layout` insets on every resize.
-Tabs: Request rules (inline editor, up/down reorder), Conditions (preset segmented, disable cache, UA presets; warn dot on tab strip + dock tab via `Tab.net_conditions_active`), Cookies (masked until reveal, add/edit/delete).
+Tabs: Interceptor, Request rules (inline editor, up/down reorder), Conditions (preset segmented, disable cache, UA presets; warn dot on tab strip + dock tab via `Tab.net_conditions_active`), Cookies (masked until reveal, add/edit/delete).
 The dock has no Network or Console panel. Those were removed (OD-017: use what WebView2 provides). The dock button "Open DevTools" runs the `devtools` shortcut, which opens WebView2's own DevTools (Elements, Network, Console). F12 opens it too (`platform.rs`).
 Developer Mode only: the dock and its code load only when Developer Mode is on (see CLAUDE.md product rules; `Settings::effective()`).
 Contract gaps: no rule-reorder command (UI re-appends via delete+upsert), conditions are write-only.
@@ -140,8 +140,27 @@ Status of each item is in [FEATURE_INVENTORY.md](audit/FEATURE_INVENTORY.md) and
 - **Website notifications**: shown as Windows toasts (`notify.rs`). A click opens or focuses the site's tab (`app.rs` `NotificationClicked`).
 - Settings -> Performance: Memory saver (on/off, balanced/max) and Cache (smart clean, keep newer than, size cap, CacheStorage trim) with "Cache in use" / "Freed so far" from `metrics`.
 
+## Round 6 (2026-12-25)
+
+| Item | Rule | Source |
+|---|---|---|
+| Ctrl+G | Groups the chosen tabs at once ("Group N"); again on the same tabs ungroups. Ctrl+Shift+G asks for a name. | `actions.ts` `groupNow` |
+| Hover card | Picture, title, site, unusual states, memory. Opens after 450 ms (40 ms from tab to tab). Can be switched off. | `TabStrip.svelte` |
+| Tab drag | Neighbours slide; the tab glides into place; Esc cancels. Pinned tabs stay among pinned. | `TabStrip.svelte` |
+| Logo | The F animates when a tab is new. | `Logo.svelte` |
+| Address bar | Zoom icon when zoomed; `view-source:` stays visible. | `AddressBar.svelte` |
+| Sidebar | One list of tabs in their groups, sessions below. Row actions in the three-dot or right-click menu. New isolated sessions are "Session N", each with a colour. | `Sidebar.svelte`, `browser.rs` `add_numbered_session` |
+| Window settings | Corners (square, soft, round), bar height (low, normal, high), tab size, widest tab, motion (full, less), hover card, hide buttons, reset. | `model.rs` `InterfaceSettings`, `Settings.svelte`, `app.css` `data-corners`, `data-density`, `data-motion` |
+| Live wallpapers | Six, react to the pointer. Still when Flux is not in front or with reduced motion. | `live.ts`, `LiveWallpaper.svelte` |
+| Permission question | Until I close this site / always / never. Private tabs have no "always". | `PermissionAsk.svelte` |
+| Extensions panel | Pin, on/off, remove in the row. Off extensions have no toolbar icon. | `ExtBar.svelte` |
+| DevTools | Docked right, bottom or left, or in a window; element picker. | `Devtools.svelte`, `devdock.rs` |
+| Settings | DNS server (applies after restart); user agents (all tabs, saved, per site or path). | `Dns.svelte`, `UserAgents.svelte` |
+| Interceptor | Dock tab, Developer Mode. | `InterceptPanel.svelte` |
+| Offline page | Small game "Signal run"; space changes sides. | `OfflineGame.svelte` |
+
 ## Overlay freeze-frame, tab strip (r5)
-- Overlay: on `overlay open` Rust captures the visible page (CapturePreview JPEG, served at `snapshot/<n>`), sends `page_snapshot {n}`; the UI paints it in `<main class="page">` and sends `overlay_commit`, and only then is the native view hidden (UI fallback 150ms). On close the view returns first, the image is dropped ~120ms later. Tab tooltips no longer use the overlay (one row, under the tab).
+- Overlay: on `overlay open` Rust captures the visible page (CapturePreview JPEG, served at `snapshot/<n>`), sends `page_snapshot {n}`; the UI paints it in `<main class="page">` and sends `overlay_commit`, and only then is the native view hidden (UI fallback 150ms). On close the view returns first, the image is dropped ~120ms later. The tab tooltip became the hover card (Round 6).
 - Tabs: the Chrome-like shapes of this round were replaced by floating pills. See Tab strip above.
 - Loading: `Ev::Load(started)` is now also sent from NavigationStarting (wry's Started is ContentLoading = first response bytes, so slow servers showed no spinner).
 

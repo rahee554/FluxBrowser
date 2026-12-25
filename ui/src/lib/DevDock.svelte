@@ -5,13 +5,14 @@
   import { feat } from "./edition";
   import { openSettings } from "./store.svelte";
   import Icon from "./Icon.svelte";
+  import InterceptPanel from "./InterceptPanel.svelte";
   import RulesPanel from "./RulesPanel.svelte";
   import ConditionsPanel from "./ConditionsPanel.svelte";
   import CookiesPanel from "./CookiesPanel.svelte";
 
   const tab = $derived(activeTab(app.s));
   const ALL = [
-    { id: "rules", label: "Request rules", key: "request_rules" }, { id: "conditions", label: "Conditions", key: "network_console_panels" }, { id: "cookies", label: "Cookies", key: "cookie_tools" },
+    { id: "intercept", label: "Interceptor", key: "request_rules" }, { id: "rules", label: "Request rules", key: "request_rules" }, { id: "conditions", label: "Conditions", key: "network_console_panels" }, { id: "cookies", label: "Cookies", key: "cookie_tools" },
   ] as const;
   // Only the tools that are switched on.
   const TABS = $derived<{ id: DockTab; label: string }[]>(ALL.filter((t) => feat(t.key)));
@@ -52,7 +53,7 @@
     <div class="tabs" role="tablist" aria-label="Developer tools" tabindex="-1" onkeydown={tabKey}>
       {#each TABS as t}
         <button id="dk-{t.id}" role="tab" aria-selected={dock.tab === t.id} aria-controls="dk-panel" tabindex={dock.tab === t.id ? 0 : -1}
-          class:on={dock.tab === t.id} onclick={() => (dock.tab = t.id)}>{t.label}{#if t.id === "conditions" && tab?.net_conditions_active}<i class="cd"></i>{/if}</button>
+          class:on={dock.tab === t.id} onclick={() => (dock.tab = t.id)}>{t.label}{#if t.id === "conditions" && tab?.net_conditions_active}<i class="cd"></i>{/if}{#if t.id === "intercept" && tab?.net_held != null}<span class="n" class:zero={!tab.net_held}>{tab.net_held || "on"}</span>{/if}</button>
       {/each}
     </div>
     <span class="sp"></span>
@@ -66,6 +67,7 @@
       <p class="empty">Request rules, network conditions and cookie tools are switched off. <button class="btn" onclick={() => openSettings("Developer")}>Developer settings</button></p>
     {:else if !tab}
       <p class="empty">Open a tab to inspect it.</p>
+    {:else if dock.tab === "intercept"}{#key tab.id}<InterceptPanel {tab} />{/key}
     {:else if dock.tab === "rules"}<RulesPanel {tab} />
     {:else if dock.tab === "conditions"}<ConditionsPanel {tab} />
     {:else}<CookiesPanel {tab} />{/if}
@@ -87,6 +89,7 @@
   .tabs button.on { color: var(--text); background: var(--surface-2); }
   .tabs button.on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -4px; height: 2px; border-radius: 2px; background: var(--accent); }
   .cd { display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 2px; border-radius: 50%; background: var(--warn); }
+  .n { margin-left: 6px; padding: 0 6px; border-radius: var(--r-full); background: var(--warn); color: var(--bg); font-size: 11px; font-weight: 600; line-height: 16px; display: inline-block; } .n.zero { background: var(--accent-soft); color: var(--accent); }
   .sp { flex: 1; }
   .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
   .empty { margin: auto; color: var(--text-faint); }

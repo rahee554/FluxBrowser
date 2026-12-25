@@ -271,6 +271,11 @@ pub enum Cmd {
     NetRuleDelete {
         rule_id: String,
     },
+    /// Stop requests of a tab to look at, change or answer them (app/intercept.rs).
+    NetIntercept {
+        id: String,
+        req: crate::app::intercept::InterceptReq,
+    },
     NetRuleMove {
         rule_id: String,
         index: usize,
@@ -335,6 +340,27 @@ pub enum Cmd {
     /// Choose the picture of the start page.
     PickBackground {},
     PermissionsList {},
+    /// The user's answer to an open question (`permission_asks`).
+    PermissionAnswer {
+        id: u64,
+        answer: crate::permissions::Answer,
+    },
+    /// Where the UI has room for docked DevTools (logical px of the window).
+    DevtoolsArea {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    DevtoolsClose {
+        id: String,
+    },
+    /// Take a picture of the visible tab for its hover card (answered with `tab_shot`).
+    TabShot {},
+    /// Memory of a tab's process (answered with `tab_mem`).
+    TabMem {
+        id: String,
+    },
     PermissionSet {
         origin: String,
         kind: crate::permissions::PermissionKind,
@@ -411,6 +437,11 @@ pub enum Cmd {
         id: String,
         on: bool,
     },
+    /// How long tabs stay awake in the background: 0 = always, null = as the memory saver says.
+    TabSleep {
+        ids: Vec<String>,
+        minutes: Option<u32>,
+    },
     FreeMemoryNow {},
     EndProcess {
         pid: u32,
@@ -427,6 +458,8 @@ impl Cmd {
     pub fn dev_gate(&self, d: &crate::model::DeveloperSettings) -> Result<(), &'static str> {
         let (name, on) = match self {
             Cmd::Devtools { .. } => ("devtools", d.devtools_shortcut),
+            Cmd::DevtoolsArea { .. } => ("devtools_area", d.devtools_shortcut),
+            Cmd::DevtoolsClose { .. } => ("devtools_close", d.devtools_shortcut),
             Cmd::AgentPause { .. } => ("agent_pause", d.agent_control),
             Cmd::WindowSize { .. } => ("window_size", d.agent_control),
             Cmd::NetCapture { .. } => ("net_capture", d.network_console_panels),
@@ -441,6 +474,7 @@ impl Cmd {
             Cmd::NetRuleUpsert { .. } => ("net_rule_upsert", d.request_rules),
             Cmd::NetRuleDelete { .. } => ("net_rule_delete", d.request_rules),
             Cmd::NetRuleMove { .. } => ("net_rule_move", d.request_rules),
+            Cmd::NetIntercept { .. } => ("net_intercept", d.request_rules),
             Cmd::CookiesList { .. } => ("cookies_list", d.cookie_tools),
             Cmd::CookieSet { .. } => ("cookie_set", d.cookie_tools),
             Cmd::CookieDelete { .. } => ("cookie_delete", d.cookie_tools),
@@ -534,6 +568,25 @@ pub enum Msg<'a> {
     },
     Permissions {
         items: &'a [crate::permissions::Item],
+    },
+    PermissionAsks {
+        items: &'a [crate::permissions::AskView],
+    },
+    /// Picture at `/shot/<rev>`, handed out once.
+    TabShot {
+        id: &'a str,
+        rev: u64,
+    },
+    /// `tabs` = how many tabs share the process that uses `mb`.
+    TabMem {
+        id: &'a str,
+        mb: f64,
+        tabs: usize,
+    },
+    /// The store page of this tab offers a theme, which Flux cannot install.
+    StoreTheme {
+        id: &'a str,
+        url: &'a str,
     },
     Downloads {
         items: &'a [crate::downloads::View],

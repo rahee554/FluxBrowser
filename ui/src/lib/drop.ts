@@ -1,6 +1,3 @@
-/** Internal tab drags carry this MIME so they never look like external URL drops. */
-export const TAB_MIME = "application/x-flux-tab";
-
 /** Accept http(s)/about URLs or plain search text; reject javascript:/data:/file:/etc. Returns null if unusable. */
 export function safeDrop(raw: string): string | null {
   const s = raw.trim().split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#"))?.trim() ?? "";
@@ -10,10 +7,10 @@ export function safeDrop(raw: string): string | null {
   return s;
 }
 
-/** True if the drag may carry a URL/text from outside (not an internal tab drag). */
+/** True if the drag may carry a URL or text. (A tab is moved with the pointer, not with a drag.) */
 export const isUrlDrag = (e: DragEvent) => {
   const t = e.dataTransfer?.types ?? [];
-  return !t.includes(TAB_MIME) && (t.includes("text/uri-list") || t.includes("text/plain") || t.includes("text/x-moz-url"));
+  return t.includes("text/uri-list") || t.includes("text/plain") || t.includes("text/x-moz-url");
 };
 
 export function dropUrl(e: DragEvent): string | null {

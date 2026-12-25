@@ -518,6 +518,17 @@ impl App {
         }
     }
 
+    /// What our button on the store page of this extension says.
+    pub(super) fn ext_store_mode(&self, id: &str) -> &'static str {
+        if self.xt.list.iter().any(|e| e.id == id && !e.removed) {
+            "added"
+        } else if self.xt.fetching.contains(id) {
+            "busy"
+        } else {
+            ""
+        }
+    }
+
     /// Name of the extension whose store page is open in the active tab, for the downloads list.
     fn ext_store_name(&self, id: &str) -> String {
         self.b

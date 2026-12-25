@@ -4,112 +4,95 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
-<title>Developers and agents: Flux Browser</title>
-<meta name="description" content="Developer Mode, native DevTools, isolated sessions and AI agent control over MCP in Flux Browser.">
+<title>Developer Mode: Flux Browser</title>
+<meta name="description" content="DevTools beside the page, device mode, request rules, cookie tools, isolated sessions, user agents and Playwright access in Flux Browser.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0f15" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Flux Browser">
-<meta property="og:title" content="Developers and agents: Flux Browser">
-<meta property="og:description" content="Developer Mode, native DevTools, isolated sessions and AI agent control over MCP in Flux Browser.">
+<meta property="og:title" content="Developer Mode: Flux Browser">
+<meta property="og:description" content="DevTools beside the page, device mode, request rules, cookie tools, isolated sessions, user agents and Playwright access in Flux Browser.">
 <meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Flux Browser. Built for speed. Engineered for automation.">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://rahee554.github.io/FluxBrowser/developers.html">
+<meta property="og:url" content="https://rahee554.github.io/FluxBrowser/developers.html">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="wrap">
-<a class="brand" href="index.html"><img src="logo.svg" alt="" width="28" height="28"><span>flux <i>browser</i></span></a>
-<nav aria-label="Main"><a href="index.html">Overview</a><a href="developers.html" aria-current="page">Developers</a><a href="shortcuts.html">Shortcuts</a><a href="privacy.html">Privacy</a><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>GitHub</a><a class="get" href="download.html">Download</a></nav>
+<a class="brand" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg"><img src="logo-wordmark.svg" alt="Flux Browser home" width="165" height="32"></picture></a>
+<button class="menu" type="button" hidden aria-expanded="false" aria-controls="nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+<nav id="nav" aria-label="Main"><ul><li><a href="index.html#features">Features</a></li><li><a href="developers.html" aria-current="page">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Shortcuts</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li><li><a class="get" href="download.html">Get Flux</a></li></ul></nav>
 </div></header>
-<main id="main">
-<div class="wrap narrow page">
-<h1>For developers and agents</h1>
-<p class="lead">Developer Mode is a switch inside the browser. It adds tools for building and testing sites, and lets AI agents work in the browser if you allow it.</p>
+<main id="main" tabindex="-1">
+<div class="phead"><div class="wrap"><h1>Developer Mode</h1><p class="lead">Tools for building and testing websites, inside the same browser you use every day. Off until you switch it on.</p><nav class="toc" aria-label="On this page"><ul><li><a href="#on">Turn it on</a></li><li><a href="#devtools">DevTools</a></li><li><a href="#device">Device mode</a></li><li><a href="#dock">Developer dock</a></li><li><a href="#intercept">Interceptor</a></li><li><a href="#sessions">Isolated sessions</a></li><li><a href="#ua">User agent</a></li><li><a href="#extensions">Unpacked extensions</a></li><li><a href="#playwright">Debugging port</a></li></ul></nav></div></div>
+<div class="wrap"><a class="zoom" href="img/devtools-docked.webp"><img class="shot lift" src="img/devtools-docked.webp" alt="DevTools at the right of a travel page, with the clicked element selected" width="1920" height="1200"></a></div>
 
-<img class="shot" src="img/devmode.webp" alt="Developer Mode: a travel page at iPhone size, with the developer dock and three request rules beside it" width="1280" height="800">
+<section class="wrap doc" id="on" aria-labelledby="h-on"><h2 id="h-on">Turn it on</h2><div>
+<p>Open Settings, then Developer, and switch on Developer Mode. Then switch on each tool you want. A <em>Dev</em> button appears at the right of the tab strip with the same switches, and a way to turn the whole mode off.</p>
+<p>Every switch starts off. What is off does not run. Developer Mode removes and changes nothing in the normal browser.</p>
+</div></section>
 
-<h2>Developer Mode</h2>
-<p>Turn it on under Settings, Developer. It is off by default, adds tools and leaves everything else as it was. Each tool has its own switch.</p>
-<div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead><tbody>
-<tr><th scope="row">DevTools</th><td>The native inspector. <kbd>F12</kbd>, or right-click a page and choose Inspect.</td></tr>
-<tr><th scope="row">Developer dock</th><td>Request rules, network conditions and cookies beside the page.</td></tr>
-<tr><th scope="row">Device mode</th><td>Show a page at the size of a phone or tablet.</td></tr>
-<tr><th scope="row">Request rules</th><td>Block, mock, redirect, delay or change the headers of requests.</td></tr>
-<tr><th scope="row">Cookie tools</th><td>List, edit, import and export cookies. Never in private tabs.</td></tr>
-<tr><th scope="row">User agent</th><td>Use another user agent in one tab or one account.</td></tr>
-<tr><th scope="row">Isolated sessions</th><td>Give a tab its own cookies, storage and sign-ins, and use one site as several people at once. Each session can have its own proxy.</td></tr>
-<tr><th scope="row">Unpacked extensions</th><td>Load an extension from a folder while you build it.</td></tr>
-<tr><th scope="row">Debugging port</th><td>Connect your own Playwright or Puppeteer scripts to the tabs you allow.</td></tr>
-<tr><th scope="row">Agent control</th><td>Let AI agents and other programs on this computer use Flux. Off until you switch it on.</td></tr>
-</tbody></table></div>
+<section class="wrap doc" id="devtools" aria-labelledby="h-devtools"><h2 id="h-devtools">DevTools, beside the page</h2><div>
+<p>These are the engine&rsquo;s own DevTools: Elements, Network, Console and the rest. Flux does not ship a copy or a lookalike. They work with Developer Mode off too.</p>
+<p><strong>How to use it:</strong> press <kbd>F12</kbd> or <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>I</kbd>, or right-click a page and choose <em>Inspect</em>. Dock them at the right, bottom or left, or open them in a window of their own. Drag the edge to resize. With the arrow button in DevTools, point at the page to see each element, and click one to open it.</p>
+</div></section>
 
-<h2>Agent control</h2>
-<p>Flux has a page engine for AI agents built in, in the style of Playwright. An agent can open tabs, read pages, click, type, fill in forms, answer dialogs, upload files, watch network requests and take screenshots. There is nothing else to install.</p>
-<ol>
-<li>Turn on Developer Mode, then Agent control, under Settings, Developer.</li>
-<li>Copy the setup line shown there. For Claude Code it looks like this:</li>
-</ol>
-<pre tabindex="0"><code>claude mcp add flux -- "C:\path\to\flux.exe" --mcp</code></pre>
-<p>Cursor, VS Code and other clients take a stdio server entry:</p>
-<pre tabindex="0"><code>{
-  "mcpServers": {
-    "flux": {
-      "command": "C:\\path\\to\\flux.exe",
-      "args": ["--mcp"]
-    }
-  }
-}</code></pre>
+<section class="wrap doc" id="device" aria-labelledby="h-device"><h2 id="h-device">Device mode</h2><div>
+<p>Show a page at the size of a phone or tablet, with touch. Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd> and pick a device from the bar above the page. You can turn it, and set your own size.</p>
+</div></section>
 
-<h3>How an agent works with a page</h3>
-<ol>
-<li>Open a page with <code>open_tab</code>. It waits until the page has loaded and can return a snapshot in the same call.</li>
-<li>Act on things by name, such as <code>button "Save"</code> or <code>label=Email</code>, or by the reference from the snapshot, such as <code>e12</code>. Frames from other sites work the same way.</li>
-<li>Flux waits until the element is visible, enabled and not covered. No sleeps are needed.</li>
-<li>Check the result with <code>expect</code>, or send several steps at once with <code>run_steps</code>.</li>
-</ol>
+<section class="wrap doc" id="dock" aria-labelledby="h-dock"><h2 id="h-dock">Developer dock</h2><div>
+<p>A panel next to the page for the things DevTools does not keep for you. Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd>. It sits at the right or the bottom.</p>
+<div class="table" tabindex="0" role="region" aria-label="Developer dock tabs"><table class=""><thead><tr><th scope="col">Tab</th><th scope="col">What you can do</th></tr></thead><tbody><tr><th scope="row">Interceptor</th><td>Stop requests one by one and decide on each. More below.</td></tr><tr><th scope="row">Request rules</th><td>Block, mock, redirect or delay requests, or change their headers. Rules run in order and the first match wins.</td></tr><tr><th scope="row">Network conditions</th><td>Make one tab slow or offline, and turn off its cache.</td></tr><tr><th scope="row">Cookies</th><td>List, edit, import and export cookies. Never in private tabs.</td></tr></tbody></table></div>
+</div></section>
 
-<h3>Who is driving</h3>
-<p>A tab an agent works in shows a lock and ignores your mouse and keyboard, so you do not get in each other&rsquo;s way. <strong>Take over</strong> in the address bar stops the agent in that tab, and only you can hand it back.</p>
+<section class="wrap doc" id="intercept" aria-labelledby="h-intercept"><h2 id="h-intercept">Request interceptor</h2><div>
+<p>The page waits while you look at a request. Change its address, method, headers or body and let it go, drop it, or answer it yourself. It can stop at the server&rsquo;s answer too, so you can change the status and the body before the page sees them.</p>
+<p><strong>How to use it:</strong> turn on <em>Request rules</em>, open the dock and choose <em>Interceptor</em>. Give a pattern such as <code>*/api/*</code>, or stop everything. It works for one tab at a time and never in private tabs. A dot on the dock button tells you that requests wait.</p>
+<a class="zoom" href="img/interceptor.webp"><img class="shot" src="img/interceptor.webp" alt="The interceptor below a page: three stopped requests, and the method, address and headers of the first one" width="1920" height="1200" loading="lazy" decoding="async"></a>
+</div></section>
 
-<h3>Without a window</h3>
+<section class="wrap doc" id="sessions" aria-labelledby="h-sessions"><h2 id="h-sessions">Isolated sessions</h2><div>
+<p>An isolated session has its own cookies, storage, cache and sign-ins. Use one site as an admin in one tab and as a customer in the next. Each session can have its own proxy (<code>http</code>, <code>https</code> or <code>socks5</code>).</p>
+<a class="zoom" href="img/sidebar.webp"><img class="shot" src="img/sidebar.webp" alt="The sidebar with a group of tabs, and a list of sessions with colours" width="1920" height="1200" loading="lazy" decoding="async"></a>
+<p><strong>How to use it:</strong> click <em>New isolated tab</em> next to the new tab button, or right-click a tab and choose <em>Open page in a new isolated session</em>. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> opens a tab in the same session.</p>
+</div></section>
+
+<section class="wrap doc" id="ua" aria-labelledby="h-ua"><h2 id="h-ua">User agent</h2><div>
+<p>The user agent is the line that tells a site which browser and device you use. You can change it at four levels. The most exact one wins: tab, site, session, all tabs. Pick from a list of phones, tablets, computers and search robots, or save your own.</p>
+<div class="table" tabindex="0" role="region" aria-label="User agent levels"><table class=""><thead><tr><th scope="col">Level</th><th scope="col">Where to set it</th></tr></thead><tbody><tr><th scope="row">All tabs</th><td>Settings, Privacy and security, User agent. No Developer Mode needed.</td></tr><tr><th scope="row">One site</th><td>The same page, or click the lock in the address bar. <code>example.com</code> includes its subdomains, and <code>example.com/shop</code> is only that part.</td></tr><tr><th scope="row">One session</th><td>Give a session its own user agent.</td></tr><tr><th scope="row">One tab</th><td>Right-click the tab, then <em>User agent&hellip;</em></td></tr></tbody></table></div>
+</div></section>
+
+<section class="wrap doc" id="extensions" aria-labelledby="h-unp"><h2 id="h-unp">Load unpacked extensions</h2><div>
+<p>Load an extension from a folder while you build it. Turn on the switch, open Settings, Extensions, and choose the folder. Flux never deletes your folder.</p>
+</div></section>
+
+<section class="wrap doc" id="playwright" aria-labelledby="h-pw"><h2 id="h-pw">Debugging port for Playwright and Puppeteer</h2><div>
+<p>Turn on <em>Debugging port</em> and restart Flux. Settings then shows the line to copy:</p>
+<pre tabindex="0"><code>const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const page = browser.contexts()[0].pages()[0];</code></pre>
+<div class="note"><p><strong>The port has no password.</strong> While it is open, any program on this computer can read and control your pages. Turn it on only when you need it.</p></div>
 <ul>
-<li><code>--mcp --headless</code> works off screen.</li>
-<li><code>--mcp --isolated</code> starts an empty, temporary browser that deletes itself at the end. Several can run side by side.</li>
+<li>Use the pages already open in Flux. <code>newPage()</code> opens a plain window outside Flux&rsquo;s tabs.</li>
+<li>A tab must be in front for <code>page.screenshot()</code>.</li>
+<li>Tabs in a session with its own proxy are not included.</li>
 </ul>
-
-<h3>Ready-made scripts</h3>
-<p>Flux comes with scripts that sign in, search, fill in a form by its labels, answer cookie banners, read tables and articles, check a page, and take pictures at many screen sizes. Agents can save and record their own.</p>
-
-<h2>Next to Playwright MCP</h2>
-<p>Median times on one test page. <a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md#speed">How it was measured</a>.</p>
-<div class="table"><table class="num"><thead><tr><th scope="col">Action</th><th scope="col">Flux</th><th scope="col">Playwright MCP</th></tr></thead><tbody>
-<tr><th scope="row">Click</th><td><b>93 ms</b></td><td>558 ms</td></tr>
-<tr><th scope="row">Run a script</th><td><b>2 ms</b></td><td>514 ms</td></tr>
-<tr><th scope="row">Fill three fields</th><td>23 ms</td><td>23 ms</td></tr>
-<tr><th scope="row">Page snapshot</th><td>42 ms</td><td><b>11 ms</b></td></tr>
-<tr><th scope="row">Screenshot</th><td>91 ms</td><td><b>63 ms</b></td></tr>
-</tbody></table></div>
-<p>Playwright MCP also drives Firefox and WebKit, and runs on macOS and Linux. Flux runs on Windows only.</p>
-
-<h2>Safety</h2>
-<div class="note"><p>An agent with this access can use any site you are signed in to in that browser. Keep a person approving its actions.</p></div>
-<ul>
-<li>Agent control is off by default. While it is off, nothing listens for connections.</li>
-<li>It listens on your own computer only (127.0.0.1) and every request needs a token that changes on each run.</li>
-<li>Anyone who can read your profile folder can read that token.</li>
-<li>Text that comes from web pages is marked as untrusted, so an agent can treat it as data and not as instructions. This lowers the risk of prompt injection but does not remove it.</li>
-<li>The tab strip shows when an agent is working. You can switch agent control off at any moment, and open connections end at once.</li>
-<li>New tabs opened by an agent start in a separate account, signed in nowhere, unless it asks for yours.</li>
-</ul>
-<p><a href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md">Full tool list and reference</a></p>
-</div>
+<p><a class="more" href="agents.html">Using an AI agent instead</a></p>
+</div></section>
 </main>
 <footer><div class="wrap">
-<p>Flux Browser. Open source under the MIT or Apache-2.0 licence.</p>
-<p><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>Source code</a> <a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a> <a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a> <a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a> <a href="privacy.html">Privacy</a></p>
+<div><img src="logo.svg" alt="" width="40" height="40"><p>Flux Browser. A fast, small browser for Windows.<br>Open source under the MIT or Apache-2.0 licence.</p></div>
+<nav aria-label="Pages"><h2>Pages</h2><ul><li><a href="index.html">Overview</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="privacy.html">Privacy and your data</a></li><li><a href="download.html">Get Flux</a></li></ul></nav>
+<nav aria-label="Project"><h2>Project</h2><ul><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Source code</a></li><li><a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a></li><li><a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a></li><li><a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></nav>
 </div></footer>
 </body>
 </html>

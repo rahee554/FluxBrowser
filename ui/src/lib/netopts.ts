@@ -23,15 +23,5 @@ export function proxyError(v: string): string | null {
 }
 export const proxyHost = (p: string) => p.replace(/^[a-z0-9]+:\/\//i, "");
 
-export const UA_PRESETS: { id: string; label: string; ua: string }[] = [
-  { id: "default", label: "Default", ua: "" },
-  { id: "chrome", label: "Desktop Chrome", ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" },
-  { id: "iphone", label: "iPhone Safari", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1" },
-  { id: "android", label: "Android Chrome", ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36" },
-  { id: "googlebot", label: "Googlebot", ua: "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)" },
-  { id: "custom", label: "Custom", ua: "" },
-];
-export const uaPresetOf = (ua: string) => (!ua ? "default" : UA_PRESETS.find((p) => p.ua === ua)?.id ?? "custom");
-
 export const netTip = (x: Session) =>
   [x.user_agent && "Custom User-Agent", x.proxy && `Proxy ${proxyHost(x.proxy)}`].filter(Boolean).join(" · ");

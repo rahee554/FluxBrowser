@@ -1,9 +1,9 @@
-import { app, newTab, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+import { app, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
 import { send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
-import type { Tab } from "./types";
+import type { BarButton, ExtInfo, Tab } from "./types";
 import { hint } from "./shortcuts";
-import { dev, feat, acct } from "./edition";
+import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
 
 let batch = { n: 0, at: 0, id: 0 };
 /** Close with an undo toast (reopen_closed once per closed tab); closes within 4s merge into one toast. */
@@ -28,6 +28,17 @@ export function newGroupDialog(ids: string[]) {
     title: "New group", input: { value: "", placeholder: "Group name" }, colors: PALETTE[app.s.groups.length % PALETTE.length],
     confirm: "Create", onOk: (name, color) => send({ cmd: "create_group", name, color, tab_ids: ids }),
   });
+}
+
+/** Ctrl+G: the tabs become a group at once. Pressed again on the same tabs, the group is taken apart. */
+export function groupNow(ids: string[]) {
+  const tabs = app.s.tabs.filter((t) => ids.includes(t.id)), g = tabs[0]?.group_id;
+  if (!tabs.length) return;
+  ui.selection = [];
+  if (g && tabs.every((t) => t.group_id === g)) return send({ cmd: "assign_group", ids, group_id: null });
+  let n = 1;
+  while (app.s.groups.some((x) => x.name === `Group ${n}`)) n++;
+  send({ cmd: "create_group", name: `Group ${n}`, color: PALETTE[app.s.groups.length % PALETTE.length], tab_ids: ids });
 }
 
 export function groupItems(ids: string[], clear = false): MenuItem[] {
@@ -63,9 +74,32 @@ function devTabItems(t: Tab, ids: string[], sfx: string): MenuItem[] {
       { label: "Open page in a new isolated session", icon: "plus-session", run: () => openIsolated(t) }] : []),
     ...(feat("per_tab_ua") ? [{ label: "User agent…" + sfx, icon: "globe", run: () => uaDialog(ids) }] : []),
     ...(feat("responsive_toolbar") ? [{ label: "Emulate device…" + sfx, icon: "device", run: () => { ui.deviceIds = ids; ui.device = true; } }] : []),
-    ...(feat("devtools_shortcut") ? [{ label: "Open DevTools", icon: "code", hint: hint("devtools"), run: () => send({ cmd: "devtools", id: t.id }) }] : []),
+    ...(dev.on && feat("devtools_shortcut") ? [{ label: "Open DevTools", icon: "code", hint: hint("devtools"), run: () => send({ cmd: "devtools", id: t.id }) }] : []),
   ];
   return items.length ? [...items, { sep: true }] : [];
+}
+
+/** How long a tab may stay in the background before it is put to sleep. */
+function sleepItems(picked: Tab[], ids: string[]): MenuItem[] {
+  const now = (t: Tab) => (t.keep_awake ? 0 : t.sleep_after ?? null);
+  const row = (label: string, minutes: number | null): MenuItem => ({ label, checked: picked.every((t) => now(t) === minutes), run: () => send({ cmd: "tab_sleep", ids, minutes }) });
+  return [row("Stay active", 0), { sep: true }, row("After 5 minutes", 5), row("After 15 minutes", 15), row("After 30 minutes", 30), row("After 1 hour", 60), row("After 3 hours", 180), { sep: true }, row("As set in Settings", null)];
+}
+
+/** Everything one can do with an extension, for its icon and for the list. */
+export function extItems(e: ExtInfo): MenuItem[] {
+  return [
+    ...(e.has_options ? [{ label: "Options", icon: "sliders", disabled: !e.enabled, run: () => send({ cmd: "ext_options", id: e.id }) }] : []),
+    { label: "Show in toolbar", checked: e.pinned, run: () => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned }) },
+    { label: "Turned on", checked: e.enabled, run: () => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled }) },
+    ...(e.source === "store" ? [{ label: "View in Chrome Web Store", icon: "globe", run: () => newTab(`https://chromewebstore.google.com/detail/${e.id}`) }] : []),
+    { label: "Manage extensions", icon: "puzzle", run: () => openSettings("Extensions") },
+    { sep: true },
+    { label: "Remove…", icon: "trash", danger: true, run: () => removeExt(e) },
+  ];
+}
+export function removeExt(e: ExtInfo) {
+  confirmDialog({ title: `Remove “${e.name}”?`, message: "Its saved data is deleted too.", danger: true, confirm: "Remove", onOk: () => send({ cmd: "ext_remove", id: e.id }) });
 }
 
 export function tabMenu(t: Tab): MenuItem[] {
@@ -75,7 +109,7 @@ export function tabMenu(t: Tab): MenuItem[] {
   const picked = app.s.tabs.filter((x) => ids.includes(x.id));
   const strip = visibleTabs(app.s), at = strip.indexOf(t);
   const web = picked.some((x) => /^https?:/i.test(x.url));
-  const muted = picked.every((x) => x.muted), pinned = picked.every((x) => x.pinned), awake = picked.every((x) => x.keep_awake);
+  const muted = picked.every((x) => x.muted), pinned = picked.every((x) => x.pinned);
   const others = strip.filter((x) => !ids.includes(x.id) && !x.pinned), right = strip.slice(at + 1).filter((x) => !ids.includes(x.id) && !x.pinned);
   return [
     { label: "New tab to the right", icon: "plus", run: () => newTabNextTo(t) },
@@ -91,7 +125,7 @@ export function tabMenu(t: Tab): MenuItem[] {
       ...(picked.some((x) => ASLEEP.includes(x.state)) ? [{ label: "Wake up" + sfx, icon: "play", run: () => send({ cmd: "tab_lifecycle", ids, action: "wake" }) }]
         : [{ label: "Put to sleep" + sfx, icon: "moon", run: () => send({ cmd: "tab_lifecycle", ids, action: "idle" }) }]) as MenuItem[],
       ...(dev.on ? [{ label: "Pause scripts" + sfx, icon: "pause", run: () => send({ cmd: "tab_lifecycle", ids, action: "freeze" }) }] : []) as MenuItem[],
-      { label: "Never put to sleep", checked: awake, run: () => { for (const i of ids) send({ cmd: "keep_awake", id: i, on: !awake }); } },
+      { label: "Sleep timer" + sfx, icon: "clock", sub: sleepItems(picked, ids) },
       { sep: true },
     ] : []),
     ...(web ? devTabItems(t, ids, sfx) : []),
@@ -115,6 +149,11 @@ function newTabNextTo(t: Tab) {
   setTimeout(look, 0);
 }
 
+export const toggleButton = (b: BarButton) => {
+  const { hidden } = look();
+  send({ cmd: "set_settings", settings: { interface: { hidden: hidden.includes(b) ? hidden.filter((x) => x !== b) : [...hidden, b] } } });
+};
+
 /** Right-click on an empty part of the tab strip or the toolbar. */
 export function barMenu(): MenuItem[] {
   const s = app.s.settings;
@@ -128,6 +167,8 @@ export function barMenu(): MenuItem[] {
     { sep: true },
     { label: "Show bookmarks bar", checked: s.show_bookmarks_bar !== false, hint: hint("toggle_bookmarks_bar"), run: () => send({ cmd: "set_settings", settings: { show_bookmarks_bar: s.show_bookmarks_bar === false } }) },
     { label: "Show memory use", checked: ui.memChip, run: () => setMemChip(!ui.memChip) },
+    { label: "Buttons", icon: "sliders", sub: BUTTONS.filter((b) => b.needs?.() ?? true).map((b) => ({ label: b.label, checked: shows(b.key), run: () => toggleButton(b.key) })) },
+    { label: "Customise the window…", icon: "paint", run: () => openSettings("Appearance") },
   ];
 }
 

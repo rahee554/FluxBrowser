@@ -1,202 +1,173 @@
 <script lang="ts">
-  import { app, colourName, PALETTE, sessionOf, groupOf, tabTitle } from "./store.svelte";
-  import { ui, confirmDialog, openMenu, menuAt } from "./ui.svelte";
-  import { radios, send } from "./ipc.svelte";
-  import { renameTabDialog } from "./actions";
+  import { app, colourName, groupOf, isChromePage, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+  import { ui, confirmDialog, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
+  import { send } from "./ipc.svelte";
+  import { closeWithUndo, tabMenu } from "./actions";
+  import { exportMenu, importSession } from "./sessionio";
+  import { netTip } from "./netopts";
+  import { feat } from "./edition";
+  import type { Group, Session, Tab } from "./types";
   import Icon from "./Icon.svelte";
-  import { netTip, proxyHost } from "./netopts";
-  import Dot from "./Dot.svelte";
-  import { importSession, sessionMenu } from "./sessionio";
-  import { dev, acct, Acct } from "./edition";
 
+  // One list of the open tabs in their groups, and below it the sessions. Everything one can do with a row is in its menu
+  // (the three dots or a right-click), so rows stay quiet.
   const s = $derived(app.s);
-  let openSec = $state<Record<string, boolean>>({ workspaces: true, groups: true, sessions: true, tabs: false, closed: false });
-  let palette = $state<string | null>(null); // "g:<id>" | "s:<id>"
-  let q = $state("");
-  let fSession = $state("");
-  let fGroup = $state("");
+  let q = $state(""), only = $state(""); // text and session the tab list is narrowed to
+  let shut = $state<Record<string, boolean>>({ closed: true }), unused = $state(false);
+  const ws = $derived(s.workspaces.find((w) => w.id === s.active_workspace_id));
+  const many = $derived(feat("isolated_accounts") || s.sessions.filter((x) => !x.temporary).length > 1);
+  const main = $derived(s.sessions.find((x) => !x.temporary)?.id);
+  const tabs = $derived(visibleTabs(s));
+  $effect(() => { if (only && !s.sessions.some((x) => x.id === only)) only = ""; });
+  const found = $derived(tabs.filter((t) => (!q.trim() || `${tabTitle(t)} ${t.url}`.toLowerCase().includes(q.trim().toLowerCase())) && (!only || t.session_id === only)));
+  const parts = $derived.by(() => {
+    const out: { g?: Group; tabs: Tab[] }[] = [];
+    for (const t of found) {
+      const g = groupOf(s, t.group_id), last = out.at(-1);
+      if (last && last.g?.id === g?.id) last.tabs.push(t); else out.push({ g, tabs: [t] });
+    }
+    return out;
+  });
+  const count = (id: string) => s.tabs.filter((t) => t.session_id === id).length;
+  const used = $derived(s.sessions.filter((x) => x.id === main || count(x.id)));
+  const spare = $derived(s.sessions.filter((x) => x.id !== main && !count(x.id)));
+  const words = (n: number) => (n === 1 ? "1 tab" : `${n} tabs`);
 
-
-  const wsGroups = $derived(s.groups.filter((g) => g.workspace_id === s.active_workspace_id));
-  const wsTabs = $derived(s.tabs.filter((t) => t.workspace_id === s.active_workspace_id));
-  const found = $derived(wsTabs.filter((t) =>
-    (!q || `${tabTitle(t)} ${t.url}`.toLowerCase().includes(q.toLowerCase())) &&
-    (!fSession || t.session_id === fSession) && (!fGroup || t.group_id === (fGroup === "none" ? null : fGroup))));
-
-  const prompt = (title: string, value: string, confirm: string, onOk: (v: string) => void) =>
-    confirmDialog({ title, input: { value }, confirm, onOk });
-
-  function newSession() {
-    confirmDialog({ title: `New ${acct}`, message: `${dev.on ? "A session is a separate profile" : "An account is a separate sign-in space"} with its own cookies and storage.`, input: { value: "", placeholder: `${Acct} name` }, colors: PALETTE[s.sessions.length % PALETTE.length], confirm: "Create",
-      onOk: (name, color) => send({ cmd: "create_session", name, color }) });
+  const prompt = (title: string, value: string, confirm: string, onOk: (v: string) => void) => confirmDialog({ title, input: { value }, confirm, onOk });
+  const newWorkspace = () => prompt("New workspace", "", "Create", (name) => send({ cmd: "create_workspace", name }));
+  function workspaces(e: MouseEvent) {
+    menuAt(e.currentTarget as Element, [
+      ...s.workspaces.map((w): MenuItem => ({ label: w.name, checked: w.id === s.active_workspace_id, run: () => send({ cmd: "switch_workspace", id: w.id }) })),
+      { sep: true },
+      { label: "New workspace…", icon: "plus", run: newWorkspace },
+      ...(ws ? [{ label: "Rename this one…", icon: "edit", run: () => prompt("Rename workspace", ws.name, "Rename", (name) => send({ cmd: "update_workspace", id: ws.id, name })) },
+        { label: "Delete this one…", icon: "trash", disabled: s.workspaces.length < 2, run: () => confirmDialog({ title: `Delete workspace “${ws.name}”?`, message: "Its tabs and groups close. Sessions stay.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: ws.id }) }) }] : []),
+    ]);
   }
-  function delSession(id: string, name: string, n: number) {
-    confirmDialog({ title: `Delete ${acct} “${name}”?`, danger: true, confirm: `Delete ${acct}`,
-      message: `This closes its ${n} tab${n === 1 ? "" : "s"} and permanently wipes this profile's cookies, logins, local storage and cache. It cannot be undone. Groups and other ${acct}s are not affected.`,
-      onOk: () => send({ cmd: "delete_session", id }) });
+  const colours = (cur: string | null, pick: (c: string) => void): MenuItem => ({ label: "Colour", icon: "paint", sub: PALETTE.map((c) => ({ label: colourName(c), swatch: c, checked: c === cur ? true : undefined, run: () => pick(c) })) });
+  const groupMenu = (g: Group): MenuItem[] => [
+    { label: "Rename…", icon: "edit", run: () => prompt("Rename group", g.name, "Rename", (name) => send({ cmd: "update_group", id: g.id, name })) },
+    colours(g.color, (color) => send({ cmd: "update_group", id: g.id, color })),
+    { sep: true },
+    { label: "Ungroup", icon: "layers", run: () => send({ cmd: "delete_group", id: g.id, close_tabs: false }) },
+    { label: "Close the group", icon: "x", run: () => closeWithUndo(s.tabs.filter((t) => t.group_id === g.id).map((t) => t.id)) },
+  ];
+  const open = (x: Session) => send({ cmd: "new_tab", mode: "existing", session_id: x.id });
+  const sessMenu = (x: Session): MenuItem[] => [
+    { label: "New tab in this session", icon: "plus", run: () => open(x) },
+    ...(count(x.id) ? [{ label: only === x.id ? "Show the tabs of all sessions" : "Show only its tabs", icon: "search", run: () => (only = only === x.id ? "" : x.id) }] : []),
+    { sep: true },
+    ...(x.temporary ? [] : [{ label: "Session settings…", icon: "sliders", run: () => (ui.sessionEdit = x.id) } as MenuItem, ...exportMenu(x), { sep: true } as MenuItem]),
+    { label: "Clear its data…", icon: "eraser", run: () => confirmDialog({ title: `Clear data for “${x.name}”?`, danger: true, confirm: "Clear data",
+      message: "Removes the cookies, site data and cache of this session only. Its tabs stay open and you are signed out of its sites.", onOk: () => send({ cmd: "clear_session_data", id: x.id }) }) },
+    { label: "Delete session…", icon: "trash", disabled: x.id === main, run: () => remove([x]) },
+  ];
+  function remove(l: Session[]) {
+    const n = l.reduce((a, x) => a + count(x.id), 0);
+    confirmDialog({ title: l.length === 1 ? `Delete session “${l[0].name}”?` : `Delete ${l.length} sessions?`, danger: true, confirm: "Delete",
+      message: `${l.length > 1 ? `${l.map((x) => x.name).join(", ")}. ` : ""}${n ? `${words(n)} close. ` : ""}Cookies, sign-ins and site data are deleted for good.`,
+      onOk: () => l.forEach((x) => send({ cmd: "delete_session", id: x.id })) });
   }
-  function clearSession(id: string, name: string) {
-    confirmDialog({ title: `Clear data for “${name}”?`, danger: true, confirm: "Clear data",
-      message: `Removes cookies, site storage and cache for this ${acct} only. Its tabs stay open and you will be signed out of its sites.`,
-      onOk: () => send({ cmd: "clear_session_data", id }) });
-  }
+  const newSession = () => confirmDialog({ title: "New session", message: "Its tabs have their own cookies and sign-ins, so you can use a site as someone else.",
+    input: { value: "", placeholder: "For example: Work" }, colors: PALETTE[s.sessions.length % PALETTE.length], confirm: "Create", onOk: (name, color) => send({ cmd: "create_session", name, color }) });
+  const ctx = (e: MouseEvent, items: MenuItem[]) => { e.preventDefault(); openMenu(items, e.clientX, e.clientY); };
 </script>
 
-{#snippet head(key: string, title: string, icon: string, count?: number)}
-  <button class="sh" aria-expanded={openSec[key]} onclick={() => (openSec[key] = !openSec[key])}>
-    <span class="chev" class:open={openSec[key]}><Icon name="right" size={12} /></span>
-    <Icon name={icon} size={14} /><span class="st">{title}</span>
-    {#if count !== undefined}<span class="count">{count}</span>{/if}
-  </button>
+{#snippet head(k: string, title: string, note: string)}
+  <button class="sh" aria-expanded={!shut[k]} onclick={() => (shut[k] = !shut[k])}><span class="chev" class:open={!shut[k]}><Icon name="right" size={12} /></span>{title}<span class="n">{note}</span></button>
 {/snippet}
 
-{#snippet swatches(pick: (c: string) => void, cur: string | null)}
-  <div class="swatches" role="radiogroup" aria-label="Colour" use:radios>
-    {#each PALETTE as c}
-      <button style:background={c} class:sel={c === cur} role="radio" aria-checked={c === cur} aria-label={colourName(c)} title={colourName(c)} onclick={() => pick(c)}></button>
-    {/each}
-  </div>
+{#snippet tabRow(t: Tab)}{@const x = sessionOf(s, t.session_id)}
+  <li class="row" class:cur={t.id === s.active_tab_id} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
+    <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={() => send({ cmd: "activate_tab", id: t.id })} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo([t.id])}>
+      <span class="fv">{#if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" />{:else}<Icon name={t.url === "about:settings" ? "gear" : x?.temporary ? "private" : "globe"} size={15} />{/if}</span>
+      <span class="truncate">{tabTitle(t)}</span>
+      {#if many && t.session_id !== main && !only}<span class="tag truncate" style:--c={x?.color ?? "var(--dot-neutral)"}>{x?.name ?? ""}</span>{/if}
+    </button>
+    <button class="icon-btn mini" tabindex="-1" aria-label="Close {tabTitle(t)}" onclick={() => closeWithUndo([t.id])}><Icon name="x" size={13} /></button>
+  </li>
+{/snippet}
+
+{#snippet sessRow(x: Session)}{@const n = count(x.id)}
+  <li class="row" class:sel={only === x.id}>
+    <button class="go" title={["Open a new tab in this session", netTip(x)].filter(Boolean).join("\n")} onclick={() => (n ? (only = only === x.id ? "" : x.id) : open(x))} oncontextmenu={(e) => ctx(e, sessMenu(x))} aria-pressed={only === x.id}>
+      <i class="dot" class:temp={x.temporary} style:background={x.color ?? "var(--dot-neutral)"}></i><span class="truncate">{x.name}</span>
+      {#if x.proxy || x.user_agent}<span class="muted has"><Icon name="sliders" size={12} /></span>{/if}
+      <span class="muted cnt">{n ? words(n) : ""}</span>
+    </button>
+    <button class="icon-btn mini" aria-label="New tab in {x.name}" title="New tab in this session" onclick={() => open(x)}><Icon name="plus" size={14} /></button>
+    <button class="icon-btn mini" aria-label="More for {x.name}" title="More" aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, sessMenu(x))}><Icon name="more" size={14} /></button>
+  </li>
 {/snippet}
 
 <aside class="side" aria-label="Sidebar">
-  <section>
-    {@render head("workspaces", "Workspaces", "folder", s.workspaces.length)}
-    {#if openSec.workspaces}
-      <ul>
-        {#each s.workspaces as w (w.id)}
-          <li class:cur={w.id === s.active_workspace_id}>
-            <button class="main" onclick={() => send({ cmd: "switch_workspace", id: w.id })}><span class="truncate">{w.name}</span></button>
-            <button class="icon-btn mini" aria-label="Rename workspace" onclick={() => prompt("Rename workspace", w.name, "Rename", (name) => send({ cmd: "update_workspace", id: w.id, name }))}><Icon name="edit" size={14} /></button>
-            <button class="icon-btn mini" aria-label="Delete workspace" disabled={s.workspaces.length < 2}
-              onclick={() => confirmDialog({ title: `Delete workspace “${w.name}”?`, message: "Its tabs and groups are removed. Sessions are kept.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: w.id }) })}><Icon name="trash" size={14} /></button>
-          </li>
-        {/each}
-      </ul>
-      <button class="add" onclick={() => prompt("New workspace", "", "Create", (name) => send({ cmd: "create_workspace", name }))}><Icon name="plus" size={14} />New workspace</button>
-    {/if}
-  </section>
+  <header>
+    <button class="ws" aria-haspopup="menu" title="Workspaces: separate sets of tabs" onclick={workspaces}><Icon name="folder" size={15} /><span class="truncate">{ws?.name ?? "Workspace"}</span><Icon name="down" size={13} /></button>
+    <button class="icon-btn" aria-label="Close the sidebar" title="Close the sidebar" onclick={() => toggleSidebar(false)}><Icon name="x" size={14} /></button>
+  </header>
+  <div class="find"><Icon name="search" size={14} /><input class="field" type="search" placeholder="Search {words(tabs.length)}" aria-label="Search tabs" bind:value={q} /></div>
 
-  <section>
-    {@render head("groups", "Groups", "layers", wsGroups.length)}
-    {#if openSec.groups}
-      <ul>
-        {#each wsGroups as g (g.id)}
-          <li class:dim={!wsTabs.some((t) => t.group_id === g.id)}>
-            <button class="sw" aria-label="Change colour of {g.name}" style:background={g.color} onclick={() => (palette = palette === "g:" + g.id ? null : "g:" + g.id)}></button>
-            <span class="main plain truncate">{g.name}</span>
-            <span class="count">{wsTabs.filter((t) => t.group_id === g.id).length}</span>
-            <button class="icon-btn mini" aria-label="Rename group" onclick={() => prompt("Rename group", g.name, "Rename", (name) => send({ cmd: "update_group", id: g.id, name }))}><Icon name="edit" size={14} /></button>
-            <button class="icon-btn mini" aria-label="Delete group" title="Delete group (tabs and sessions are kept)" onclick={() => send({ cmd: "delete_group", id: g.id, close_tabs: false })}><Icon name="trash" size={14} /></button>
-          </li>
-          {#if palette === "g:" + g.id}{@render swatches((c) => { send({ cmd: "update_group", id: g.id, color: c }); palette = null; }, g.color)}{/if}
-        {:else}<li class="empty muted">No groups yet</li>{/each}
-      </ul>
-    {/if}
-  </section>
+  <div class="scroll">
+    {#if only}<button class="only" onclick={() => (only = "")} title="Show the tabs of all sessions">Only {sessionOf(s, only)?.name}<Icon name="x" size={12} /></button>{/if}
+    {#each parts as p, i (`${p.g?.id ?? ""} ${p.tabs[0].id}`)}
+      {#if p.g}{@const g = p.g}
+        <div class="row grp" style:--c={g.color}>
+          <button class="go" aria-expanded={!g.collapsed} onclick={() => send({ cmd: "update_group", id: g.id, collapsed: !g.collapsed })} oncontextmenu={(e) => ctx(e, groupMenu(g))}>
+            <span class="chev" class:open={!g.collapsed}><Icon name="right" size={12} /></span><b class="truncate">{g.name}</b><span class="muted cnt">{words(p.tabs.length)}</span></button>
+          <button class="icon-btn mini" aria-label="More for {g.name}" title="More" aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, groupMenu(g))}><Icon name="more" size={14} /></button>
+        </div>
+      {/if}
+      {#if !p.g?.collapsed || q}<ul class:in={!!p.g} style:--c={p.g?.color}>{#each p.tabs as t (t.id)}{@render tabRow(t)}{/each}</ul>{/if}
+    {:else}<p class="muted none">{q || only ? "No tab matches." : "No open tabs."}</p>{/each}
+  </div>
 
-  <section>
-    <div class="hrow">
-      {@render head("sessions", `${Acct}s`, "user", s.sessions.length)}
-      <button class="icon-btn mini imp" aria-label="Restore {acct}" title={dev.on ? "Import session…" : "Restore account…"} onclick={importSession}><Icon name="upload" size={14} /></button>
-    </div>
-    {#if openSec.sessions}
-      <ul class="cap">
-        {#each s.sessions as x (x.id)}
-          {@const n = s.tabs.filter((t) => t.session_id === x.id).length}
-          <li title={netTip(x)} oncontextmenu={(e) => { e.preventDefault(); openMenu(sessionMenu(x), e.clientX, e.clientY); }}>
-            <button class="sw" class:temp={x.temporary} aria-label="Change colour of {x.name}" style:background={x.color ?? "var(--dot-neutral)"} onclick={() => (palette = palette === "s:" + x.id ? null : "s:" + x.id)}></button>
-            <span class="main plain truncate">{x.name}</span>{#if x.temporary}<span class="tmp">temp</span>{/if}
-            {#if dev.on && x.user_agent}<span class="tmp nb" title="Custom User-Agent">UA</span>{/if}
-            {#if dev.on && x.proxy}<span class="tmp nb" title="Proxy {proxyHost(x.proxy)}"><Icon name="globe" size={10} />{proxyHost(x.proxy)}</span>{/if}
-            <span class="count" title="{n} tabs">{n}</span>
-            <button class="icon-btn mini" aria-label="More session actions" title={dev.on ? "Export, cookies…" : "Back up…"} aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, sessionMenu(x))}><Icon name="more" size={14} /></button>
-            <button class="icon-btn mini" aria-label="{Acct} settings" title="{Acct} settings…" onclick={() => (ui.sessionEdit = x.id)}><Icon name="sliders" size={14} /></button>
-            <button class="icon-btn mini" aria-label="Rename {acct}" onclick={() => prompt("Rename session", x.name, "Rename", (name) => send({ cmd: "update_session", id: x.id, name }))}><Icon name="edit" size={14} /></button>
-            <button class="icon-btn mini" aria-label="Clear {acct} data" title="Clear cookies and storage" onclick={() => clearSession(x.id, x.name)}><Icon name="eraser" size={14} /></button>
-            <button class="icon-btn mini" aria-label="Delete {acct}" onclick={() => delSession(x.id, x.name, n)}><Icon name="trash" size={14} /></button>
-          </li>
-          {#if palette === "s:" + x.id}{@render swatches((c) => { send({ cmd: "update_session", id: x.id, color: c }); palette = null; }, x.color)}{/if}
-        {/each}
-      </ul>
-      <button class="add" onclick={newSession}><Icon name="plus" size={14} />New {acct}</button>
-    {/if}
-  </section>
-
-  <section>
-    {@render head("tabs", "Tabs", "search", wsTabs.length)}
-    {#if openSec.tabs}
-      <input class="field" placeholder="Filter tabs" aria-label="Filter tabs" bind:value={q} />
-      <div class="filters">
-        <select class="field" aria-label="Filter by {acct}" bind:value={fSession}>
-          <option value="">All {acct}s</option>{#each s.sessions as x}<option value={x.id}>{x.name}</option>{/each}
-        </select>
-        <select class="field" aria-label="Filter by group" bind:value={fGroup}>
-          <option value="">All groups</option><option value="none">No group</option>{#each wsGroups as g}<option value={g.id}>{g.name}</option>{/each}
-        </select>
-      </div>
-      <ul>
-        {#each found as t (t.id)}
-          <li class:cur={t.id === s.active_tab_id}>
-            <button class="main tabrow" onclick={() => send({ cmd: "activate_tab", id: t.id })} oncontextmenu={(e) => { e.preventDefault(); renameTabDialog(t); }}>
-              <Dot state={t.state} color={groupOf(s, t.group_id)?.color ?? sessionOf(s, t.session_id)?.color} />
-              <span class="truncate">{tabTitle(t)}</span>
-            </button>
-          </li>
-        {:else}<li class="empty muted">No tabs match</li>{/each}
-      </ul>
-    {/if}
-  </section>
-
-  <section>
-    {@render head("closed", "Recently closed", "clock", s.recently_closed.length)}
-    {#if openSec.closed}
-      <ul>
-        {#each s.recently_closed as c}
-          <li><button class="main tabrow" title={c.url} onclick={() => send({ cmd: "new_tab", url: c.url, mode: "existing", session_id: c.session_id })}>
-            <span class="truncate">{c.title || c.url}</span><span class="muted sn">{sessionOf(s, c.session_id)?.name ?? ""}</span></button></li>
-        {:else}<li class="empty muted">Nothing closed recently</li>{/each}
-      </ul>
-    {/if}
-  </section>
-
+  {#if many}
+    <section>
+      <div class="hr">{@render head("sessions", "Sessions", "")}
+        <button class="icon-btn" aria-label="Import a session" title="Import a session…" onclick={importSession}><Icon name="upload" size={14} /></button>
+        <button class="icon-btn" aria-label="New session" title="New session…" onclick={newSession}><Icon name="plus" size={15} /></button></div>
+      {#if !shut.sessions}
+        <p class="muted note">Each has its own cookies and sign-ins. Click one to see only its tabs.</p>
+        <ul class="cap">{#each used as x (x.id)}{@render sessRow(x)}{/each}
+          {#if spare.length}
+            <li class="row"><button class="go muted" aria-expanded={unused} onclick={() => (unused = !unused)}><span class="chev" class:open={unused}><Icon name="right" size={12} /></span>{spare.length} without tabs</button>
+              <button class="btn quiet" onclick={() => remove(spare)}>Delete…</button></li>
+            {#if unused}{#each spare as x (x.id)}{@render sessRow(x)}{/each}{/if}
+          {/if}</ul>
+      {/if}
+    </section>
+  {/if}
+  {#if s.recently_closed.length}
+    <section>{@render head("closed", "Recently closed", String(s.recently_closed.length))}
+      {#if !shut.closed}<ul class="cap">{#each s.recently_closed as c}
+        <li class="row"><button class="go" title={c.url} onclick={() => send({ cmd: "new_tab", url: c.url, mode: "existing", session_id: c.session_id })}><span class="fv"><Icon name="undo" size={14} /></span><span class="truncate">{c.title || c.url}</span></button></li>{/each}</ul>{/if}
+    </section>
+  {/if}
 </aside>
 
 <style>
-  .side { width: var(--sidebar-w); flex: none; height: 100%; overflow-y: auto; background: var(--bar); border-right: 1px solid var(--border); padding: 4px 0 12px; }
-  section { padding: 2px 8px; border-bottom: 1px solid var(--border); }
-  section:last-child { border-bottom: 0;  }
-  .sh { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 4px; border-radius: var(--radius-sm); color: var(--text-muted); }
-  .sh:hover { background: var(--surface-2); color: var(--text); }
-  .st { font-weight: 600; font-size: 12px; flex: 1; text-align: left; }
-  .chev { display: grid; transition: transform var(--dur) var(--ease); }
-  .chev.open { transform: rotate(90deg); }
-  .count { font-size: 11px; color: var(--text-muted); background: var(--surface-3); padding: 0 6px; border-radius: 8px; min-width: 18px; text-align: center; }
-  ul.cap { max-height: 30vh; overflow-y: auto; }
-  ul { list-style: none; margin: 2px 0 4px; padding: 0; }
-  li { display: flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 2px 0 4px; border-radius: var(--radius-sm); }
-  li:hover { background: var(--surface-2); }
-  li.cur { background: var(--accent-soft); }
-  li.empty { padding: 4px 6px; font-size: 12px; }
-  .main { flex: 1; min-width: 0; text-align: left; height: 26px; display: flex; align-items: center; }
-  .main.plain { cursor: default; }
-  .tabrow { gap: 8px; }
-  .sn { font-size: 11px; margin-left: auto; white-space: nowrap; }
-  .tmp { font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px dashed var(--border-strong); color: var(--text-muted); }
-  .nb { display: inline-flex; align-items: center; gap: 2px; border-style: solid; max-width: 90px; overflow: hidden; white-space: nowrap; text-transform: none; }
-  li.dim { opacity: 0.55; }
-  .hrow { display: flex; align-items: center; }
-  .hrow .sh { flex: 1; }
-  .hrow .imp { width: 22px; opacity: 1; flex: none; }
-  .mini { width: 0; height: 24px; opacity: 0; overflow: hidden; }
-  li:hover .mini, li:focus-within .mini { width: 24px; opacity: 1; }
-  .sw { width: 12px; height: 12px; border-radius: 50%; flex: none; margin: 0 2px; }
-  .sw.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }
-  .swatches { display: flex; gap: 6px; padding: 2px 8px 6px 22px; }
-  .swatches button { width: 24px; height: 24px; border-radius: 50%; }
-  .swatches button.sel { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text-muted); }
-  .add { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; margin-bottom: 4px; color: var(--text-muted); border-radius: var(--radius-sm); }
-  .add:hover { background: var(--surface-2); color: var(--text); }
-  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 2px; }
-  .filters .field { padding: 0 4px; }
-  section > .field { margin-top: 4px; }
+  .side { width: var(--sidebar-w); flex: none; height: 100%; display: flex; flex-direction: column; background: var(--bar); border-right: 1px solid var(--border); }
+  header { display: flex; align-items: center; gap: 4px; padding: 8px 8px 0; }
+  .ws { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 600; text-align: left; } .ws .truncate { flex: 0 1 auto; }
+  .ws:hover { background: var(--surface-2); }
+  .find { position: relative; padding: 6px 8px 8px; color: var(--text-muted); } .find > :global(svg) { position: absolute; left: 17px; top: 14px; pointer-events: none; } .find .field { height: 30px; padding-left: 30px; border-radius: var(--r-full); }
+  .scroll { flex: 1; min-height: 90px; overflow-y: auto; padding: 0 8px 8px; }
+  ul { list-style: none; margin: 0; padding: 0; } ul.in { margin: 0 0 6px 9px; padding-left: 6px; border-left: 2px solid var(--c); } ul.cap { max-height: 32vh; overflow-y: auto; }
+  .row { display: flex; align-items: center; border-radius: var(--radius-sm); padding-right: 4px; } .row:hover { background: var(--surface-2); } .row.cur { background: var(--accent-soft); } .row.sel { background: var(--accent-soft); }
+  .go { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 8px; text-align: left; font-size: 12.5px; border-radius: var(--radius-sm); }
+  .rest .go { color: var(--text-muted); } .rest .fv { opacity: 0.6; }
+  .fv { display: grid; place-items: center; flex: none; width: 16px; height: 16px; color: var(--text-muted); } img { border-radius: 3px; }
+  .tag { flex: 0 1 auto; margin-left: auto; max-width: 84px; padding: 0 7px; border-radius: var(--r-full); font-size: 11px; line-height: 18px; color: var(--text); background: color-mix(in srgb, var(--c) 28%, transparent); }
+  .cnt { flex: none; margin-left: auto; font-size: 11.5px; font-variant-numeric: tabular-nums; } .has { display: grid; }
+  /* The buttons of a row take their place only when it is pointed at or focused. */
+  .mini { width: 0; height: 24px; flex: none; opacity: 0; overflow: hidden; } .row:hover .mini, .row:focus-within .mini { width: 24px; opacity: 1; } .row:hover .cnt, .row:focus-within .cnt { display: none; }
+  .grp { margin-top: 6px; } .grp b { font-weight: 600; } .grp .chev { color: var(--c); }
+  .chev { display: grid; flex: none; transition: transform var(--dur) var(--ease); } .chev.open { transform: rotate(90deg); }
+  .only { display: inline-flex; align-items: center; gap: 6px; height: 24px; margin: 0 0 6px; padding: 0 10px; border-radius: var(--r-full); background: var(--accent-soft); font-size: 12px; }
+  section { flex: none; padding: 4px 8px; border-top: 1px solid var(--border); }
+  .hr { display: flex; align-items: center; gap: 2px; }
+  .sh { display: flex; align-items: center; gap: 8px; flex: 1; width: 100%; height: 32px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 12.5px; font-weight: 600; text-align: left; } .sh:hover { background: var(--surface-2); }
+  .sh .n { margin-left: auto; font-weight: 400; color: var(--text-muted); font-size: 11.5px; }
+  .dot { width: 10px; height: 10px; margin: 0 3px; border-radius: 50%; flex: none; } .dot.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }
+  .note { margin: 0 8px 6px; font-size: 11.5px; line-height: 1.4; } .none { margin: 12px 8px; font-size: 12.5px; }
 </style>

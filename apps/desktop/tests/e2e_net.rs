@@ -549,3 +549,161 @@ fn network_tools_and_page_control() {
     quit(&mut g.0[1]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The request interceptor, worked by an agent in a browser without a window.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn agent_intercepts_headless() {
+    const PORT: &str = "8793";
+    let dir: PathBuf = std::env::temp_dir().join(format!("flux-icpt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut g = Guard(vec![]);
+    g.0.push(
+        Command::new(env!("CARGO_BIN_EXE_fixture-server"))
+            .arg(PORT)
+            .spawn()
+            .expect("spawn fixture-server"),
+    );
+    g.0.push(
+        Command::new(env!("CARGO_BIN_EXE_flux"))
+            .env("FLUX_AUTOMATION", "1")
+            .env("FLUX_HEADLESS", "1")
+            .env("FLUX_DATA_DIR", &dir)
+            .spawn()
+            .expect("spawn flux"),
+    );
+    let mut api = Api::connect(&dir);
+    let tab = api.tab_isolated(&format!("http://127.0.0.1:{PORT}/index.html"));
+    api.until(&tab, "document.readyState==='complete'");
+    let req = |api: &mut Api, r: Value| api.raw(json!({"cmd":"net_intercept","id":tab,"req":r}));
+    let ok = |api: &mut Api, r: Value| {
+        let v = req(api, r.clone());
+        assert_eq!(v["ok"], true, "{r}: {v}");
+        v
+    };
+    // Starts a request in the page and returns it once it waits.
+    let ask = |api: &mut Api, js: &str| -> Value {
+        api.eval(
+            &tab,
+            &format!("window.__r=null;fetch({js}).then(async r=>{{window.__r=r.status+' '+await r.text()}},e=>{{window.__r='failed'}});1"),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = ok(api, json!({"action":"list"}));
+            if let Some(i) = v["items"].as_array().and_then(|i| i.first()) {
+                return i.clone();
+            }
+            assert!(Instant::now() < end, "nothing was stopped: {v}");
+            sleep(Duration::from_millis(50));
+        }
+    };
+
+    assert_eq!(
+        req(&mut api, json!({"action":"on","nope":1}))["ok"],
+        false,
+        "unknown fields are refused"
+    );
+    ok(&mut api, json!({"action":"on","pattern":"*/api/*"}));
+    sleep(Duration::from_millis(500)); // Fetch.enable round trip
+
+    // Headers with secrets are hidden unless asked for; the page waits.
+    let h = ask(
+        &mut api,
+        "'/api/echo',{method:'POST',headers:{Authorization:'Bearer s3cret'},body:'old'}",
+    );
+    assert_eq!(
+        (&h["method"], &h["stage"]),
+        (&json!("POST"), &json!("request"))
+    );
+    assert_eq!(api.eval(&tab, "window.__r"), Value::Null);
+    let rid = h["request_id"].clone();
+    let d = ok(&mut api, json!({"action":"get","request_id":rid}));
+    assert_eq!(d["body"], "old", "{d}");
+    assert!(!d.to_string().contains("s3cret"), "{d}");
+    let d = ok(
+        &mut api,
+        json!({"action":"get","request_id":rid,"include_secrets":true}),
+    );
+    assert!(d.to_string().contains("s3cret"), "{d}");
+    // An address outside http(s) is refused and the request still waits.
+    let bad = req(
+        &mut api,
+        json!({"action":"continue","request_id":rid,"edit":{"url":"file:///c:/x"}}),
+    );
+    assert_eq!(bad["ok"], false);
+    ok(
+        &mut api,
+        json!({"action":"continue","request_id":rid,"edit":{"body":"changed","headers":[["X-Agent","yes"]]}}),
+    );
+    let r = api.until(&tab, "window.__r").to_string();
+    assert!(
+        r.contains("changed") && r.contains("yes") && !r.contains("s3cret"),
+        "{r}"
+    );
+
+    // An answer in place of the server, and a request that fails.
+    let h = ask(&mut api, "'/api/json'");
+    ok(
+        &mut api,
+        json!({"action":"respond","request_id":h["request_id"],"status":418,"body":"mine"}),
+    );
+    assert_eq!(api.until(&tab, "window.__r"), "418 mine");
+    let h = ask(&mut api, "'/api/json'");
+    ok(
+        &mut api,
+        json!({"action":"abort","request_id":h["request_id"]}),
+    );
+    assert_eq!(api.until(&tab, "window.__r"), "failed");
+    let gone = req(
+        &mut api,
+        json!({"action":"continue","request_id":h["request_id"]}),
+    );
+    assert_eq!(gone["ok"], false);
+
+    // The server's answer: read, then changed.
+    ok(
+        &mut api,
+        json!({"action":"on","pattern":"*/api/*","responses":true}),
+    );
+    sleep(Duration::from_millis(500));
+    let h = ask(&mut api, "'/api/json'");
+    ok(
+        &mut api,
+        json!({"action":"continue","request_id":h["request_id"]}),
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    let h = loop {
+        let v = ok(&mut api, json!({"action":"list"}));
+        if v["items"][0]["stage"] == "response" {
+            break v["items"][0].clone();
+        }
+        assert!(Instant::now() < end, "no answer was stopped: {v}");
+        sleep(Duration::from_millis(50));
+    };
+    assert_eq!(h["status"], 200);
+    let d = ok(
+        &mut api,
+        json!({"action":"get","request_id":h["request_id"]}),
+    );
+    assert_eq!(d["body"], r#"{"hello":"world"}"#, "{d}");
+    assert!(!d.to_string().contains("fxs=server"), "{d}");
+    ok(
+        &mut api,
+        json!({"action":"continue","request_id":h["request_id"],"edit":{"status":201,"body":"new"}}),
+    );
+    assert_eq!(api.until(&tab, "window.__r"), "201 new");
+
+    // Off lets go of what waits, and nothing is stopped any more.
+    ask(&mut api, "'/api/json'");
+    ok(&mut api, json!({"action":"off"}));
+    assert_eq!(api.until(&tab, "window.__r"), r#"200 {"hello":"world"}"#);
+    assert_eq!(ok(&mut api, json!({"action":"list"}))["on"], false);
+    assert!(api
+        .eval(&tab, "fetch('/api/json').then(r=>r.status)")
+        .eq(&json!(200)));
+
+    drop(api);
+    quit(&mut g.0[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

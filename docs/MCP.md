@@ -153,7 +153,7 @@ setting before you rely on isolation.
 
 ## Tools
 
-79 tools, one line each. Read-only tools and tools that can destroy data or act on a website are marked in the MCP
+80 tools, one line each. Read-only tools and tools that can destroy data or act on a website are marked in the MCP
 annotations (`readOnlyHint`, `destructiveHint`). Each tool also sets `openWorldHint`. Arguments are in each tool's
 schema (`tools/list`).
 
@@ -217,6 +217,7 @@ schema (`tools/list`).
 | `net_rule_add` | Add a request rule: block, mock, redirect, delay or modify headers. Returns `rule_id` |
 | `net_rule_remove` | Remove a request rule |
 | `net_rule_list` | List request rules |
+| `net_intercept` | Stop requests of a tab and decide on each one. See [Stopping requests](#stopping-requests) |
 | `net_set_conditions` | Throttle a tab (presets or custom speed and latency). Optional cache and user agent |
 | `net_replay` | Send a recorded request again, from the page |
 | `set_session_user_agent` | Default User-Agent of a session. Omit it to clear |
@@ -237,7 +238,7 @@ schema (`tools/list`).
 | `history` | Search history, or clear a range with `confirm:true` |
 | `downloads` | List, open, show, pause, resume, cancel, remove or clear downloads |
 | `extensions` | List, enable, disable, pin or unpin extensions. Install from the Chrome Web Store (the user still approves it) |
-| `settings` | Read settings, or change a partial set. Some need `confirm:true`. Developer switches cannot be changed |
+| `settings` | Read settings, or change a partial set. Some need `confirm:true`. Developer switches and the DNS server cannot be changed |
 
 Notes:
 - Input tools send real mouse and keyboard events.
@@ -248,6 +249,23 @@ Notes:
 - Works in background tabs and in a minimised window at the same speed.
 - `upload_file` takes files on a drive of this computer. Network paths and files in Flux's own data folder are refused.
 - Screenshots of private tabs are returned but not saved. `save_pdf` is refused there.
+
+## Stopping requests
+
+`net_intercept` takes `tab_id` and `action`. How it behaves: [NETWORK.md](NETWORK.md#request-interceptor).
+
+| `action` | Arguments | Result |
+|---|---|---|
+| `on` | `pattern?` (glob), `responses?`, `all?` | Start. `responses` also stops at the server's answer. `all` adds images, styles, scripts and fonts |
+| `wait` | `timeout_ms?` (default 10000, at most 60000) | Waits until something is stopped, then returns the list |
+| `list` | | What waits now |
+| `get` | `request_id`, `include_secrets?` | Headers and body. Headers are redacted unless `include_secrets`. The body is not redacted |
+| `continue` | `request_id?`, `url?`, `method?`, `headers?`, `body?`, `status?` (answers only) | Let it go, with changes. Without `request_id`: all, unchanged |
+| `abort` | `request_id?` | Fail it. Without `request_id`: all |
+| `respond` | `request_id`, `status?` (200), `headers?`, `body?` | Answer in place of the server |
+| `off` | | Stop. Everything that waits goes on |
+
+The page waits meanwhile. A stopped request goes on by itself after 60 s. For a fixed answer use `net_rule_add`.
 
 ## Scripts
 
@@ -299,7 +317,7 @@ Each tool below works only when its switch is on (Settings > Developer). The bro
 | Switch (Settings label) | Tools |
 |---|---|
 | Cookie tools | `cookies_list`, `cookie_set`, `cookie_delete`, `cookies_export`, `cookies_import`. Without it `session_export` leaves cookies out, and `session_import` ignores the cookies in a file |
-| Request rules | `net_rule_add`, `net_rule_remove`, `net_rule_list` |
+| Request rules | `net_rule_add`, `net_rule_remove`, `net_rule_list`, `net_intercept` |
 | Network conditions | `net_start_capture`, `net_list`, `net_get`, `net_export_har`, `net_replay`, `net_set_conditions`. `net_wait_for` needs capture to be on |
 | User agent per tab | `set_user_agent` with scope `tabs` or `session`, `set_session_user_agent`, and `net_set_conditions` with `user_agent` (with Network conditions) |
 | Device mode | `set_emulation` |
@@ -318,7 +336,7 @@ Flux with its own data folder and `FLUX_AUTOMATION=1`:
 - `FLUX_AUTOMATION=1`.
 
 Then agent control and all developer switches are on in that profile, on every start. On the default data folder the
-variable is ignored (`apps/desktop/src/main.rs:343-352`). The repository's `.mcp.json` does this with
+variable is ignored (`apps/desktop/src/main.rs:369-373`). The repository's `.mcp.json` does this with
 `target/agent-profile`.
 
 ## Security model
@@ -330,7 +348,8 @@ variable is ignored (`apps/desktop/src/main.rs:343-352`). The repository's `.mcp
   server never logs or returns the token.
 - Every command gets one line in `logs\automation.log`. The line has no values, and the token is never logged (OD-021).
 - The API cannot turn on its own powers: Developer Mode, agent control and the developer switches stay under the user's
-  control.
+  control. It cannot change the DNS server either.
+- Only the user can answer a site's permission question, and only the user can take a tab over or hand it back.
 - Only the user can approve an extension; the API refuses it (a test profile of its own excepted).
 - A custom `FLUX_DATA_DIR` needs the same protection as your user folder, because `automation.json` is in it.
 - Page content is untrusted. Snapshots, page text, console output, dialog messages, network details and tab titles and
@@ -387,6 +406,10 @@ These are the messages Flux and the MCP server send. The text is exact.
 | `the user has taken over this tab, or one that this would change. ...` | The user pressed Take over | Stop there and ask the user. Work in an isolated session goes on |
 | `<tool> has no argument '<name>'; it takes: ...` | A misspelt argument | Use one from the list |
 | `unknown tab`, `tab was closed`, `tab is not loaded` | The tab id is old or the tab is gone | Call `list_tabs` |
+| `the interceptor is off in this tab: call it with action on first` | `wait` without `on` | Call `net_intercept` with `on` |
+| `no request was stopped in time` | Nothing matched before `timeout_ms` | Check `pattern`, then cause the request again |
+| `this request no longer waits` | It was released, or the id is wrong | Call `list` |
+| `The request interceptor is unavailable in private windows` | The tab is private | Use another session |
 
 ## Speed
 

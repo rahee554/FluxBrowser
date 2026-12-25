@@ -66,6 +66,12 @@ pub struct Tab {
     pub can_go_forward: bool,
     #[serde(default)]
     pub net_capture: bool,
+    /// Page zoom of the tab right now (1.0 = 100 %).
+    #[serde(default)]
+    pub zoom: Option<f64>,
+    /// The request interceptor is on in this tab: how many requests wait.
+    #[serde(default)]
+    pub net_held: Option<u32>,
     #[serde(default)]
     pub net_conditions_active: bool,
     #[serde(default)]
@@ -76,9 +82,12 @@ pub struct Tab {
     /// Device emulation (None = off). Persisted; re-applied whenever the tab's view is created.
     #[serde(default)]
     pub emulation: Option<Emulation>,
-    /// Exempt from the memory saver (not persisted yet).
+    /// Exempt from the memory saver.
     #[serde(default)]
     pub keep_awake: bool,
+    /// Minutes in the background until this tab goes to sleep; None = as the memory saver says.
+    #[serde(default)]
+    pub sleep_after: Option<u32>,
     /// Thumbnail data URL (~240 px JPEG) of an idle tab; never persisted.
     #[serde(default)]
     pub thumb: Option<String>,
@@ -274,6 +283,15 @@ pub struct Settings {
     /// Liquid glass look: the desktop shines through the bars, the page through menus and messages.
     #[serde(default = "yes")]
     pub glass: bool,
+    /// Where the DevTools of a tab open: "right", "bottom", "left", or "window".
+    #[serde(default = "default_devtools_side")]
+    pub devtools_side: String,
+    /// DNS-over-HTTPS server for every page; None = as Windows says. Read at startup (dns.rs).
+    #[serde(default)]
+    pub dns_server: Option<String>,
+    /// How the window looks: corners, sizes, which buttons show.
+    #[serde(default)]
+    pub interface: InterfaceSettings,
     /// What the new-tab page shows.
     #[serde(default)]
     pub new_tab: NewTabSettings,
@@ -303,6 +321,9 @@ pub struct Settings {
     /// Saved User-Agents the user can pick from (Settings > User agents).
     #[serde(default)]
     pub user_agents: Vec<NamedUa>,
+    /// Sites that always get a user agent of their own (ua.rs).
+    #[serde(default)]
+    pub site_user_agents: Vec<crate::ua::SiteUa>,
     /// Smart cache cleaning (docs/EDITIONS.md).
     #[serde(default)]
     pub cache: CacheSettings,
@@ -331,7 +352,16 @@ pub struct DeveloperSettings {
 }
 
 impl DeveloperSettings {
-    /// Everything off: what `Settings::effective()` returns while Developer Mode is off.
+    /// While Developer Mode is off. Only WebView2's own DevTools work (Inspect in the page menu, F12), as in
+    /// Chrome (OD-025).
+    pub const fn public() -> Self {
+        Self {
+            devtools_shortcut: true,
+            ..Self::none()
+        }
+    }
+
+    /// Everything off.
     pub const fn none() -> Self {
         Self {
             responsive_toolbar: false,
@@ -548,6 +578,93 @@ impl Default for NewTabSettings {
     }
 }
 
+/// Buttons of the toolbar and the tab strip that can be hidden. What they do stays in the main menu.
+pub const HIDEABLE: &[&str] = &[
+    "sidebar",
+    "forward",
+    "reload",
+    "star",
+    "shield",
+    "extensions",
+    "device",
+    "dock",
+    "session",
+];
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct InterfaceSettings {
+    /// "square", "soft" or "round": tabs, buttons, address bar and panels alike.
+    pub corners: String,
+    /// "compact", "normal" or "roomy": height of the tab strip and the toolbar.
+    pub density: String,
+    /// Widest tab, px.
+    pub tab_width: u32,
+    /// "full" or "less".
+    pub motion: String,
+    /// Picture card when the pointer rests on a tab.
+    pub tab_preview: bool,
+    pub hidden: Vec<String>,
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        Self {
+            corners: "soft".into(),
+            density: "normal".into(),
+            tab_width: 240,
+            motion: "full".into(),
+            tab_preview: true,
+            hidden: vec![],
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct InterfacePatch {
+    pub corners: Option<String>,
+    pub density: Option<String>,
+    pub tab_width: Option<u32>,
+    pub motion: Option<String>,
+    pub tab_preview: Option<bool>,
+    pub hidden: Option<Vec<String>>,
+}
+
+impl InterfaceSettings {
+    fn apply(&mut self, p: InterfacePatch) -> Result<(), String> {
+        let mut n = self.clone();
+        for (to, v, ok) in [
+            (
+                &mut n.corners,
+                p.corners,
+                ["square", "soft", "round"].as_slice(),
+            ),
+            (&mut n.density, p.density, &["compact", "normal", "roomy"]),
+            (&mut n.motion, p.motion, &["full", "less"]),
+        ] {
+            if let Some(v) = v {
+                if !ok.contains(&v.as_str()) {
+                    return Err(format!("unknown value '{v}'"));
+                }
+                *to = v;
+            }
+        }
+        if let Some(mut h) = p.hidden {
+            if h.iter().any(|x| !HIDEABLE.contains(&x.as_str())) {
+                return Err("this button cannot be hidden".into());
+            }
+            h.sort();
+            h.dedup();
+            n.hidden = h;
+        }
+        n.tab_width = p.tab_width.unwrap_or(n.tab_width).clamp(120, 360);
+        n.tab_preview = p.tab_preview.unwrap_or(n.tab_preview);
+        *self = n;
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Debug, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct NewTabPatch {
@@ -569,6 +686,10 @@ fn valid_hex(v: &str) -> Option<String> {
     (hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
 }
 
+fn default_devtools_side() -> String {
+    "right".into()
+}
+
 fn default_startup() -> String {
     "restore".into()
 }
@@ -579,6 +700,8 @@ impl Default for Settings {
         Self {
             theme: "system".into(),
             tab_mode: "normal".into(),
+            devtools_side: default_devtools_side(),
+            dns_server: None,
             default_session_mode: "isolated".into(),
             perf_mode: PerfMode::Balanced,
             max_live_webviews: max,
@@ -589,6 +712,7 @@ impl Default for Settings {
             page_background: default_background(),
             accent: default_accent(),
             glass: true,
+            interface: Default::default(),
             new_tab: Default::default(),
             startup: default_startup(),
             search_url: "https://www.google.com/search?q={q}".into(),
@@ -600,6 +724,7 @@ impl Default for Settings {
             privacy: Default::default(),
             user_agent: None,
             user_agents: Vec::new(),
+            site_user_agents: Vec::new(),
             cache: Default::default(),
             memory_saver: Default::default(),
         }
@@ -622,6 +747,11 @@ pub struct SettingsPatch {
     pub page_background: Option<String>,
     pub accent: Option<String>,
     pub glass: Option<bool>,
+    pub devtools_side: Option<String>,
+    /// Absent = unchanged; null or "" = clear.
+    #[serde(default, deserialize_with = "crate::ipc::some")]
+    pub dns_server: Option<Option<String>>,
+    pub interface: Option<InterfacePatch>,
     pub new_tab: Option<NewTabPatch>,
     pub startup: Option<String>,
     pub search_url: Option<String>,
@@ -638,17 +768,18 @@ pub struct SettingsPatch {
     pub user_agent: Option<Option<String>>,
     /// Replaces the whole saved list (names unique, at most 20).
     pub user_agents: Option<Vec<NamedUa>>,
+    pub site_user_agents: Option<Vec<crate::ua::SiteUa>>,
     pub cache: Option<CachePatch>,
     pub memory_saver: Option<SaverPatch>,
 }
 
 impl Settings {
-    /// Developer sub-settings in effect: all false unless `developer_mode` is on (enforced in Rust).
+    /// Developer sub-settings in effect: `public()` unless `developer_mode` is on (enforced in Rust).
     pub fn effective(&self) -> DeveloperSettings {
         if self.developer_mode {
             self.developer.clone()
         } else {
-            DeveloperSettings::none()
+            DeveloperSettings::public()
         }
     }
 
@@ -664,6 +795,19 @@ impl Settings {
                 return Err("invalid theme".into());
             }
             self.theme = t;
+        }
+        if let Some(t) = p.devtools_side {
+            if !["right", "bottom", "left", "window"].contains(&t.as_str()) {
+                return Err("invalid devtools_side".into());
+            }
+            self.devtools_side = t;
+        }
+        if let Some(t) = p.dns_server {
+            let t = t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            if t.as_ref().is_some_and(|t| !crate::dns::valid_server(t)) {
+                return Err("The DNS server must be an address that starts with https://".into());
+            }
+            self.dns_server = t;
         }
         if let Some(t) = p.tab_mode {
             if !["normal", "compact", "dots"].contains(&t.as_str()) {
@@ -708,6 +852,9 @@ impl Settings {
                 "default" => v,
                 _ => valid_hex(&v).ok_or_else(|| "Unknown accent colour".to_string())?,
             };
+        }
+        if let Some(n) = p.interface {
+            self.interface.apply(n)?;
         }
         if let Some(n) = p.new_tab {
             let t = &mut self.new_tab;
@@ -764,6 +911,9 @@ impl Settings {
                 None => None,
             };
         }
+        if let Some(l) = p.site_user_agents {
+            self.site_user_agents = crate::ua::valid_sites(l)?;
+        }
         if let Some(l) = p.user_agents {
             self.user_agents = valid_named_uas(l)?;
         }
@@ -814,11 +964,15 @@ pub const BACKGROUND_PRESETS: &[&str] = &["sunset", "ocean", "forest", "slate", 
 /// Built-in wallpapers (drawn by the chrome).
 pub const WALLPAPERS: &[&str] = &["dunes", "waves", "peaks", "mesh", "night", "paper"];
 
+/// Drawn by the graphics card (ui/src/lib/live.ts).
+pub const LIVE_WALLPAPERS: &[&str] = &["liquid", "aurora", "silk", "stars", "tide", "bokeh"];
+
 fn default_background() -> String {
     "theme".into()
 }
 
-/// Accepts "theme", "image", "#rrggbb", "grad:<preset>", "grad:#rrggbb,#rrggbb" or "wall:<preset>".
+/// Accepts "theme", "image", "#rrggbb", "grad:<preset>", "grad:#rrggbb,#rrggbb", "wall:<preset>"
+/// or "live:<preset>".
 pub fn valid_background(v: &str) -> Option<String> {
     let v = v.trim();
     if v == "theme" || v == "image" {
@@ -826,6 +980,9 @@ pub fn valid_background(v: &str) -> Option<String> {
     }
     if v.starts_with('#') {
         return valid_hex(v);
+    }
+    if let Some(id) = v.strip_prefix("live:") {
+        return LIVE_WALLPAPERS.contains(&id).then(|| v.to_string());
     }
     if let Some(id) = v.strip_prefix("wall:") {
         return WALLPAPERS.contains(&id).then(|| v.to_string());
@@ -840,6 +997,24 @@ pub fn valid_background(v: &str) -> Option<String> {
 #[cfg(test)]
 mod background_tests {
     use super::valid_background;
+
+    #[test]
+    fn interface_changes_only_to_known_values() {
+        let mut s = super::InterfaceSettings::default();
+        let p = |j| serde_json::from_value::<super::InterfacePatch>(j).unwrap();
+        s.apply(p(serde_json::json!({"corners": "square", "tab_width": 9999, "hidden": ["star", "dock", "star"]})))
+            .unwrap();
+        assert_eq!((s.corners.as_str(), s.tab_width), ("square", 360));
+        assert_eq!(s.hidden, ["dock", "star"]);
+        // One wrong value changes nothing.
+        for bad in [
+            serde_json::json!({"density": "compact", "motion": "none"}),
+            serde_json::json!({"density": "compact", "hidden": ["menu"]}),
+        ] {
+            assert!(s.apply(p(bad)).is_err());
+            assert_eq!(s.density, "normal");
+        }
+    }
 
     #[test]
     fn page_background_accepts_only_known_forms() {
@@ -859,6 +1034,7 @@ mod background_tests {
             "#aabbcc;x",
             "red",
             "wall:nope",
+            "live:nope",
             "grad:#aabbcc",
             "grad:#aabbcc,red",
             "grad:#aabbcc,#aabbcc,#aabbcc",
@@ -1012,6 +1188,9 @@ pub struct State {
     /// The debugging port that is open in this run (OD-022).
     #[serde(default)]
     pub debug_port: Option<u16>,
+    /// Tabs whose DevTools are docked beside the page.
+    #[serde(default)]
+    pub devtools: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1070,7 +1249,7 @@ mod cache_tests {
         let mut s = Settings::default();
         s.developer.cookie_tools = true;
         s.developer.dock = true;
-        assert_eq!(s.effective(), DeveloperSettings::none());
+        assert_eq!(s.effective(), DeveloperSettings::public());
         let p: SettingsPatch =
             serde_json::from_str(r#"{"developer_mode":true,"developer":{"cookie_tools":true}}"#)
                 .unwrap();

@@ -58,7 +58,7 @@ pub struct NetEntry {
     pub blocked_by_shield: bool,
 }
 
-type Headers = Vec<(String, String)>;
+pub type Headers = Vec<(String, String)>;
 
 /// Entry plus the bulky parts that only travel on demand.
 #[derive(Clone, Debug, Default)]
@@ -741,6 +741,30 @@ pub fn har(recs: &[&Rec], secrets: bool, version: &str) -> Value {
     }})
 }
 
+/// Standard base64 back to bytes; None if it is not that.
+pub fn unb64(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=');
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut n, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        n = (n << 6 | v as u32) & 0xff_ffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn b64(d: &[u8]) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut o = String::with_capacity(d.len() * 4 / 3 + 4);
@@ -974,16 +998,6 @@ pub fn emulation_steps(e: Option<&crate::model::Emulation>, fresh: bool) -> Vec<
         ],
         None => vec![],
     }
-}
-
-/// Effective User-Agent: tab condition > tab emulation device > session > global default > engine default (None).
-pub fn effective_ua(
-    cond: Option<&str>,
-    emulation: Option<&str>,
-    session: Option<&str>,
-    global: Option<&str>,
-) -> Option<String> {
-    cond.or(emulation).or(session).or(global).map(String::from)
 }
 
 #[cfg(test)]
@@ -1359,18 +1373,5 @@ mod tests {
         assert_eq!(emulation_steps(Some(&cur), true)[0].1["width"], 412);
         assert!(emulation_steps(None, true).is_empty());
         assert!(emulation_steps(None, false)[0].0.contains("clear"));
-        // tab > emulation > session > global > engine
-        let ua = effective_ua;
-        assert_eq!(
-            ua(Some("t"), Some("e"), Some("s"), Some("g")).as_deref(),
-            Some("t")
-        );
-        assert_eq!(
-            ua(None, Some("e"), Some("s"), Some("g")).as_deref(),
-            Some("e")
-        );
-        assert_eq!(ua(None, None, Some("s"), Some("g")).as_deref(), Some("s"));
-        assert_eq!(ua(None, None, None, Some("g")).as_deref(), Some("g"));
-        assert_eq!(ua(None, None, None, None), None);
     }
 }

@@ -57,6 +57,7 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (0x4D, true, false, false) => "mute",                               // Ctrl+M
         (0x21, true, true, false) => "move_left",                           // Ctrl+Shift+PageUp
         (0x22, true, true, false) => "move_right",                          // Ctrl+Shift+PageDown
+        (0x47, true, false, false) => "group_tabs",                         // Ctrl+G
         (0x47, true, true, false) => "new_group",                           // Ctrl+Shift+G
         (0x41, true, true, false) => "search_tabs",                         // Ctrl+Shift+A
         // Address and navigation
@@ -71,13 +72,13 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
             "hard_reload" // Ctrl+Shift+R, Ctrl+F5, Shift+F5
         }
         // Page
-        (0x46, true, false, false) => "find", // Ctrl+F
-        (0x72, false, false, false) | (0x47, true, false, false) => "find_next", // F3, Ctrl+G
-        (0x72, false, true, false) => "find_prev", // Shift+F3
-        (0x50, true, false, false) => "print", // Ctrl+P
-        (0x53, true, false, false) => "save_page", // Ctrl+S
+        (0x46, true, false, false) => "find",        // Ctrl+F
+        (0x72, false, false, false) => "find_next",  // F3
+        (0x72, false, true, false) => "find_prev",   // Shift+F3
+        (0x50, true, false, false) => "print",       // Ctrl+P
+        (0x53, true, false, false) => "save_page",   // Ctrl+S
         (0x55, true, false, false) => "view_source", // Ctrl+U
-        (0xBB | 0x6B, true, _, false) => "zoom_in", // Ctrl+= / Ctrl++
+        (0xBB | 0x6B, true, _, false) => "zoom_in",  // Ctrl+= / Ctrl++
         (0xBD | 0x6D, true, _, false) => "zoom_out", // Ctrl+-
         (0x30 | 0x60, true, false, false) => "zoom_reset", // Ctrl+0
         // Library
@@ -134,13 +135,14 @@ fn hook_keys(
                     down(VK_SHIFT.0 as i32),
                     down(VK_MENU.0 as i32),
                 );
-                // F12 / Ctrl+Shift+I, J, C: WebView2's own while a page has focus, ours while the chrome has
-                // it, and nothing at all while DevTools are off.
+                // F12 and Ctrl+Shift+I open and close the DevTools. Ctrl+Shift+J and C (console, pick an element)
+                // are WebView2's own while a page has focus. Nothing at all while DevTools are off.
                 if vk == 0x7B || (matches!(vk, 0x49 | 0x4A | 0x43) && ctrl && shift) {
-                    if chrome && devtools_allowed() {
+                    let ours = chrome || matches!(vk, 0x7B | 0x49);
+                    if ours && devtools_allowed() {
                         let _ = proxy.send_event(Ev::Shortcut("devtools"));
                     }
-                    if chrome || !devtools_allowed() {
+                    if ours || !devtools_allowed() {
                         args.SetHandled(true)?;
                     }
                     return Ok(());
@@ -381,8 +383,14 @@ fn hook_loads(
     // own what they capture (the Rc is only touched on this thread).
     unsafe {
         wv.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 if let Some(args) = args {
+                    if let Some(wv) = wv {
+                        let url = pwstr(|s| args.Uri(s));
+                        if let Err(e) = crate::ua::starting(&wv, &t1, &url) {
+                            tracing::warn!("user agent not set: {e}");
+                        }
+                    }
                     let mut id = 0u64;
                     args.NavigationId(&mut id)?;
                     l1.set(id);
@@ -609,12 +617,18 @@ pub fn process_alive(pid: u32) -> bool {
 pub fn cut_holes(view: &WebView, holes: &[[i32; 5]]) {
     let mut hwnd = HWND::default();
     // SAFETY: `hwnd` is a live out-param; it receives wry's container window, which lives as long as `view`.
-    // Every region made here is owned by this function: the hole regions are deleted after use, and `full`
-    // is handed to the system by a successful SetWindowRgn (and deleted by us when that fails).
+    let ok = unsafe { view.controller().ParentWindow(&mut hwnd).is_ok() };
+    if ok && !hwnd.is_invalid() {
+        cut_window(hwnd, holes);
+    }
+}
+
+/// The same for any window of this thread.
+pub fn cut_window(hwnd: HWND, holes: &[[i32; 5]]) {
+    // SAFETY: a stale `hwnd` makes SetWindowRgn fail. Every region made here is owned by this function: the hole
+    // regions are deleted after use, and `full` is handed to the system by a successful SetWindowRgn (and deleted
+    // by us when that fails).
     unsafe {
-        if view.controller().ParentWindow(&mut hwnd).is_err() || hwnd.is_invalid() {
-            return;
-        }
         if holes.is_empty() {
             SetWindowRgn(hwnd, None, true);
             return;
@@ -644,6 +658,41 @@ fn pwstr(f: impl FnOnce(*mut windows::core::PWSTR) -> windows_core::Result<()>) 
 fn flag(f: impl FnOnce(*mut windows_core::BOOL) -> windows_core::Result<()>) -> bool {
     let mut b = windows_core::BOOL(0);
     f(&mut b).is_ok() && b.as_bool()
+}
+
+/// Put text on the clipboard.
+pub fn copy_text(text: &str) -> bool {
+    use windows::Win32::System::{DataExchange::*, Memory::*};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: the memory block is as large as `wide`, is written only while locked, and belongs to the system
+    // after a successful SetClipboardData (freed here when that fails). An opened clipboard is always closed.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let ok = (|| {
+            EmptyClipboard().ok()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
+            let at = GlobalLock(mem) as *mut u16;
+            if !at.is_null() {
+                at.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+                let _ = GlobalUnlock(mem);
+                if SetClipboardData(
+                    CF_UNICODETEXT,
+                    Some(windows::Win32::Foundation::HANDLE(mem.0)),
+                )
+                .is_ok()
+                {
+                    return Some(());
+                }
+            }
+            let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
+            None
+        })();
+        let _ = CloseClipboard();
+        ok.is_some()
+    }
 }
 
 /// First line of a selection, shortened for a menu label.
@@ -744,8 +793,18 @@ fn hook_page_menu(
                 );
                 let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
                 target.Kind(&mut kind)?;
+                // The same command with the name people know from Chrome.
+                let rename = |native: &str, label: &str, url: &str| -> windows_core::Result<()> {
+                    let i = at(native)?;
+                    if i < count()? && !url.is_empty() {
+                        items.RemoveValueAtIndex(i)?;
+                        add(i, label, PageMenu::Copy(url.into()))?;
+                    }
+                    Ok(())
+                };
                 if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
                     let src = pwstr(|s| target.SourceUri(s));
+                    rename("copyImageLocation", "Copy image address", &src)?;
                     if opens(&src) {
                         add(
                             at("saveImageAs")?,
@@ -756,6 +815,7 @@ fn hook_page_menu(
                 }
                 if link {
                     let url = pwstr(|s| target.LinkUri(s));
+                    rename("copyLinkLocation", "Copy link address", &url)?;
                     if opens(&url) {
                         add(0, "Open link in new tab", PageMenu::Open(url.clone()))?;
                         add(1, "Open link in private tab", PageMenu::OpenPrivate(url))?;
@@ -1475,6 +1535,8 @@ mod tests {
         is(cs(0x52), "hard_reload");
         is(c(0x46), "find");
         is(k(0x72), "find_next");
+        is(c(0x47), "group_tabs");
+        is(cs(0x47), "new_group");
         is(m(0x72, false, true, false), "find_prev");
         is(c(0x50), "print");
         is(c(0x55), "view_source");

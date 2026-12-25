@@ -47,7 +47,7 @@
 
 <style>
   .scrim { z-index: 110; padding-top: 8vh; }
-  .dlg { width: min(420px, calc(100vw - 32px)); max-height: 84vh; overflow-y: auto; padding: 20px; display: grid; gap: 14px; border-radius: 16px; }
+  .dlg { width: min(420px, calc(100vw - 32px)); max-height: 84vh; overflow-y: auto; padding: 20px; display: grid; gap: 14px; border-radius: var(--radius); }
   .head { display: flex; gap: 12px; align-items: center; }
   .head > div { min-width: 0; }
   .ico { flex: none; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 12px; background: var(--surface-2); }

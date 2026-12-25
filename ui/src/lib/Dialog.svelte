@@ -2,7 +2,7 @@
   import { ui } from "./ui.svelte";
   import { cutout, modal, radios } from "./ipc.svelte";
   import { PALETTE, colourName } from "./store.svelte";
-  import { UA_PRESETS, uaPresetOf } from "./netopts";
+  import UaSelect from "./UaSelect.svelte";
   import { dev } from "./edition";
 
   let value = $state("");
@@ -30,9 +30,7 @@
       <h2>{d.title}</h2>
       {#if d.message}<p class="muted">{d.message}</p>{/if}
       {#if dev.on && d.ua}
-        <select class="field" aria-label="User-Agent preset" value={uaPresetOf(value.trim())} onchange={(e) => { const p = UA_PRESETS.find((x) => x.id === e.currentTarget.value); if (p && p.id !== "custom") value = p.ua; }}>
-          {#each UA_PRESETS as p}<option value={p.id}>{p.label}</option>{/each}
-        </select>
+        <UaSelect label="User agent" {value} onpick={(v) => (value = v)} />
       {/if}
       {#if d.input}<input class="field" bind:value placeholder={d.input.placeholder} aria-label={d.input.placeholder || d.title} onfocus={(e) => e.currentTarget.select()} />{/if}
       {#if d.colors !== undefined}

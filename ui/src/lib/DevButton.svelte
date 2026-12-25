@@ -64,7 +64,7 @@
 
 <style>
   .wrap { position: relative; align-self: center; margin: 0 8px; }
-  .devb { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 7px; border-radius: 12px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); transition: background var(--dur), color var(--dur); }
+  .devb { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 7px; border-radius: var(--r-full); font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); transition: background var(--dur), color var(--dur); }
   .devb:hover, .devb[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 24%, transparent); }
   .devb.live, .devb.live:hover { background: var(--accent); color: var(--on-accent); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

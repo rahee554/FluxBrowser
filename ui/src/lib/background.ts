@@ -14,6 +14,17 @@ const GRAD: Record<string, string> = {
 export const COLOURS = ["#1f2430", "#26364d", "#1f3d38", "#4a2b3a", "#e8ecf4", "#e3efe6", "#f6eadf", "#f1e6f4"];
 export const WALLPAPERS: [string, string][] = [["dunes", "Dunes"], ["peaks", "Peaks"], ["waves", "Waves"], ["night", "Night"], ["mesh", "Glow"], ["paper", "Contours"]];
 
+/** Moving wallpapers (live.ts). The picture here stands in for them in the lists and until the first frame. */
+export const LIVE: [string, string][] = [["liquid", "Liquid glass"], ["aurora", "Aurora"], ["silk", "Silk"], ["stars", "Starfield"], ["tide", "Tide"], ["bokeh", "Lights"]];
+const STILL: Record<string, string> = {
+  liquid: "radial-gradient(60% 80% at 20% 20%, #5b3ddb, transparent), radial-gradient(70% 70% at 85% 30%, #2e80ff, transparent), radial-gradient(60% 60% at 60% 95%, #1accfa, transparent), #1a144d",
+  aurora: "linear-gradient(175deg, #040814 20%, #4a37a0 42%, #17a878 62%, #04121c 78%)",
+  silk: "linear-gradient(130deg, #2a0d38, #c8407f 45%, #f58d66 60%, #5c1a4d)",
+  stars: "radial-gradient(1px 1px at 20% 30%, #fff, transparent), radial-gradient(1px 1px at 70% 20%, #fff, transparent), radial-gradient(1.5px 1.5px at 45% 65%, #fff, transparent), radial-gradient(1px 1px at 85% 75%, #fff, transparent), linear-gradient(150deg, #05050f, #11142e)",
+  tide: "linear-gradient(180deg, #0a2036, #14505f 35%, #1f8094 55%, #0a3c50 75%, #031a2c)",
+  bokeh: "radial-gradient(22% 34% at 25% 35%, #fa8c5966 90%, transparent), radial-gradient(18% 28% at 65% 60%, #8c59ff66 90%, transparent), radial-gradient(14% 22% at 85% 25%, #33b3ff66 90%, transparent), #1a0f33",
+};
+
 /** A soft ridge line across a 1600x900 picture, closed at the bottom. Same numbers in, same picture out. */
 function ridge(y: number, amp: number, len: number, phase: number, rough = 0): string {
   let d = "", px = 0, py = 0;
@@ -70,6 +81,7 @@ const toneOf = (hex: string) => (luma(hex) > 0.45 ? "light" : "dark") as "light"
 export function background(v = "theme", rev = 0): Background | undefined {
   if (v === "image") return { css: `center / cover no-repeat url("/background/${rev}")`, tone: "dark" };
   if (v.startsWith("#")) return { css: v, tone: toneOf(v) };
+  if (v.startsWith("live:")) { const css = STILL[v.slice(5)]; return css ? { css, tone: "dark" } : undefined; }
   if (v.startsWith("wall:")) { const css = wallpaper(v.slice(5)); return css ? { css, tone: TONE[v.slice(5)] } : undefined; }
   if (v.startsWith("grad:#")) { const [a, b] = v.slice(5).split(","); return b ? { css: `linear-gradient(150deg, ${a}, ${b})`, tone: toneOf(mix(a, b)) } : undefined; }
   if (v.startsWith("grad:")) { const css = GRAD[v.slice(5)]; return css ? { css } : undefined; }

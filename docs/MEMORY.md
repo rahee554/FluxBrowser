@@ -18,7 +18,10 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
 `frozen` at most (never `idle`) unless snapshot succeeded.
 
 ## Policies (Settings → Performance → Memory saver)
-- Off / Balanced (trim 30 s, freeze 5 min, idle 30 min) / Max (trim 10 s, freeze 60 s, idle 10 min) / Custom.
+- Off / Balanced (trim 15 s, freeze 2 min) / Max (trim 10 s, freeze 60 s) / Custom (own times, idle included).
+  Balanced and Max never idle a tab by time, so pages are kept (`model.rs` `timers`, `idle_timer`).
+- Per tab (tab menu): **Stay active**, sleep after 5 / 15 / 30 min, 1 h, 3 h, or as set in Settings (`tab_sleep`,
+  `app/pagecmd.rs`). Kept in SQLite `app_state` key `tab_sleep`; private tabs are not written.
 - Memory pressure: when system available RAM < 15% or app total > user cap (default off), idle
   least-recently-used tabs until under the cap.
 - Per-site "never freeze" list; per-tab "keep awake" toggle (context menu).
@@ -60,8 +63,8 @@ pid, mem_mb, cpu, tab_ids?:string[], title?, state?}], saved_mb_est}`.
   Snapshot failure (script error / over cap) -> the tab is frozen instead; a WebRTC call or any block -> nothing happens
   (retry after 60 s). WebRTC is detected by `perf::INIT_JS` (document-start wrapper counting connected/connecting
   `RTCPeerConnection`s in the top frame; calls inside iframes are not seen). Downloads: `DownloadStarting`/`StateChanged` per tab.
-- **Timers**: `idle_s` applies in Balanced (30 min), Max (10 min) and Custom; Off = never. Manual freeze/trim stays even with the
-  saver off. The older `suspend_after_min` / `max_live_webviews` discard (no snapshot) is unchanged; Dev/Perf presets still use it.
+- **Timers**: `idle_s` applies in Custom only (and a tab's own sleep time). Manual freeze/trim stays even with the
+  saver off. The hover card of a tab shows the memory of the process that runs it, with the number of tabs sharing it. The older `suspend_after_min` / `max_live_webviews` discard (no snapshot) is unchanged; Dev/Perf presets still use it.
 - **Pressure**: `ram_cap_mb` always; the 15% free-RAM rule only when the saver is not Off. Sampled every 10 s (`procs::once`) or
   2 s with the task manager open; LRU eligible tabs are slept until the estimated need is met.
 - **Task manager**: `procs.rs` (Toolhelp tree, `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`, `GetProcessTimes` deltas / cores).

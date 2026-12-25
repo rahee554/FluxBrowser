@@ -99,6 +99,10 @@ pub struct Views {
     /// Physical px per logical px of the window.
     pub scale: f64,
     pub size: (f64, f64),
+    /// DevTools of the tabs, and where the UI has room for them (x, y, w, h in logical px).
+    pub docks: Vec<crate::devdock::DevWin>,
+    pub dock_area: Option<[f64; 4]>,
+    dock_tab: Option<String>,
     pub data_dir: PathBuf,
     /// `--disk-cache-size` in MB (fixed at startup).
     cache_mb: u32,
@@ -159,8 +163,8 @@ pub fn allowed_nav(url: &str) -> bool {
 /// `port`: only ever given for page views of the default environment (`page_args`).
 fn browser_args(proxy: Option<&str>, cache_mb: u32, port: Option<u16>) -> String {
     // Chromium background services a browser does not need (sync, translate, default-app install,
-    // usage metrics, optimization-hint and cast discovery). Safe Browsing and component updates are
-    // deliberately left on (security features, CLAUDE.md).
+    // usage metrics, optimization-hint and cast discovery). Component updates are deliberately left on.
+    // SmartScreen is off, as in Wry's own arguments: task SEC-01 decides on it.
     let mut a = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter \
          --disable-sync --disable-translate --disable-default-apps --metrics-recording-only",
@@ -243,6 +247,9 @@ impl Views {
             page_full: false,
             scale: 1.0,
             size: (1280.0, 800.0),
+            docks: vec![],
+            dock_area: None,
+            dock_tab: None,
             data_dir,
             cache_mb,
         }
@@ -293,6 +300,35 @@ impl Views {
         for e in self.map.values_mut().filter(|e| e.visible && e.holes != px) {
             platform::cut_holes(&e.view, &px);
             e.holes.clone_from(&px);
+        }
+        self.place_docks(None);
+    }
+
+    /// Put the docked DevTools of the visible tab where the UI has room for them, and hide the others.
+    /// `active` = the tab on screen, when it may have changed.
+    pub fn place_docks(&mut self, active: Option<Option<&str>>) {
+        if self.docks.is_empty() {
+            return;
+        }
+        if let Some(a) = active {
+            self.dock_tab = a.map(String::from);
+        }
+        let area = self.dock_area.filter(|_| !self.page_full && !self.held);
+        let scale = self.scale;
+        let px = |v: f64| (v * scale).round() as i32;
+        for d in &mut self.docks {
+            let r = area.filter(|_| Some(d.tab.as_str()) == self.dock_tab.as_deref());
+            let holes = r.map_or(vec![], |[x, y, ..]| {
+                let l = Layout {
+                    top: y,
+                    left: x,
+                    right: 0.0,
+                    bottom: 0.0,
+                };
+                px_holes(&self.holes, &l, scale)
+            });
+            let r = r.map(|[x, y, w, h]| [px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)]);
+            d.place(r, holes, scale);
         }
     }
 
@@ -588,6 +624,7 @@ impl Views {
                 e.visible = show;
             }
         }
+        self.place_docks(Some(b.active_tab_id.as_deref()));
         created
     }
 
@@ -624,6 +661,7 @@ impl Views {
                 e.holes.clone_from(&holes);
             }
         }
+        self.place_docks(None);
     }
 
     pub fn get(&self, tab: &str) -> Option<&WebView> {

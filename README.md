@@ -42,7 +42,9 @@ nothing away.
 | Tabs, groups, bookmarks, history, downloads, private tabs | ✓ | ✓ |
 | Ad and tracker blocking, memory saver, Chrome extensions | ✓ | ✓ |
 | Liquid glass look, themes, your own new tab page | ✓ | ✓ |
-| Native DevTools, device mode, request rules, cookie tools | | ✓ |
+| Native DevTools beside the page, Inspect in the right-click menu | ✓ | ✓ |
+| Your own DNS server, user agent for every site or a single one | ✓ | ✓ |
+| Request interceptor, request rules, device mode, cookie tools | | ✓ |
 | Isolated sessions: a tab with its own sign-ins | | ✓ |
 | AI agent control over MCP, debugging port for Playwright scripts | | ✓ |
 
@@ -58,7 +60,10 @@ Every developer tool has its own switch and is off until you turn it on. What is
   shows the permissions first. Not every extension works: see [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
 - **Liquid glass.** Bars, menus and messages are panes of glass over your desktop and pages (Windows 11 22H2 or later). One
   switch turns it off.
-- **Your new tab page.** Wallpapers, gradients, your own picture, a clock, bookmarks and the sites you visit most.
+- **Your new tab page.** Wallpapers, moving wallpapers that follow the pointer, your own picture, a clock, bookmarks and the sites you visit most.
+- **Your window.** Choose the corners, the height of the bars, the size of tabs and which buttons you see.
+- **Sites ask first.** Camera, microphone, location and notifications: until you close the site, always, or never.
+- **DevTools where you want them.** The engine's own (F12), at the right, bottom or left, or in a window.
 - **The usual things.** Private tabs, tab groups, find, zoom per site, print, F11, site permissions, notifications, a task
   manager, a right-click menu like the one in Chrome and Edge, and the [shortcuts](https://rahee554.github.io/FluxBrowser/shortcuts.html) you know.
 
@@ -74,18 +79,18 @@ close.
 
 | Tool | What it does |
 |---|---|
-| DevTools | The engine's own inspector: Elements, Network, Console (F12) |
+| Request interceptor | Stop a request, read it, change it, answer it yourself or drop it |
 | Device mode | Pages at phone and tablet sizes |
 | Developer dock | Request rules and network conditions beside the page |
 | Request rules | Block, mock, redirect or delay requests, or change their headers |
 | Cookie tools | List, edit, import and export cookies |
 | Isolated sessions | Be signed in to one site as several people at once |
-| User agent, proxy | Per tab, or per session |
+| User agent, proxy | A user agent per tab or session, a proxy per session |
 | Unpacked extensions | Load an extension from a folder while you build it |
 | Agent control | Let AI agents use the browser |
 | Debugging port | Connect your own Playwright or Puppeteer scripts |
 
-<p align="center"><img src="site/img/devmode.webp" alt="Developer Mode: a page at iPhone size beside the developer dock" width="90%"></p>
+<p align="center"><img src="site/img/interceptor.webp" alt="The request interceptor below a page, with three stopped requests" width="90%"></p>
 
 ## For AI agents
 
@@ -98,12 +103,13 @@ The MCP server is part of the browser. There is no Node process and no second br
 claude mcp add flux -- "C:\path\to\flux.exe" --mcp
 ```
 
-The agent now has 79 tools: open tabs, read pages, click, type, fill in forms, upload, mock requests, take pictures and more.
+The agent now has 80 tools: open tabs, read pages, click, type, fill in forms, upload, stop and change requests, take pictures and more.
 
 - **You can see it and stop it.** A tab an agent works in shows a lock and ignores your mouse and keyboard. **Take over** in
   the address bar stops the agent there, and only you can hand the tab back.
 - **Your sign-ins or none.** A tab an agent opens starts in a session of its own, unless it asks for yours.
-- **Without a window.** `--mcp --headless` works off screen. `--mcp --isolated` starts an empty, temporary browser that deletes
+- **Without a window.** `--mcp --headless` works off screen: 125 MB with one page, 189 MB with five
+  ([measured](https://rahee554.github.io/FluxBrowser/agents.html#cost)). `--mcp --isolated` starts an empty, temporary browser that deletes
   itself at the end. Several can run side by side.
 - **Ready-made scripts.** Sign in, search, fill by label, answer cookie banners, read tables and articles, check a page, take
   pictures at many screen sizes. Agents can save and record their own.

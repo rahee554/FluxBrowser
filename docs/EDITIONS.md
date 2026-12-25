@@ -21,7 +21,8 @@ Developer Mode switch may still be planned (see the registry).
   all the switches and **Turn off Developer Mode**.
 - **Agent control** is one of the developer switches (`settings.developer.agent_control`, default off). See below.
 - **Runtime gating:** `Settings::effective()` in `apps/desktop/src/model.rs` returns every developer setting as off
-  while Developer Mode is off. Rust enforces it; the UI only hides controls.
+  while Developer Mode is off, except WebView2's own DevTools (`DeveloperSettings::public()`, OD-025). Rust enforces it;
+  the UI only hides controls.
 
 ## Public vs Developer Mode
 
@@ -36,12 +37,17 @@ Developer Mode switch may still be planned (see the registry).
 | Extensions (Web Store, .crx/.zip) | yes | yes | [EXTENSIONS.md](EXTENSIONS.md), OD-005 |
 | Load unpacked extensions | no | Load unpacked extensions | P4-2 (planned) |
 | Session backup and restore | yes; cookies excluded unless Developer Mode (OD-012, PROPOSED) | yes, cookies included | SEC-12, OD-012 (planned) |
-| Native DevTools, DevTools shortcut | no. F12 and Ctrl+Shift+I do nothing (`apps/desktop/src/platform.rs:90`) | DevTools (built; opening from the dock not yet live-checked) | DEV-2, P3-2 |
+| Native DevTools (Inspect, F12, shortcuts), docked or in a window | yes (OD-025; `DeveloperSettings::public()` in `model.rs`) | DevTools switch, on by default; turning it off disables them | DEV-4 |
+| Page right-click menu, Inspect included | yes (OD-025) | yes | UI-5 |
+| User agent: overall, saved, per site or path | yes (Settings; OD-025) | per tab and per session | UA-1 |
+| DNS over HTTPS server of your choice (after restart) | yes (OD-025) | yes | NET-1 |
+| "Add to Flux" button in the Chrome Web Store page | yes (OD-025) | yes | EXT-10 |
+| Request interceptor (hold, change, answer requests) | no | Request rules switch; also for agents (OD-025) | DEV-5 |
 | Responsive toolbar (device mode) | no | Device mode | P3-1 (planned) |
 | Developer dock | no | Developer dock | P3-4 (planned) |
 | Network and Console | no | in WebView2's own DevTools; Flux has no panels of its own | [OD-017](decisions/OD-017-native-webview-first.md) |
 | Cookie tools | no | Cookie tools | P2-2 (planned) |
-| Device emulation, per-tab User-Agent, per-session proxy | no. Only a global proxy in Settings | User agent per tab (and proxy) | P2-2 (planned) |
+| Device emulation, per-tab User-Agent, per-session proxy | no. Only a global proxy in Settings (user agents: see above) | User agent per tab (and proxy) | P2-2 (planned) |
 | Request rules and conditions | no | Request rules | P2-2 (planned) |
 | Automation API and MCP server | no; off by default | Agent control | OD-021; MCP-3, MCP-4 |
 | Debugging port for outside Playwright scripts | no; off by default | Debugging port | OD-022; MCP-5 |
@@ -68,7 +74,7 @@ Defaults: every switch is off. OD-003 proposed other defaults for some switches;
 |---|---|
 | `developer_mode` | Developer Mode switch. Off by default. |
 | `developer.*` | One switch per developer feature. All off by default. Names: see `apps/desktop/src/model.rs`. |
-| `Settings::effective()` | Returns developer settings only when `developer_mode` is on. |
+| `Settings::effective()` | Returns developer settings when `developer_mode` is on, else `public()` (only the DevTools switch on). |
 | `dev_features` | Ignored. Old settings files still load. |
 | `automation` | Ignored. Old settings files still load. Agent control is `developer.agent_control`. |
 

@@ -4,13 +4,17 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
-  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, newTab } from "./store.svelte";
-  import { ui, dl, menuAt, toast } from "./ui.svelte";
+  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, newTab, openSettings, sessionOf } from "./store.svelte";
+  import { ui, dl, menuAt, toast, type MenuItem } from "./ui.svelte";
   import { copyText, cutout, send } from "./ipc.svelte";
+  import type { PermissionKind } from "./types";
   import Icon from "./Icon.svelte";
+  import { shows } from "./edition";
+  import { UA_GROUPS } from "./uas";
+  import ZoomButton from "./ZoomButton.svelte";
   import { progress } from "./downloads";
   import { urlDrag, safeDrop } from "./drop";
-  import { hint, withHint } from "./shortcuts";
+  import { withHint } from "./shortcuts";
 
   let focused = $state(false);
   let draft = $state("");
@@ -26,36 +30,55 @@
   // Mirrors browser.rs stored_url: bookmarks keep no user:pass@, query or fragment.
   const storedUrl = (u: string) => u.replace(/^(https?:\/\/)[^/?#]*@/i, "$1").split(/[?#]/)[0];
   const bookmarked = $derived(web && (app.s.bookmarks ?? []).some((b) => b.url === storedUrl(url)));
+  const source = $derived(url.startsWith("view-source:"));
   const secure = $derived(url.startsWith("https://"));
   // This computer: nothing crosses a network, so http is not a warning (Chrome does the same).
   const local = $derived(/^http:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?=[:/]|$)/i.test(url));
   const scheme = $derived(secure ? "https://" : url.startsWith("http://") ? "http://" : "");
   // A page of an extension in the Chrome Web Store: Flux's own install button. The store's button cannot work here.
   const storeId = $derived(/^https:\/\/chromewebstore\.google\.com\/detail\/(?:[^/?#]+\/)?([a-p]{32})(?:[/?#]|$)/.exec(url)?.[1]);
+  const theme = $derived(!!storeId && ui.themeUrl === url); // Flux cannot use themes
   const added = $derived((app.s.extensions ?? []).some((e) => e.id === storeId));
   const fetching = $derived(dl.items.filter((d) => d.kind === "extension"));
   const fetched = $derived(progress(fetching));
-  // Page zoom for this site (1 = 100%). Shown as a button at the right of the address bar.
-  const zoomPct = $derived(url.startsWith("http") ? Math.round(((app.s.site_zoom ?? {})[hostOf(url)] ?? 1) * 100) : 100);
-  function zoomMenu(e: MouseEvent) {
-    const id = tab?.id;
-    if (!id) return;
-    const z = (step: -1 | 0 | 1) => send({ cmd: "page_zoom", id, step });
-    menuAt(e.currentTarget as HTMLElement, [
-      { label: "Zoom in", icon: "plus", hint: hint("zoom_in"), run: () => z(1) },
-      { label: "Zoom out", icon: "minus", hint: hint("zoom_out"), run: () => z(-1) },
-      { label: "Actual size", icon: "zoom", hint: hint("zoom_reset"), run: () => z(0) },
-    ]);
+  // Page zoom for this site (1 = 100%).
+  const zoomPct = $derived(url.startsWith("http") ? Math.round((tab?.zoom ?? 1) * 100) : 100);
+
+  // What this site may use. The saved answers arrive after the menu is open, so the rows read them live.
+  const PERMS: [PermissionKind, string, string][] = [["camera", "Camera", "camera"], ["microphone", "Microphone", "mic"], ["location", "Location", "place"], ["notifications", "Notifications", "bell"]];
+  const same = (a: string, b: string) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
+  function permItems(u: string): MenuItem[] {
+    const origin = new URL(u).origin;
+    const now = (k: PermissionKind) => ui.permissions?.find((p) => p.kind === k && same(p.origin, origin))?.state ?? "ask";
+    return PERMS.map(([kind, label, icon]) => ({
+      label, icon, get hint() { return { ask: "Ask", allow: "Allowed", block: "Blocked" }[now(kind)]; },
+      sub: (["ask", "allow", "block"] as const).map((state) => ({ label: { ask: "Ask", allow: "Allow", block: "Block" }[state], get checked() { return now(kind) === state; }, run: () => send({ cmd: "permission_set", origin, kind, state }) })),
+    }));
   }
 
+  /** Always open this site with another user agent. The page loads again with it. */
+  function uaItems(u: string, id: string): MenuItem[] {
+    const { user_agents: own = [], site_user_agents: sites = [] } = app.s.settings, host = hostOf(u).replace(/^www\./, "");
+    const now = sites.find((x) => x.site === host)?.ua;
+    const row = (label: string, ua?: string): MenuItem => ({ label, checked: now === ua, run: () => {
+      send({ cmd: "set_settings", settings: { site_user_agents: [...sites.filter((x) => x.site !== host), ...(ua ? [{ site: host, ua }] : [])] } });
+      send({ cmd: "reload", id });
+    } });
+    return [row("Normal"), { sep: true }, ...(own.length ? [...own.map((x) => row(x.name, x.ua)), { sep: true }] : []),
+      ...UA_GROUPS.map((g): MenuItem => ({ label: g.name, sub: g.list.map((x) => row(x.label, x.ua)) })), { sep: true }, { label: "All sites…", icon: "gear", run: () => openSettings("Privacy and security") }];
+  }
+  const icon = $derived(!web ? (url ? "gear" : "search") : secure ? "lock" : local ? "info" : scheme ? "warn" : source ? "code" : "puzzle");
   function siteMenu(e: MouseEvent) {
     e.preventDefault();
     if (!web || !tab) { input?.focus(); return; }
-    const u = url;
+    const u = url, asks = !!scheme && !sessionOf(app.s, tab.session_id)?.temporary;
+    if (asks) send({ cmd: "permissions_list" });
     menuAt(e.currentTarget as HTMLElement, [
-      { label: secure ? "Connection is secure" : local ? "This computer" : scheme ? "Connection is not secure" : "Extension page", icon: secure ? "lock" : local ? "info" : scheme ? "warn" : "puzzle", disabled: true },
+      { label: secure ? "Connection is secure" : local ? "This computer" : scheme ? "Connection is not secure" : source ? "Source of a page" : "Extension page", icon, disabled: true },
       { sep: true },
       { label: "Copy address", icon: "copy", run: () => { if (copyText(u)) toast("Address copied"); else toast("The address could not be copied", "error"); } },
+      ...(asks ? [{ label: "Site permissions", icon: "sliders", sub: permItems(u) }] : []),
+      ...(scheme ? [{ label: "User agent for this site", icon: "globe", sub: uaItems(u, tab.id) }] : []),
       { label: "Site protection…", icon: "shield", disabled: !scheme, run: () => (ui.shieldPop = true) },
     ]);
   }
@@ -129,8 +152,8 @@
 <div class="wrap">
   <div class="addr" class:focused>
     <button class="lock" class:bad={scheme === "http://" && !local} draggable={web} aria-haspopup={web ? "menu" : undefined} tabindex={web ? 0 : -1}
-      aria-label={!web ? "Address" : secure ? "Site information: secure connection" : local ? "Site information: this computer" : "Site information: connection is not secure"} title={web ? "Site information. Drag to open the address elsewhere" : undefined}
-      onclick={siteMenu} ondragstart={(e) => urlDrag(e, url)}><Icon name={!web ? (url ? "gear" : "search") : secure ? "lock" : local ? "info" : scheme ? "warn" : "puzzle"} size={14} /></button>
+      aria-label={!web ? "Address" : secure ? "Site information: secure connection" : local ? "Site information: this computer" : scheme ? "Site information: connection is not secure" : "Page information"} title={web ? "Site information. Drag to open the address elsewhere" : undefined}
+      onclick={siteMenu} ondragstart={(e) => urlDrag(e, url)}><Icon name={icon} size={14} /></button>
     <span class="fld">
     {#if !focused && scheme}<span class="disp" aria-hidden="true">{#if !secure && !local}<span class="sch">{scheme}</span>{/if}<b>{hostOf(url)}</b><span class="rest">{url.slice(scheme.length + hostOf(url).length).replace(/^\/$/, "")}</span></span>{/if}
     <input
@@ -151,11 +174,12 @@
     />
     </span>
     {#if held && tab}<button class="add" class:quiet={held === "paused"} title={held === "working" ? AGENT_NOTE.working + ". The page takes no clicks or keys from you until you take over" : AGENT_NOTE.paused} onclick={() => send({ cmd: "agent_pause", id: tab.id, paused: held === "working" })}><Icon name={held === "working" ? "lock" : "agent"} size={14} />{held === "working" ? "Agent in control. Take over" : "Give back to agent"}</button>{/if}
-    {#if storeId}<button class="add" disabled={added || !!fetching.length} onclick={() => send({ cmd: "ext_install_store", input: url })}><Icon name={added ? "check" : "puzzle"} size={14} />{added ? "Added" : fetching.length ? `Downloading${fetched === null ? "…" : ` ${Math.round(fetched * 100)}%`}` : "Add to Flux"}</button>{/if}
-    {#if zoomPct !== 100}<button class="act" aria-label="Zoom {zoomPct}% for this site" title="Zoom for this site" aria-haspopup="menu" onclick={zoomMenu}>{zoomPct}%</button>{/if}
+    {#if theme}<span class="note" title="Themes for Chrome cannot be used in Flux. Extensions can.">Themes are not supported</span>
+    {:else if storeId}<button class="add" disabled={added || !!fetching.length} onclick={() => send({ cmd: "ext_install_store", input: url })}><Icon name={added ? "check" : "puzzle"} size={14} />{added ? "Added" : fetching.length ? `Downloading${fetched === null ? "…" : ` ${Math.round(fetched * 100)}%`}` : "Add to Flux"}</button>{/if}
+    {#if web && scheme && tab}<ZoomButton id={tab.id} pct={zoomPct} />{/if}
     {#if web && scheme}
-      <button class="act star" class:set={bookmarked} aria-pressed={bookmarked} aria-label="Bookmark this page" title={withHint(bookmarked ? "Remove bookmark" : "Bookmark this page", "bookmark")}
-        onclick={() => tab && send({ cmd: "toggle_bookmark", id: tab.id })}><Icon name="star" /></button>
+      {#if shows("star")}<button class="act star" class:set={bookmarked} aria-pressed={bookmarked} aria-label="Bookmark this page" title={withHint(bookmarked ? "Remove bookmark" : "Bookmark this page", "bookmark")}
+        onclick={() => tab && send({ cmd: "toggle_bookmark", id: tab.id })}><Icon name="star" /></button>{/if}
     {/if}
   </div>
   {#if sugs.length}
@@ -177,8 +201,9 @@
 
 <style>
   .wrap { position: relative; flex: 1 1 auto; min-width: 120px; margin: 0 6px; }
-  .addr { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 3px; border-radius: 15px; background: var(--surface-2); border: 1px solid transparent; transition: background var(--dur); }
+  .addr { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 3px; border-radius: var(--r-full); background: var(--surface-2); border: 1px solid transparent; transition: background var(--dur); }
   .addr:hover { background: var(--surface-3); }
+  :global(:root[data-glass]) .addr:not(.focused) { box-shadow: inset 0 1px 2px light-dark(#0f101a1a, #00000040), inset 0 -1px 0 light-dark(#ffffffa6, #ffffff1a); }
   .addr.focused { background: var(--raised); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .fld { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; }
   .disp { position: absolute; inset: 0; padding: 1px 2px; display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
@@ -186,18 +211,20 @@
   .rest { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
   .sch { color: var(--danger); }
   input.masked { color: transparent; }
-  .lock, .act { display: grid; place-items: center; height: 24px; min-width: 24px; border-radius: 12px; color: var(--text-muted); flex: none; }
+  .lock, .act { display: grid; place-items: center; height: 24px; min-width: 24px; border-radius: var(--r-full); color: var(--text-muted); flex: none; }
   .lock { width: 26px; }
   .lock.bad { color: var(--danger); }
   .act { padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
   .act:hover, .lock:not([tabindex="-1"]):hover { background: var(--border-strong); color: var(--text); }
-  .add { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 11px 0 8px; margin-right: 2px; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; background: var(--accent); color: var(--on-accent); }
+  .add { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 11px 0 8px; margin-right: 2px; border-radius: var(--r-full); font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; background: var(--accent); color: var(--on-accent); }
   .add:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
   .add:disabled { background: var(--accent-soft); color: var(--accent); }
   .add.quiet { background: var(--accent-soft); color: var(--accent); }
   .add.quiet:hover { background: var(--border-strong); }
   .star.set { color: var(--accent); }
-  .star.set :global(svg) { fill: currentColor; }
+  .star.set :global(svg) { fill: currentColor; animation: star 380ms cubic-bezier(0.34, 1.8, 0.5, 1); }
+  @keyframes star { from { transform: scale(0.4) rotate(-50deg); } }
+  .note { flex: none; padding: 0 8px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
   input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; box-shadow: none; }
   input:focus-visible { box-shadow: none; outline: 0; }
   input::placeholder { color: var(--text-faint); opacity: 1; }

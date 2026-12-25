@@ -27,10 +27,8 @@ export const importCookies = (session_id: string) =>
   pickFile("import", [{ name: "Cookies", extensions: ["txt", "json"] }], (path) =>
     send({ cmd: "cookies_import", session_id, format: /\.json$/i.test(path) ? "json" : "netscape", path }));
 
-/** The per-session "more" menu in the sidebar. */
-export const sessionMenu = (x: Session): MenuItem[] => [
-  { label: "Session settings…", icon: "sliders", run: () => (ui.sessionEdit = x.id) },
-  { sep: true },
+/** Taking a session or its cookies out and in, for the menu of a session. */
+export const exportMenu = (x: Session): MenuItem[] => [
   { label: dev.on ? "Export session…" : "Back up account (encrypted)…", icon: "download", run: () => (ui.sessionIO = { mode: "export", id: x.id }) },
   ...(feat("cookie_tools") ? [
     { label: "Export cookies (cookies.txt)…", run: () => exportCookies(x.id, "netscape") },

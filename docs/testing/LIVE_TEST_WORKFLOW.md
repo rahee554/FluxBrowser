@@ -6,6 +6,19 @@ the result against a stable ID. Status vocabulary follows CLAUDE.md (`LIVE_VERIF
 Scope: one browser, `flux.exe`. Items marked **[DEV]** need Developer Mode and the matching switch on.
 Automation runs through the MCP server (`flux.exe --mcp`) with Agent control on, against a separate data folder (`FLUX_DATA_DIR`).
 
+## Never show windows on the user's screen
+
+Every test or agent run sets all three. Without them windows appear on the owner's screen.
+
+| Variable | Value |
+|---|---|
+| `FLUX_AUTOMATION` | `1` |
+| `FLUX_HEADLESS` | `1` (works only with agent control on, which `FLUX_AUTOMATION=1` gives) |
+| `FLUX_DATA_DIR` | an own, throwaway folder, not the normal data folder |
+
+Checks that need a real screen (mouse, movement, glass) run only when the owner agrees. Example of a headless test:
+`agent_intercepts_headless` in `apps/desktop/tests/e2e_net.rs`.
+
 ## 0. Prerequisites
 
 | Need | How to check |
@@ -61,7 +74,7 @@ Result is one of: `PASS`, `FAIL`, `BLOCKED`, `SKIP` (with reason). Never `PASS` 
 - T-4 Ctrl+D duplicates the tab.
 - T-5 Ctrl+Shift+P pins/unpins; pinned tabs keep their position after a restart.
 - T-6 Ctrl+Shift+PageUp/PageDown move the tab left/right; not past the ends.
-- T-7 Ctrl+Shift+G creates a group from the selection; group title and colour render.
+- T-7 Ctrl+G groups the selection at once, again ungroups; Ctrl+Shift+G asks for a name; title and colour render.
 - T-8 Ctrl+Shift+A opens tab search; typing filters; Enter activates; Escape closes.
 - T-9 Clicking a background tab switches to it; the page content matches the tab (no blank or reloaded page on switch-back: TAB-1 regression check).
 - T-10 Idle tab suspension (Performance mode Eco): an idle background tab is suspended and wakes on click without losing scroll position or form input (snapshot restore).
@@ -162,6 +175,16 @@ Enable: Settings > Developer Mode (default off). Each item must also be verified
 - DV-10 Per-tab user agent and proxy: applied to that tab only; other tabs unchanged.
 - DV-11 Load unpacked extension (P4-2 open): gated by Developer Mode.
 - DV-12 Automation (MCP) reports the same state as the UI for every action in sections 3.2-3.6.
+
+## Items added 2026-12-25 (feature list: FEATURE_INVENTORY section 2.3a)
+
+- X-1 Hover card, tab drag slide, logo animation, sleep time and Stay active.
+- X-2 Page menu and Inspect with Developer Mode off and on; DevTools right, bottom, left, window; element picker.
+- X-3 Permission question: each answer; private tab.
+- X-4 Extensions panel; in-page "Add to Flux"; theme note.
+- X-5 `view-source:` address; zoom icon; DNS after restart; user agents (all, saved, per site, per tab).
+- X-6 Window settings and reset; live wallpapers; sidebar; offline game.
+- X-7 [DEV] Interceptor in the UI and through `net_intercept`.
 
 ## 5. Results and sign-off
 

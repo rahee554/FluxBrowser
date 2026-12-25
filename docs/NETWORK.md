@@ -37,7 +37,8 @@ enables it for that tab. The dock has no Network panel (OD-017): people use WebV
 | { cmd: "net_capture"; id: string; on: boolean }
 | { cmd: "net_clear"; id: string }
 | { cmd: "net_get"; id: string; req_id: string; body: boolean }        // → Msg net_detail
-| { cmd: "net_export_har"; id: string; include_secrets: boolean }      // → toast with path
+| { cmd: "net_export_har"; id: string; include_secrets: boolean; confirm?: boolean } // → toast with path; secrets need confirm
+| { cmd: "net_intercept"; id: string; req: InterceptReq }              // types: docs/IPC.md "Request interceptor"
 | { cmd: "net_replay"; id: string; req_id: string }
 | { cmd: "net_conditions"; id: string; preset: "none"|"offline"|"slow3g"|"fast3g"|"4g"|"custom";
     down_kbps?: number; up_kbps?: number; latency_ms?: number; disable_cache?: boolean; user_agent?: string | null }
@@ -87,9 +88,8 @@ Additions to the contract above:
   conditions apply to a tab's very first request (e2e: a block rule that exists before the tab opens blocks its first load).
   Consequence: the first `eval` on a freshly opened tab is parked until its URL is loading, and a `navigate` issued during
   that window just replaces the pending URL. The tab keeps its real URL/title meanwhile (about:blank events are ignored).
-- **Per-session User-Agent.** `Session.user_agent` (SQLite migration v3, `update_session`). Applied with
-  `Emulation.setUserAgentOverride` to every view of the session on creation (before the first navigation) and when it
-  changes. Precedence: tab condition `user_agent` > session UA > browser default.
+- **Per-session User-Agent.** `Session.user_agent` (SQLite migration v3, `update_session`). Set on the view when a
+  page is opened. Precedence: see [User agent precedence](#user-agent-precedence).
 - **Per-session proxy (section 7).** `Session.proxy` (migration v3, `update_session`; `http://`, `https://`, `socks5://`
   `host:port`, no credentials/path, validated). A session with a proxy runs in its own WebView2 environment created with
   `--proxy-server=<p> --proxy-bypass-list=<-loopback>` (loopback is proxied too; Chromium bypasses it by default). WebView2
@@ -109,6 +109,49 @@ Additions to the contract above:
   PAC. Creating many distinct proxies means many browser process groups. `--proxy-bypass-list=<-loopback>` is Chromium
   syntax; plain localhost proxying is verified, remote proxies use the same flag path but were not exercised.
 
+## Request interceptor
+
+Stops requests of one tab until a person or an agent decides. Implemented in `apps/desktop/src/app/intercept.rs` on
+CDP `Fetch` (`requestPaused`, `continueRequest`, `continueResponse`, `fulfillRequest`, `failRequest`,
+`getResponseBody`). Nothing of it is written to disk. Commands: [IPC.md](IPC.md#request-interceptor-behaviour-docsnetworkmd).
+
+| Topic | Behaviour |
+|---|---|
+| What stops | Addresses matching the glob (default `*`). Pages, XHR and fetch; with `all`, every resource type |
+| Request stage | Change address (http or https only), method, headers or body; abort; or answer with `respond` |
+| Response stage | Only with `responses`. Change status, headers or body. Address and method are fixed. Failed requests do not stop |
+| Order with rules | At the request stage rules come first: a request that a rule matches is handled by the rule and does not stop. Rules do not act on responses, so a response can still stop |
+| Limit | 200 held per tab. Further requests pass. Edited bodies at most 5 MB |
+| Private windows | Refused |
+| Switch | Developer Mode, Request rules. Turning it off releases everything and turns the interceptor off |
+| Agent holds | If an agent turned it on, each held request goes on unchanged after 60 s. A hold from the UI has no time limit |
+| Also released | `off`; the tab loads a new page; the user takes the tab over from an agent (also turns it off) |
+| Refused change | If the engine refuses a change, the request goes on unchanged and Flux shows a toast |
+
+## User agent precedence
+
+The first that applies wins (`apps/desktop/src/ua.rs`, `App::ua_step` in `app/netcmd.rs`).
+
+| Order | User agent | Needs | Set by |
+|---|---|---|---|
+| 1 | One tab (`net_conditions.user_agent`, `set_user_agent` scope `tabs`) | User agent per tab | CDP override |
+| 2 | Device mode device of the tab | Device mode | CDP override |
+| 3 | Site rule (`Settings.site_user_agents`) | nothing | WebView2 setting on navigation |
+| 4 | Session (`Session.user_agent`) | User agent per tab | WebView2 setting on navigation |
+| 5 | Overall (`Settings.user_agent`) | nothing | WebView2 setting on navigation |
+| 6 | WebView2's own | | |
+
+A site rule is `example.com` (with subdomains), `localhost:3000`, or with a path (`example.com/shop`). The longest
+matching rule wins. When the value changes on a navigation, the request hook also writes the header, because the view
+setting comes too late for the first request.
+
+## Custom DNS
+
+`Settings.dns_server` is a DNS-over-HTTPS `https://` address (`apps/desktop/src/dns.rs`). WebView2 has no API for it.
+Flux writes Chromium's "secure DNS" choice into `EBWebView/Local State` before the first view exists, so a change
+applies after a restart. There is no fall-back: a name the server cannot look up is an error. It is written for the
+default environment only, not for the folders of proxied sessions. Agents cannot change it.
+
 ## UI
 Developer panel (bottom dock or right dock, resizable, toggled by devtools button / Ctrl+Shift+E):
 tabs **Network** (virtualized table, filters, detail pane: headers/payload/response/timing, actions:
@@ -119,7 +162,7 @@ copy URL/cURL/fetch, replay, block this URL, mock this response), **Rules**, **C
 ## MCP tools (agents)
 `net_start_capture`, `net_list` (filters), `net_get` (headers/body), `net_wait_for` (url pattern,
 timeout → first matching completed entry), `net_export_har`, `net_rule_add/remove/list`,
-`net_set_conditions`, `cookies_list/set/delete`. Plus CDP page-control tools: `snapshot`
+`net_set_conditions`, `net_intercept`, `cookies_list/set/delete`. Plus CDP page-control tools: `snapshot`
 (accessibility tree with refs), `click`, `type`, `press_key`, `wait_for` (selector/text),
 `console_logs` (Runtime.consoleAPICalled + Log.entryAdded ring buffer).
 
