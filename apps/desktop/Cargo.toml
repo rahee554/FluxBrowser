@@ -33,7 +33,7 @@ ico = "0.6"
 # Brave's engine (MPL-2.0). Thread-safe build (no "single-thread") so it can be built off-thread and shared.
 adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 # 3.6 switches its rustls provider to aws-lc-rs (C build, cmake); 3.5 keeps ring.
-ureq = "~3.5"
+ureq = "~3.6"
 
 # Chrome extensions (docs/EXTENSIONS.md): CRX3 signature check + unzip
 rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
