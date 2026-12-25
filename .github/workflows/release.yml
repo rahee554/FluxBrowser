@@ -20,7 +20,7 @@ jobs:
           $ver = (Select-String -Path apps/desktop/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if ("v$ver" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME, but Cargo.toml says $ver" }
           "VER=$ver" >> $env:GITHUB_ENV
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - uses: dtolnay/rust-toolchain@stable
       - name: Inno Setup
