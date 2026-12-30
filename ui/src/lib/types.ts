@@ -36,7 +36,7 @@ export interface ProfileSpace { workspace_id: string; /** The user agent can nev
 export interface SecretSpace { notify_locked: boolean; /** 0 = only by hand. */ lock_after_min: number; disabled: boolean; locked: boolean }
 export interface Workspace { id: string; name: string }
 export interface Settings {
-  theme: "system" | "light" | "dark"; tab_mode: "normal" | "compact" | "dots";
+  theme: "system" | "light" | "dark"; dark_shade?: "grey" | "dark" | "black"; tab_mode: "normal" | "compact" | "dots";
   default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string; https_upgrade: boolean;
@@ -46,6 +46,8 @@ export interface Settings {
   user_agent?: string | null; // global default User-Agent (below session and tab UA)
   site_user_agents?: { site: string; ua: string }[]; // sites that always get this User-Agent
   snippets?: Snippet[];       // scripts of the user (dock, Scripts)
+  api_requests?: Snippet[];   // saved requests (dock, API); `code` is an ApiSaved as JSON
+  api_vars?: string;          // "name=value" lines for {{name}} in them
   user_agents?: NamedUa[];    // saved User-Agents (Settings > User agents); at most 20, names unique
   developer_mode?: boolean;   // Developer Mode master switch (off by default)
   /** Developer sub-settings. Each one is a separate tool; all are ignored while developer_mode is off. */
@@ -59,6 +61,7 @@ export interface Settings {
   new_tab?: NewTabSettings;
   dns_server?: string | null;      // DNS-over-HTTPS address; null = as Windows says (after a restart)
   devtools_side?: DevtoolsSide;    // where the DevTools of a tab open (default "right")
+  devtools_esc?: boolean;          // Esc closes the DevTools that have the keyboard (default on)
   auto_update?: boolean;           // look for new versions of Flux and fetch them (default on)
   show_bookmarks_bar?: boolean;   // Bookmarks bar under the address bar (default on; Ctrl+Shift+B)
 }
@@ -68,11 +71,14 @@ export interface UpdateView { current: string; copy: "installed" | "portable" | 
   state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null }
 /** What can be hidden from the bars. */
 export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session";
+export type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
 export interface InterfaceSettings {
   corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy"; tab_width: number;
   motion: "full" | "always" | "less"; tab_preview: boolean;
   /** Where messages appear on the page, and for how long. */ toast_place: "top_left" | "top" | "top_right" | "bottom_left" | "bottom" | "bottom_right"; toast_stay: "short" | "normal" | "long";
+  /** Ctrl+Tab: pictures of the tabs, last used first or as in the strip; off = the next tab at once. */ tab_switch: "recent" | "order" | "off";
   /** Of the main tabs; the other profiles have theirs. */ main_color: string; main_avatar: string | null; hidden: BarButton[];
+  /** Developer tools with a button of their own in the main bar. */ pinned: PinnedTool[];
 }
 /** A request or an answer that waits in the interceptor. */
 export interface HeldItem { request_id: string; url: string; method: string; type: string; stage: "request" | "response"; status: number | null; since: number }
@@ -99,6 +105,10 @@ export interface ShieldList { id: string; enabled: boolean; name?: string; last_
 export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: ShieldList[] }
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
   strip_params: boolean; webrtc_protect: boolean; gpc: boolean; password_save: boolean; /** Flux saves and fills in passwords. */ password_manager: boolean }
+/** One request of the API panel, as it is sent (docs/IPC.md, "API client"). */
+export interface ApiRequest { method: string; url: string; headers: [string, string][]; body: string | null; timeout_s: number; follow: boolean; any_cert: boolean; cookies: boolean }
+export interface ApiAnswer { error?: string; ms: number; status?: number; reason?: string; url?: string; headers?: [string, string][]; kind?: string; body?: string; size?: number;
+  cut?: boolean; broke?: string | null; binary?: boolean; picture?: string | null; hops?: { status: number; url: string }[]; first_ms?: number }
 export interface Snippet { id: string; name: string; code: string }
 export interface SnippetResult { type: "snippet_result"; tab_id: string; ok: boolean; value: string; logs: { level: string; text: string }[]; ms: number }
 export interface PageCheck { type: "page_check"; tab_id: string; url: string; error?: string; facts: { label: string; value: string; level: "good" | "warn" | "bad" | "info" }[];
@@ -157,6 +167,8 @@ export interface DeveloperSettings {
   per_tab_ua: boolean;
   page_tools: boolean; per_tab_dns: boolean;
   request_rules: boolean;
+  /** See, stop and save the requests of a tab. */ interceptor: boolean;
+  api_client: boolean; json_view: boolean;
   /** Programs on this computer may drive Flux (docs/MCP.md). */
   agent_control: boolean;
   /** A debugging port without a password for outside Playwright scripts (OD-022). Applies after a restart. */
@@ -187,6 +199,7 @@ export interface State {
   settings: Settings;
   update?: UpdateView | null;
   glass_on?: boolean; // the look is on and Windows draws it
+  ua_firefox?: number;     // present version of Firefox, for the user agents one can choose
   background_rev?: number; // the user's picture is /background/<rev>; 0 = none
   window?: { maximized: boolean; focused: boolean; fullscreen?: boolean };
   net_rules?: NetRule[];
@@ -265,6 +278,8 @@ export type Cmd =
   | { cmd: "net_get"; id: string; req_id: string; body: boolean }
   | { cmd: "net_export_har"; id: string; include_secrets: boolean; confirm?: boolean }
   | { cmd: "net_replay"; id: string; req_id: string }
+  | { cmd: "net_export"; id: string; req_ids: string[]; format: "har" | "json" | "curl" | "csv"; bodies: boolean; secrets: boolean }
+  | { cmd: "api_send"; id: number; tab: string | null; request: ApiRequest }
   | { cmd: "net_conditions"; id: string; preset: NetPreset; down_kbps?: number; up_kbps?: number; latency_ms?: number; disable_cache?: boolean; user_agent?: string | null }
   | { cmd: "net_rule_upsert"; rule: NetRule }
   | { cmd: "net_rule_delete"; rule_id: string }
@@ -352,7 +367,8 @@ export interface Cookie {
   http_only: boolean; secure: boolean; same_site: "Strict" | "Lax" | "None" | null;
 }
 export interface NetDetail {
-  tab_id: string; entry: NetEntry; req_headers: [string, string][]; res_headers: [string, string][];
+  tab_id: string; entry: NetEntry; req_headers: [string, string][]; res_headers: [string, string][]; curl?: string; fetch?: string;
+  req_body?: { text: string; truncated: boolean }; body_error?: string;
   body?: { text?: string; base64?: string; truncated: boolean };
 }
 // PROPOSED (not in NETWORK.md): console ring buffer entries, streamed like net_batch.
@@ -379,6 +395,7 @@ export type Msg =
   | { type: "confirm_external"; id: string; url: string }
   | { type: "file_picked"; purpose: "export" | "import"; path: string | null }
   | { type: "profile_result"; ok: boolean; error?: string | null }
+  | { type: "api_answer"; id: number; tab_id: string | null; answer: ApiAnswer }
   | SnippetResult | PageCheck
   | { type: "local_servers"; items: LocalServer[] }
   | { type: "agent_ask"; ask: AgentAsk | null } | { type: "agents"; items: AgentInfo[]; log: AgentDid[] }

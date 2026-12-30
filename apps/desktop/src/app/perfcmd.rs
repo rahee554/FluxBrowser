@@ -531,6 +531,7 @@ impl App {
                 crate::permissions::hook(v, id, private, self.proxy.clone());
                 if !private {
                     let icon = self.views.data_dir.with_file_name("notify.ico");
+                    let icon = (icon, self.b.settings.colour().to_string());
                     let profile = sess.is_some_and(|s| s.space.is_some());
                     crate::notify::hook(v, (id, sid, profile), icon, self.proxy.clone());
                 }

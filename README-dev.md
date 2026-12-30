@@ -77,7 +77,7 @@ flux.exe
 
 `FLUX_AUTOMATION=1` is ignored for the normal profile (`%LOCALAPPDATA%\FluxBrowser`).
 
-An old `%LOCALAPPDATA%\DotlaneDev` folder from the earlier two-build setup is not used. Leave it alone.
+An old folder from the earlier two-build setup is not used. Leave it alone.
 
 ## Build and run
 

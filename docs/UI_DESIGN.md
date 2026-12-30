@@ -41,7 +41,7 @@ Source: `ui/src/lib/TabStrip.svelte`, `ui/src/lib/DevButton.svelte`.
 - **Agent in a tab** (`TabStrip.svelte`, `.held`): the `agent` icon on a plate of `--accent-soft` that breathes three times and then rests, before the title (in place of the icon on small tabs). Muted and still after the user took the tab over. The name of the agent is in the tooltip (`agentSays`).
 - **No movement without end** in the bars, except while something loads: one small pulse keeps the graphics card drawing 60 pictures a second (measured: 140 to 200 ms of work per second).
 - **Dev button.** Only in Developer Mode, in the tab strip. It opens a panel with:
-  - quick tools: DevTools, Device, Dock and Sidebar. A tool shows only when its switch is on (Sidebar always);
+  - quick tools: DevTools, Device, Dock and Sidebar. A tool shows only when its switch is on (Sidebar always). Developer tools can have a button of their own in the main bar, chosen in Settings (`interface.pinned`; none by default);
   - one switch per Developer Mode feature (`FEATURES` in `ui/src/lib/edition.ts`);
   - a switch that turns Developer Mode off;
   - a link to Settings > Developer.
@@ -145,7 +145,8 @@ Commands and messages: [IPC.md](IPC.md#tools-for-agents-and-people-od-033-agent-
 This file describes the design, not the status of each item.
 
 - **Start page** (`StartPage.svelte`): search box; bookmarks and most-visited tiles (on by default); recently closed (off by default; hidden in private tabs); clock (off by default; ticks once a minute, only while shown). Look: wallpapers, two-colour gradients and solid colours (`background.ts`), or your own picture with a darken slider (`Customise.svelte`).
-- **Accent colour** (`theme.ts` `ACCENTS`): eight presets (Blue is the default) and a custom colour.
+- **Accent colour** (`Customise.svelte`, `theme.ts`): "profile" (the default: the colour of the profile in front), a set of presets, and a custom colour. The accent also colours the logo and the window, notification and shortcut icons (`brand.rs`, OD-034). Main tabs are blue by default.
+- **Dark shade** (`Settings.dark_shade`, OD-034): grey, dark (default) or black. It sets how dark the dark theme is (`theme.ts` `DARK_TINT`).
 - **Error pages** (`ErrorPage.svelte`): offline and connection errors are drawn by the browser with a retry. With reduced motion the animation is hidden.
 - **Site permissions** (`SitePermissions.svelte`, Settings): lists the choices WebView2 saved and lets you change or forget them. See [IPC.md](IPC.md) `permissions`.
 - **Downloads button** (`DownloadsButton.svelte`): progress in the top bar, and a list of the downloads of this run (kept in memory, see `downloads.rs`).
@@ -162,6 +163,7 @@ This file describes the design, not the status of each item.
 | Ctrl+G | Groups the chosen tabs at once ("Group N"); again on the same tabs ungroups. Ctrl+Shift+G asks for a name. | `actions.ts` `groupNow` |
 | Hover card | Picture, title, site, unusual states, memory. Opens after 450 ms (40 ms from tab to tab). Can be switched off. | `TabStrip.svelte` |
 | Tab drag | Neighbours slide; the tab glides into place; Esc cancels. Pinned tabs stay among pinned. | `TabStrip.svelte` |
+| Tab switcher (Ctrl+Tab held) | Pictures of the tabs in a row, last used first or in strip order (`tab_switch`). Ctrl+Shift+Tab goes back. Picking a tab ends it | `TabFlip.svelte`, `flip.ts` |
 | Logo | A globe whose bands make an F, with a cursor (from 26 px up); `word` adds "FLUX Browser". It builds itself when a tab is new. Brand sheet: `assets/brand/brand.html`. | `Logo.svelte` |
 | Address bar | Zoom icon when zoomed; `view-source:` stays visible. | `AddressBar.svelte` |
 | Sidebar | One list of tabs in their groups, sessions below. Row actions in the three-dot or right-click menu. New isolated sessions are "Session N", each with a colour. | `Sidebar.svelte`, `browser.rs` `add_numbered_session` |
@@ -169,9 +171,10 @@ This file describes the design, not the status of each item.
 | Live wallpapers | Six, react to the pointer. Still when Flux is not in front or with reduced motion. | `live.ts`, `LiveWallpaper.svelte` |
 | Permission question | Until I close this site / always / never. Private tabs have no "always". | `PermissionAsk.svelte` |
 | Extensions panel | Pin, on/off, remove in the row. Off extensions have no toolbar icon. | `ExtBar.svelte` |
-| DevTools | Docked right, bottom or left, or in a window; element picker. | `Devtools.svelte`, `devdock.rs` |
+| DevTools | Docked right (default), bottom or left, or in a window (`devtools_side`); element picker. Esc closes them when they have the keyboard (`devtools_esc`, on by default). | `Devtools.svelte`, `devdock.rs` |
 | Settings | DNS server (applies after restart); user agents (all tabs, saved, per site or path). | `Dns.svelte`, `UserAgents.svelte` |
-| Interceptor | Dock tab, Developer Mode. | `InterceptPanel.svelte` |
+| Interceptor | Dock tab, Developer Mode. Watch or Hold; list of requests; export of the picked ones (OD-034). | `InterceptPanel.svelte`, `RequestsPanel.svelte` |
+| API client | Dock tab "API client", Developer Mode (`api_client`). One request of your own; the answer as text, a tree or a table (JSON view). | `ApiPanel.svelte`, `DevDock.svelte` |
 | Offline page | Small game "Signal run"; space changes sides. | `OfflineGame.svelte` |
 
 ## Overlay freeze-frame, tab strip (r5)
@@ -195,7 +198,7 @@ Behaviour: [SESSION_MANAGEMENT](SESSION_MANAGEMENT.md#profiles-od-028). Status: 
   (six places); time on screen from `toast_stay` (short, normal, long).
 - **Avatars** (`Avatar.svelte`, also on the unlock window and the page of a locked tab): a disc in the profile colour with a picture from the list in that file, or the first letter
   of the name. Without a name it shows a user figure. A secret profile adds a padlock on the corner (`lock`).
-- **Main colour:** `Settings.interface.main_color`, orange `#f26b21` by default (`edition.ts`). With `Settings.accent`
+- **Main colour:** `Settings.interface.main_color`, blue `#4f7fe0` by default (`model.rs` `MAIN_COLOR`; it was orange before 0.2.5, `edition.ts` has the same value). With `Settings.accent`
   set to "default", the accent follows the profile in front. The colour is a setting, not a token in `app.css`.
 - **Locked tab:** the title reads "Locked tab" and the tab has no icon (`store.svelte.ts` `tabTitle`).
 - **Icon-only tabs:** "Show icon only" in the tab menu. Widths follow the tab strip rules above.

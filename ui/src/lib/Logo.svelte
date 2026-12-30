@@ -1,20 +1,24 @@
 <script lang="ts">
+  import { recolour } from "./theme";
+  import { accentNow } from "./profiles.svelte";
   let { size = 16, play = false, word = false }: { size?: number; /** The mark builds itself when it appears. */ play?: boolean; /** "FLUX Browser" beside it. */ word?: boolean } = $props();
   const u = $props.id();
   // The cursor blurs below 26 px: small sizes show the globe alone.
   const small = $derived(size < 26);
+  // Drawn in orange, shown in the accent.
+  const c = $derived(((to) => (from: string) => recolour(from, to))(accentNow()));
 </script>
 <!-- The geometry is that of assets/brand/logo-mark.svg, favicon.svg and logo-wordmark.svg. -->
 {#snippet mark()}
   <svg class="mark" class:play xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width={size} height={size} aria-hidden="true">
     <defs>
-      <linearGradient id="a{u}" x1="12" x2="244" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#ff4b1f"/><stop offset="1" stop-color="#ff7a1a"/></linearGradient>
-      <linearGradient id="b{u}" x1="12" x2="216" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#ff6a1c"/><stop offset="1" stop-color="#ffa02b"/></linearGradient>
-      <linearGradient id="c{u}" x1="12" x2="126" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#d92b12"/><stop offset="1" stop-color="#e93d16"/></linearGradient>
+      <linearGradient id="a{u}" x1="12" x2="244" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color={c("#ff4b1f")}/><stop offset="1" stop-color={c("#ff7a1a")}/></linearGradient>
+      <linearGradient id="b{u}" x1="12" x2="216" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color={c("#ff6a1c")}/><stop offset="1" stop-color={c("#ffa02b")}/></linearGradient>
+      <linearGradient id="c{u}" x1="12" x2="126" y1="0" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color={c("#d92b12")}/><stop offset="1" stop-color={c("#e93d16")}/></linearGradient>
     </defs>
-    <path class="rest" d={small ? REST : REST_CUT} fill="#ff7a1a" fill-opacity=".24"/>
+    <path class="rest" d={small ? REST : REST_CUT} fill={c("#ff7a1a")} fill-opacity=".24"/>
     <path class="band" d={BANDS[0]} fill="url(#a{u})"/><path class="band" d={BANDS[1]} fill="url(#b{u})"/><path class="band" d={BANDS[2]} fill="url(#c{u})"/>
-    {#if !small}<path class="cur" d={CURSOR} fill="#ff6a1c"/>{/if}
+    {#if !small}<path class="cur" d={CURSOR} fill={c("#ff6a1c")}/>{/if}
   </svg>
 {/snippet}
 {#if word}

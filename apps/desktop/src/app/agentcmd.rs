@@ -76,9 +76,13 @@ impl AgentTab {
     }
 }
 
-/// Tabs with an agent; tabs the user took over.
+/// Tabs with an agent; tabs the user took over; tabs an agent made or navigated.
 #[derive(Default)]
-pub struct Agents(HashMap<String, AgentTab>, std::collections::HashSet<String>);
+pub struct Agents(
+    HashMap<String, AgentTab>,
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+);
 
 /// Tab id -> "working" or "paused" (`AgentView::tabs`).
 pub type Marks = std::collections::BTreeMap<String, String>;
@@ -101,6 +105,15 @@ impl Agents {
 
     pub fn taken(&self, tab: &str) -> bool {
         self.1.contains(tab)
+    }
+
+    /// An agent made this tab or sent it somewhere. Stays until the tab is closed.
+    pub fn mark_made(&mut self, tab: &str) {
+        self.2.insert(tab.into());
+    }
+
+    pub fn made(&self, tab: &str) -> bool {
+        self.2.contains(tab)
     }
 
     fn marks(&self) -> Marks {
@@ -206,6 +219,7 @@ impl App {
         | Cmd::Reload { id, .. } = cmd
         {
             self.net.asked.insert(id.clone(), (Instant::now(), false));
+            self.net.agent.mark_made(id);
         }
     }
 
@@ -447,6 +461,7 @@ impl App {
     /// Bring the marks in the tab strip and the input locks in line with what agents are doing.
     pub(super) fn agents_mark(&mut self) {
         self.net.agent.1.retain(|id| self.b.tab(id).is_some());
+        self.net.agent.2.retain(|id| self.b.tab(id).is_some());
         let now = self.net.agent.marks();
         if now == self.agent_marks {
             return;
@@ -551,6 +566,7 @@ impl App {
     /// Agent control was turned off: leave every tab as it was found.
     pub(super) fn agents_leave(&mut self) {
         let all = std::mem::take(&mut self.net.agent);
+        self.net.agent.2 = all.2;
         for id in all.0.into_keys() {
             self.agent_leave(&id);
         }

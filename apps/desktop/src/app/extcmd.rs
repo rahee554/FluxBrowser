@@ -8,6 +8,9 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// Popup size limits (Chrome: 800x600 max).
 const POP_MAX: (f64, f64) = (800.0, 600.0);
 const POP_MIN: (f64, f64) = (100.0, 60.0);
+/// Size of the hidden view while a popup loads that was not open before. As high as a popup may be: some read the
+/// height of the window at the start and choose a smaller layout for good.
+const POP_LOAD: (f64, f64) = (330.0, 600.0);
 
 /// Shown with the best size known if the content has not reported one by then.
 const POP_WAIT: Duration = Duration::from_millis(700);
@@ -20,7 +23,10 @@ const POP_TYPING: Duration = Duration::from_millis(250);
 
 /// An empty popup view, built while the pointer rests on an extension button. Runs no extension code.
 struct Spare {
+    /// What its timer goes by.
     n: u64,
+    /// What the view itself reports with.
+    view_n: u64,
     view: WebView,
     origin: Rc<RefCell<String>>,
     profile: String,
@@ -47,6 +53,25 @@ struct Popup {
     _page: Option<wv::FocusWatch>,
 }
 
+/// How long an extension may take after it was added to open its welcome page.
+const GREETING: Duration = Duration::from_secs(15);
+
+/// Of extensions that are about to be added to an account: (greeted before) for each. Quiet when none is new.
+fn known_only(mut added: impl Iterator<Item = bool>) -> bool {
+    match added.next() {
+        Some(first) => first && added.all(|g| g),
+        None => false,
+    }
+}
+
+struct Later {
+    profile: String,
+    id: String,
+    right: f64,
+    top: f64,
+    focus: bool,
+}
+
 pub struct ExtState {
     list: Vec<Ext>,
     pending: Option<Prepared>,
@@ -63,6 +88,10 @@ pub struct ExtState {
     click: Option<Spare>,
     /// Counter for popup and spare views, so late events of a closed one are ignored.
     pop_n: u64,
+    /// A button pressed in an account that has no extensions yet: it opens as soon as they are there.
+    later: Option<Later>,
+    /// Accounts that just got extensions which the user has had before, and until when their welcome pages stay shut.
+    quiet: HashMap<String, std::time::Instant>,
     /// Popup just closed by losing focus.
     blurred: Option<(String, std::time::Instant)>,
     /// Last content size per extension.
@@ -80,8 +109,17 @@ impl ExtState {
             .map(|e| e.page_key.clone())
     }
 
-    pub fn new(store: &Store) -> Self {
-        let list: Vec<Ext> = stored_json(store, KEY);
+    pub fn new(store: &Store, root: &std::path::Path) -> Self {
+        let mut list: Vec<Ext> = stored_json(store, KEY);
+        let changed = list
+            .iter_mut()
+            .filter_map(|e| ext::settle(root, e).then_some(()));
+        if changed.count() > 0 {
+            let j = serde_json::to_string(&list).unwrap_or_default();
+            if let Err(e) = store.kv_set(KEY, &j) {
+                tracing::warn!("saving extensions failed: {e}");
+            }
+        }
         Self {
             list,
             pending: None,
@@ -94,6 +132,8 @@ impl ExtState {
             spare: None,
             click: None,
             pop_n: 0,
+            later: None,
+            quiet: HashMap::new(),
             blurred: None,
             sizes: HashMap::new(),
             icons: HashMap::new(),
@@ -212,17 +252,41 @@ impl App {
         self.b.sessions.iter().find(|s| s.profile == profile)
     }
 
+    /// Its extensions were added a moment ago, and none of them for the first time.
+    pub(super) fn ext_quiet(&mut self, profile: &str) -> bool {
+        let now = std::time::Instant::now();
+        self.xt.quiet.retain(|_, until| *until > now);
+        self.xt.quiet.contains_key(profile)
+    }
+
     fn ext_sync_profile(&mut self, profile: &str) {
         if self.xt.busy.contains(profile) {
             self.xt.dirty.insert(profile.to_string());
             return;
         }
-        let Some(view) = self.views.for_profile(profile) else {
+        // Without a page of this account, the popup that is about to open there does as well.
+        let spare = self.xt.spare.as_ref().filter(|s| s.profile == profile);
+        let view = self.views.for_profile(profile);
+        let Some(view) = view.or(spare.map(|s| &s.view)) else {
             return;
         };
         // The engine runs no extension in a private profile, so none is put there.
         if self.ext_session_of(profile).is_some_and(|s| s.temporary) {
             return self.ext_synced(profile.to_string(), vec![], false);
+        }
+        let missing = self
+            .xt
+            .list
+            .iter()
+            .filter(|e| !e.removed && e.applied.get(profile) != Some(&e.version));
+        if known_only(missing.map(|e| e.greeted || !e.applied.is_empty())) {
+            let until = std::time::Instant::now() + GREETING;
+            self.xt.quiet.insert(profile.to_string(), until);
+            for e in self.xt.list.iter().filter(|e| !e.removed) {
+                if e.source != "unpacked" && e.applied.get(profile) != Some(&e.version) {
+                    ext::worker::refresh(std::path::Path::new(&e.dir), &e.page_key);
+                }
+            }
         }
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let wants = self
@@ -256,7 +320,10 @@ impl App {
             Ok(()) => {
                 self.xt.busy.insert(profile.to_string());
             }
-            Err(e) => tracing::warn!("extension sync for {profile} failed: {e}"),
+            Err(e) => {
+                tracing::warn!("extension sync for {profile} failed: {e}");
+                self.ext_later_failed(profile);
+            }
         }
     }
 
@@ -273,6 +340,22 @@ impl App {
             .collect();
         profiles.sort();
         profiles.dedup();
+        // The account in front gets them at once, also while it shows the new tab page only.
+        if let Some((p, env, _)) = self
+            .ext_popup_home()
+            .filter(|(p, ..)| !profiles.contains(p))
+            && self.xt.list.iter().any(|e| e.enabled && !e.removed)
+            && self.xt.spare.is_none()
+        {
+            match self.ext_build_spare(p.clone(), env) {
+                Ok(s) => {
+                    self.ext_after(GREETING, ExtEv::SpareDrop(s.n));
+                    self.xt.spare = Some(s);
+                    profiles.push(p);
+                }
+                Err(e) => tracing::warn!("popup view failed: {e}"),
+            }
+        }
         for p in profiles {
             self.ext_sync_profile(&p);
         }
@@ -282,12 +365,12 @@ impl App {
     pub(super) fn ext_views_created(&mut self, created: &[(String, String)]) {
         let mut seen = HashSet::new();
         for (id, _) in created {
-            if let Some(p) = self.b.profile_of(id) {
-                if !self.xt.synced.contains(&p) {
-                    self.xt.fresh.insert(id.clone());
-                    if seen.insert(p.clone()) {
-                        self.ext_sync_profile(&p);
-                    }
+            if let Some(p) = self.b.profile_of(id)
+                && !self.xt.synced.contains(&p)
+            {
+                self.xt.fresh.insert(id.clone());
+                if seen.insert(p.clone()) {
+                    self.ext_sync_profile(&p);
                 }
             }
         }
@@ -312,6 +395,10 @@ impl App {
         {
             self.xt.spare = None;
         }
+        // What a clicked extension opens later must not bring its account back to the front.
+        self.xt
+            .click
+            .take_if(|s| Some(&s.profile) != active.as_ref());
     }
 
     fn ext_synced(&mut self, profile: String, installed: Vec<(String, String)>, added: bool) {
@@ -320,7 +407,10 @@ impl App {
         self.xt.synced.insert(profile.clone());
         for e in &mut self.xt.list {
             match installed.iter().find(|(id, _)| *id == e.id) {
-                Some((_, v)) => e.applied.insert(profile.clone(), v.clone()),
+                Some((_, v)) => {
+                    e.greeted = true;
+                    e.applied.insert(profile.clone(), v.clone())
+                }
                 None => e.applied.remove(&profile),
             };
         }
@@ -362,14 +452,29 @@ impl App {
         if self.xt.dirty.remove(&profile) {
             self.ext_sync_profile(&profile);
         }
+        // Only if the user is still in that account.
+        let here = self.ext_popup_home().is_some_and(|(p, ..)| p == profile);
+        if let Some(l) = self.xt.later.take_if(|l| l.profile == profile)
+            && here
+        {
+            self.ext_open_popup(&l.id, l.right, l.top, l.focus);
+        }
+    }
+
+    /// The extensions could not be put into this account: the button that waits for them says so.
+    fn ext_later_failed(&mut self, profile: &str) {
+        if self.xt.later.take_if(|l| l.profile == profile).is_some() {
+            self.toast("error", "The extension could not be started. Try again.");
+        }
     }
 
     pub(super) fn ext_close_popup(&mut self) {
+        self.xt.later = None;
         self.xt.popup = None;
         self.xt.spare = None;
     }
 
-    /// The browser process ended: none of these views works any more.
+    /// None of these views may go on: the browser process ended, or the secret profile was locked.
     pub(super) fn ext_views_lost(&mut self) {
         self.ext_close_popup();
         self.xt.click = None;
@@ -515,10 +620,10 @@ impl App {
 
     /// Keep the Web Store's own install button from hanging (see `ext::STORE_JS`).
     pub(super) fn ext_page_loaded(&self, tab: &str, url: &str) {
-        if ext::is_store_page(url) {
-            if let Some(v) = self.views.get(tab) {
-                let _ = v.evaluate_script(ext::STORE_JS);
-            }
+        if ext::is_store_page(url)
+            && let Some(v) = self.views.get(tab)
+        {
+            let _ = v.evaluate_script(ext::STORE_JS);
         }
     }
 
@@ -610,10 +715,14 @@ impl App {
 
     // ---------- popup ----------
 
-    /// Profile, environment and session of the active page: a popup belongs to that account's extension instance.
+    /// Profile, environment and session of the tab in front: a popup belongs to that account's extension instance.
+    /// The tab needs no page: a popup opens over the new tab page, Settings and sleeping tabs too.
     fn ext_popup_home(&self) -> Option<(String, Env, String)> {
-        let tab = self.b.active_tab_id.as_deref()?;
-        self.views.get(tab).filter(|_| !self.b.tab_locked(tab))?;
+        let tab = self
+            .b
+            .active_tab_id
+            .as_deref()
+            .filter(|t| !self.b.tab_locked(t))?;
         let sid = self.b.tab(tab)?.session_id.clone();
         let session = self.b.session(&sid).filter(|s| !s.temporary)?;
         let env = Env::of(session, &self.b.settings.effective());
@@ -649,7 +758,7 @@ impl App {
             &profile,
             (&env, private),
             origin.clone(),
-            hidden_rect((330.0, 220.0)),
+            hidden_rect(POP_LOAD),
             n,
         )?;
         if let Err(e) = wv::hook_popup(&view, n, self.proxy.clone()) {
@@ -657,6 +766,7 @@ impl App {
         }
         Ok(Spare {
             n,
+            view_n: n,
             view,
             origin,
             profile,
@@ -700,7 +810,16 @@ impl App {
             return;
         };
         let Some((profile, env, sid)) = self.ext_popup_home() else {
-            self.toast("info", "Open a page in an account first");
+            let tab = self.b.active_tab_id.as_deref();
+            let locked = tab.is_some_and(|t| self.b.tab_locked(t));
+            self.toast(
+                "info",
+                if locked {
+                    "Unlock this tab first"
+                } else {
+                    "Extensions do not run in private tabs"
+                },
+            );
             return;
         };
         if e.off_sessions.contains(&sid) {
@@ -719,18 +838,32 @@ impl App {
                 return;
             }
         };
+        if !self.xt.synced.contains(&spare.profile) {
+            let profile = spare.profile.clone();
+            self.xt.spare = Some(spare);
+            self.xt.later = Some(Later {
+                profile: profile.clone(),
+                id: id.to_string(),
+                right,
+                top,
+                focus,
+            });
+            return self.ext_sync_profile(&profile);
+        }
         let origin = format!("chrome-extension://{id}/");
         let url = format!("{origin}{popup}");
         *spare.origin.borrow_mut() = origin;
         let known = self.xt.sizes.get(id).copied();
         let _ = spare
             .view
-            .set_bounds(hidden_rect(known.unwrap_or((330.0, 220.0))));
+            .set_bounds(hidden_rect(known.unwrap_or(POP_LOAD)));
         if let Err(e) = spare.view.load_url(&url) {
             self.toast("error", &format!("Could not open the extension popup: {e}"));
             return;
         }
         if click {
+            // What its worker opens now is the answer to this click.
+            self.xt.quiet.remove(&spare.profile);
             // The page only tells the worker; its view stays out of sight until the worker had time to start.
             // A new number, so the timer of the warm-up does not end it early.
             self.xt.pop_n += 1;
@@ -871,6 +1004,7 @@ impl App {
                 if self.xt.dirty.remove(&p) {
                     self.ext_sync_profile(&p);
                 } else {
+                    self.ext_later_failed(&p);
                     // Their pages have been used without it by the time a later sync works.
                     let b = &self.b;
                     self.xt
@@ -946,29 +1080,64 @@ impl App {
                 self.xt.spare.take_if(|s| s.n == n);
                 self.xt.click.take_if(|s| s.n == n);
             }
-            ExtEv::OpenTab(url) => {
+            ExtEv::OpenTab(n, url) => {
+                let (clean, worker) = ext::worker::from_worker(&url);
+                let url = clean.to_string();
+                // The worker of an account without a page, through the empty view it was added with or clicked in.
+                let is = |s: &&Spare| s.view_n == n;
+                let (spare, click) = (self.xt.spare.as_ref(), self.xt.click.as_ref());
+                let profile = spare.filter(is).or(click.filter(is));
+                let profile = profile.map(|s| s.profile.clone());
+                if let Some(profile) = profile {
+                    let sid = self.ext_session_of(&profile).map(|s| s.id.clone());
+                    let key = |id: &str| self.xt.page_key(id);
+                    let on = |id: &str| {
+                        let on = |e: &&Ext| e.id == id && e.enabled && !e.removed;
+                        let e = self.xt.list.iter().find(on);
+                        e.is_some_and(|e| !sid.as_ref().is_some_and(|s| e.off_sessions.contains(s)))
+                    };
+                    let own = ext::worker::own_page(&url, key);
+                    let own = own.filter(|(id, _)| on(id)).map(|(_, page)| page);
+                    let web = url.starts_with("http") && allowed_nav(&url);
+                    if self.ext_quiet(&profile)
+                        || !(web || own.is_some())
+                        || !self.may_open(&profile)
+                    {
+                        return;
+                    }
+                    let (at, mode) = (web.then_some(url.as_str()), Some(SessionMode::Existing));
+                    let r = self.b.new_tab(at, mode, sid.as_deref(), None, now_ms());
+                    if let (Some(page), Ok(tab)) = (own, &r) {
+                        self.b.set_url(tab, &page);
+                    }
+                    self.report(r);
+                    return self.finish();
+                }
+                let from = self.xt.popup.as_ref().filter(|p| p.n == n);
+                let Some(profile) = from.map(|p| p.profile.clone()) else {
+                    return;
+                };
+                if worker && self.ext_quiet(&profile) {
+                    return;
+                }
                 let Some(p) = self.xt.popup.take() else {
                     return;
                 };
                 // Its worker's key never belongs in an address.
-                let url = url
-                    .split(crate::ext::worker::MARK)
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
+                let url = ext::worker::split_key(&url).map_or(url.as_str(), |u| u.0);
                 let web = url.starts_with("http");
                 // Of the extension pages, only the popup's own ones (its settings, its dashboard).
                 let own = url.starts_with(&format!("chrome-extension://{}/", p.ext_id));
-                if allowed_nav(&url) && (web || own) {
+                if allowed_nav(url) && (web || own) {
                     let r = self.b.new_tab(
-                        web.then_some(url.as_str()),
+                        web.then_some(url),
                         Some(SessionMode::Existing),
                         Some(&p.session_id),
                         None,
                         now_ms(),
                     );
                     if let (true, Ok(tab)) = (own, &r) {
-                        self.b.set_url(tab, &url);
+                        self.b.set_url(tab, url);
                     }
                     self.report(r);
                     self.finish();
@@ -1139,6 +1308,14 @@ mod tests {
             t("blank", "about:blank"),
         ];
         assert_eq!(reload_targets(tabs, &fresh), [t("new", "https://b.test")]);
+    }
+
+    #[test]
+    fn welcome_pages_come_once() {
+        assert!(!super::known_only([].into_iter())); // nothing is added
+        assert!(!super::known_only([false].into_iter())); // the first time
+        assert!(!super::known_only([true, false].into_iter()));
+        assert!(super::known_only([true, true].into_iter()));
     }
 
     #[test]

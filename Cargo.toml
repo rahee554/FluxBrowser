@@ -1,12 +1,14 @@
 [workspace]
 members = ["apps/desktop", "crates/flux-mcp"]
-resolver = "2"
+resolver = "3"
 
 [profile.release]
 lto = "fat"
 codegen-units = 1
 opt-level = 3
 strip = true
+# No folder names of the computer that built it inside the program.
+trim-paths = "all"
 
 # Panics still name file and line, and the build folder is a fraction of the size: full debug info for every
 # dependency is several GB. For a debugger: CARGO_PROFILE_DEV_DEBUG=full.

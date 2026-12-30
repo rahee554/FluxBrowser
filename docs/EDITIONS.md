@@ -40,7 +40,7 @@ Developer Mode switch may still be planned.
 | User agent: overall, saved, per site or path | yes (Settings; OD-025) | per tab and per session | UA-1 |
 | DNS over HTTPS server of your choice (after restart) | yes (OD-025) | yes | NET-1 |
 | "Add to Flux" button in the Chrome Web Store page | yes (OD-025) | yes | EXT-10 |
-| Request interceptor (hold, change, answer requests) | no | Request rules switch; also for agents (OD-025) | DEV-5 |
+| Request interceptor (hold, change, answer requests) | no | Interceptor switch (OD-034; was Request rules); also for agents (OD-025) | DEV-5 |
 | Responsive toolbar (device mode) | no | Device mode | P3-1 (planned) |
 | Developer dock | no | Developer dock | P3-4 (planned) |
 | Network and Console | no | in WebView2's own DevTools; Flux has no panels of its own | [OD-017](decisions/OD-017-native-webview-first.md) |
@@ -82,7 +82,7 @@ Settings files stay backward compatible: new keys use `#[serde(default)]`.
 
 `FLUX_DATA_DIR` moves the data root. `FLUX_AUTOMATION=1` works only together with `FLUX_DATA_DIR` pointing at
 another folder than the normal one. That profile starts with Developer Mode and AI Agent Control on. The normal profile
-ignores it. An old `%LOCALAPPDATA%\DotlaneDev` folder is not used.
+ignores it. An old folder from the earlier two-build setup is not used.
 
 Installers and release steps: [RELEASE.md](RELEASE.md).
 

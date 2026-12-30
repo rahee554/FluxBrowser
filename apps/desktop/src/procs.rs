@@ -25,8 +25,8 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE,
+    GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_core::Interface;
 use wry::{WebView, WebViewExtWindows};
@@ -243,6 +243,72 @@ pub(crate) fn mem_mb(h: windows::Win32::Foundation::HANDLE) -> Option<f64> {
         let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         GetProcessMemoryInfo(h, &mut c, cb).ok()?;
         Some(c.WorkingSetSize as f64 / 1_048_576.0)
+    }
+}
+
+/// When the process began. With the id it names one process for good; an id alone is used again.
+fn born(h: windows::Win32::Foundation::HANDLE) -> Option<u64> {
+    let z = FILETIME::default();
+    let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+    // SAFETY: `h` is a live handle of the caller; the four locals are valid out-pointers.
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) }.ok()?;
+    Some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+}
+
+/// Engine processes that had not ended when Flux did, one `id began` per line.
+const LEFT: &str = "engine.left";
+
+/// Before Flux ends: write down which of its engine processes still run.
+pub fn note_left(root: &std::path::Path, pids: &[u32]) {
+    let line = |&pid: &u32| {
+        // SAFETY: the handle is owned here, only asked for its times, and closed once.
+        let began = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let b = born(h);
+            let _ = CloseHandle(h);
+            b?
+        };
+        Some(format!("{pid} {began}\n"))
+    };
+    let text: String = pids.iter().filter_map(line).collect();
+    if let Err(e) = std::fs::write(root.join(LEFT), text) {
+        tracing::warn!("leftover engine not noted: {e}");
+    }
+}
+
+/// A new engine that meets a half-closed one can wait for it for ever, and Flux with it. So give what the last Flux
+/// left `patience`, then end it. Only with the lock of the data folder held.
+pub fn end_left(root: &std::path::Path, patience: Duration) {
+    let file = root.join(LEFT);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&file);
+    let end = Instant::now() + patience;
+    let left = text.lines().filter_map(|l| {
+        let (pid, began) = l.split_once(' ')?;
+        Some((pid.parse::<u32>().ok()?, began.parse::<u64>().ok()?))
+    });
+    for (pid, began) in left {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+        // SAFETY: the handle is owned here and closed once. It keeps naming the same process, and that one is only
+        // ended if it began when the noted one did.
+        unsafe {
+            let Ok(h) = OpenProcess(access, false, pid) else {
+                continue; // it has ended
+            };
+            if born(h) == Some(began) {
+                let ms = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+                if WaitForSingleObject(h, ms).0 != 0 {
+                    let r = TerminateProcess(h, 1);
+                    WaitForSingleObject(h, 3000);
+                    tracing::warn!(
+                        "an engine process of the last run is still there; told to end: {r:?}"
+                    );
+                }
+            }
+            let _ = CloseHandle(h);
+        }
     }
 }
 
@@ -526,10 +592,10 @@ pub fn query(
         Rc::new(move || {
             let mut l = left.borrow_mut();
             l.0 = l.0.saturating_sub(1);
-            if l.0 == 0 {
-                if let Some(d) = done.borrow_mut().take() {
-                    d(std::mem::take(&mut l.1));
-                }
+            if l.0 == 0
+                && let Some(d) = done.borrow_mut().take()
+            {
+                d(std::mem::take(&mut l.1));
             }
         })
     };
@@ -546,10 +612,10 @@ pub fn query(
                 .and_then(|e| {
                     e.GetProcessExtendedInfos(&GetProcessExtendedInfosCompletedHandler::create(
                         Box::new(move |hr, coll| {
-                            if let (Ok(()), Some(c)) = (hr, coll) {
-                                if let Ok(v) = read_infos(&c, &frames2) {
-                                    left2.borrow_mut().1.extend(v);
-                                }
+                            if let (Ok(()), Some(c)) = (hr, coll)
+                                && let Ok(v) = read_infos(&c, &frames2)
+                            {
+                                left2.borrow_mut().1.extend(v);
                             }
                             fin();
                             Ok(())
@@ -570,61 +636,61 @@ unsafe fn read_infos(
     c: &ICoreWebView2ProcessExtendedInfoCollection,
     tab_frames: &[(String, u32)],
 ) -> windows_core::Result<Vec<ProcInfo>> {
-    let mut out = vec![];
-    let mut n = 0u32;
-    c.Count(&mut n)?;
-    for i in 0..n {
-        let e = c.GetValueAtIndex(i)?;
-        let pi = e.ProcessInfo()?;
-        let (mut pid, mut kind) = (0i32, COREWEBVIEW2_PROCESS_KIND(0));
-        pi.ProcessId(&mut pid)?;
-        pi.Kind(&mut kind)?;
-        let mut info = ProcInfo {
-            pid: pid as u32,
-            kind: kind.0,
-            ..Default::default()
-        };
-        // The collection must outlive its iterator (WebView2 does not ref-count it for us).
-        let fr = e.AssociatedFrameInfos();
-        if let Ok(it) = fr
-            .as_ref()
-            .map_err(|e| e.clone())
-            .and_then(|f| f.GetIterator())
-        {
-            loop {
-                let mut has = windows_core::BOOL(0);
-                if it.HasCurrent(&mut has).is_err() || !has.as_bool() {
-                    break;
-                }
-                if let Ok(fi) = it.GetCurrent() {
-                    let mut s = windows::core::PWSTR::null();
-                    if fi.Source(&mut s).is_ok() {
-                        let src = take_pwstr(s);
-                        info.chrome |= is_chrome_origin(&src);
-                        info.ext |= src.starts_with("chrome-extension://");
+    unsafe {
+        let mut out = vec![];
+        let mut n = 0u32;
+        c.Count(&mut n)?;
+        for i in 0..n {
+            let e = c.GetValueAtIndex(i)?;
+            let pi = e.ProcessInfo()?;
+            let (mut pid, mut kind) = (0i32, COREWEBVIEW2_PROCESS_KIND(0));
+            pi.ProcessId(&mut pid)?;
+            pi.Kind(&mut kind)?;
+            let mut info = ProcInfo {
+                pid: pid as u32,
+                kind: kind.0,
+                ..Default::default()
+            };
+            // The collection must outlive its iterator (WebView2 does not ref-count it for us).
+            let fr = e.AssociatedFrameInfos();
+            if let Ok(it) = fr
+                .as_ref()
+                .map_err(|e| e.clone())
+                .and_then(|f| f.GetIterator())
+            {
+                loop {
+                    let mut has = windows_core::BOOL(0);
+                    if it.HasCurrent(&mut has).is_err() || !has.as_bool() {
+                        break;
                     }
-                    let mut fid = 0u32;
-                    if fi
-                        .cast::<ICoreWebView2FrameInfo2>()
-                        .and_then(|f2| f2.FrameId(&mut fid))
-                        .is_ok()
-                    {
-                        if let Some((t, _)) = tab_frames.iter().find(|(_, f)| *f == fid) {
-                            if !info.tabs.contains(t) {
-                                info.tabs.push(t.clone());
-                            }
+                    if let Ok(fi) = it.GetCurrent() {
+                        let mut s = windows::core::PWSTR::null();
+                        if fi.Source(&mut s).is_ok() {
+                            let src = take_pwstr(s);
+                            info.chrome |= is_chrome_origin(&src);
+                            info.ext |= src.starts_with("chrome-extension://");
+                        }
+                        let mut fid = 0u32;
+                        if fi
+                            .cast::<ICoreWebView2FrameInfo2>()
+                            .and_then(|f2| f2.FrameId(&mut fid))
+                            .is_ok()
+                            && let Some((t, _)) = tab_frames.iter().find(|(_, f)| *f == fid)
+                            && !info.tabs.contains(t)
+                        {
+                            info.tabs.push(t.clone());
                         }
                     }
-                }
-                let mut more = windows_core::BOOL(0);
-                if it.MoveNext(&mut more).is_err() {
-                    break;
+                    let mut more = windows_core::BOOL(0);
+                    if it.MoveNext(&mut more).is_err() {
+                        break;
+                    }
                 }
             }
+            out.push(info);
         }
-        out.push(info);
+        Ok(out)
     }
-    Ok(out)
 }
 
 /// Main frame id of a page view (ICoreWebView2_20), if the runtime has it.
@@ -642,6 +708,31 @@ pub fn main_frame_id(view: &WebView) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the very process that was noted is ended, never another one that got its number.
+    #[test]
+    fn a_left_engine_is_ended_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("flux-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let patience = Duration::from_millis(200);
+        end_left(&dir, patience); // nothing noted
+        note_left(&dir, &[c.id()]);
+        let noted = std::fs::read_to_string(dir.join(LEFT)).unwrap();
+        std::fs::write(dir.join(LEFT), format!("{} 7\nnonsense\n", c.id())).unwrap();
+        end_left(&dir, patience);
+        assert!(c.try_wait().unwrap().is_none(), "another process");
+        std::fs::write(dir.join(LEFT), noted).unwrap();
+        end_left(&dir, patience);
+        let ended = c.try_wait().unwrap().is_some();
+        let _ = c.kill();
+        assert!(ended && !dir.join(LEFT).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn unique_name_never_overwrites() {

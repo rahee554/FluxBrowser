@@ -33,10 +33,10 @@ pub struct NetState {
     pub agent: super::agentcmd::Agents,
 }
 
-/// Boot state of one view. `gen` ties chain callbacks to the view they were started for, so a
+/// Boot state of one view. `epoch` ties chain callbacks to the view they were started for, so a
 /// destroyed/recreated view never gets driven by a stale chain.
 struct Boot {
-    gen: u64,
+    epoch: u64,
     /// URL to load once setup is done (None: the tab itself is about:blank).
     url: Option<String>,
     deadline: Instant,
@@ -59,8 +59,8 @@ impl NetState {
         self.boot.get(tab).is_some_and(|b| b.url.is_some())
     }
 
-    fn alive(&self, tab: &str, gen: u64) -> bool {
-        self.boot.get(tab).is_some_and(|b| b.gen == gen)
+    fn alive(&self, tab: &str, epoch: u64) -> bool {
+        self.boot.get(tab).is_some_and(|b| b.epoch == epoch)
     }
 
     pub fn boot_due(&self) -> Option<Instant> {
@@ -148,25 +148,25 @@ impl App {
 
     /// Run CDP calls one after another (each awaited, errors only logged); then finish the boot.
     /// Bails as soon as the view this chain was started for is gone or replaced.
-    fn cdp_chain(&mut self, tab: String, gen: u64, mut steps: VecDeque<(String, Value)>) {
-        if !self.net.alive(&tab, gen) {
+    fn cdp_chain(&mut self, tab: String, epoch: u64, mut steps: VecDeque<(String, Value)>) {
+        if !self.net.alive(&tab, epoch) {
             return;
         }
         let Some((m, p)) = steps.pop_front() else {
-            return self.boot_finish(&tab, gen);
+            return self.boot_finish(&tab, epoch);
         };
         let t = tab.clone();
         self.cdp(&tab, &m.clone(), p, move |app, r| {
             if r.is_err() {
                 tracing::debug!("cdp {m} failed");
             }
-            app.cdp_chain(t, gen, steps);
+            app.cdp_chain(t, epoch, steps);
         });
     }
 
     /// Setup done (or deadline hit): load the real URL and release parked evals.
-    fn boot_finish(&mut self, tab: &str, gen: u64) {
-        if !self.net.alive(tab, gen) {
+    fn boot_finish(&mut self, tab: &str, epoch: u64) {
+        if !self.net.alive(tab, epoch) {
             return;
         }
         match self.net.boot.remove(tab).and_then(|b| b.url) {
@@ -191,7 +191,7 @@ impl App {
             .boot
             .iter()
             .filter(|(_, b)| b.deadline <= now)
-            .map(|(t, b)| (t.clone(), b.gen))
+            .map(|(t, b)| (t.clone(), b.epoch))
             .collect();
         for (t, g) in late {
             tracing::warn!("tab {t}: CDP setup timed out, loading anyway");
@@ -237,24 +237,24 @@ impl App {
             steps.extend(self.net_steps(&id, true));
             if steps.is_empty() {
                 // Public path (Developer Mode off, no global UA): nothing to apply, load straight away.
-                if url != crate::browser::BLANK {
-                    if let Some(v) = self.views.get(&id) {
-                        let _ = v.load_url(&url);
-                    }
+                if url != crate::browser::BLANK
+                    && let Some(v) = self.views.get(&id)
+                {
+                    let _ = v.load_url(&url);
                 }
                 continue;
             }
             self.net.next_gen += 1;
-            let gen = self.net.next_gen;
+            let epoch = self.net.next_gen;
             self.net.boot.insert(
                 id.clone(),
                 Boot {
-                    gen,
+                    epoch,
                     url: (url != crate::browser::BLANK).then_some(url),
                     deadline: Instant::now() + BOOT_DEADLINE,
                 },
             );
-            self.cdp_chain(id, gen, steps);
+            self.cdp_chain(id, epoch, steps);
         }
     }
 
@@ -460,11 +460,14 @@ impl App {
         let dev = self.b.settings.developer_mode;
         if !dev {
             self.net.conds.clear();
+        }
+        // Nothing left that could show a capture: none goes on.
+        if !dev || (!eff.interceptor && !eff.network_console_panels) {
             for t in self.net.tabs.values_mut() {
                 t.capture = false;
             }
         }
-        if !eff.request_rules {
+        if !eff.interceptor {
             self.intercept_off_all(true);
             self.net.icpt.forget_all();
         } else if !eff.dock {
@@ -602,7 +605,7 @@ impl App {
                     .map(|p| json!({"urlPattern": p, "requestStage": stage})),
             );
         }
-        if self.b.settings.effective().request_rules {
+        if self.b.settings.effective().interceptor {
             pats.extend(self.net.icpt.patterns(tab));
         }
         if pats.is_empty() {
@@ -892,7 +895,12 @@ impl App {
         if on && self.is_private_tab(tab) {
             return self.toast("error", "Network capture is unavailable in private windows");
         }
-        self.net.tabs.entry(tab.into()).or_default().capture = on;
+        let t = self.net.tabs.entry(tab.into()).or_default();
+        t.capture = on;
+        if on {
+            t.again();
+            self.net.due = Some(Instant::now());
+        }
         if self.views.get(tab).is_some() {
             self.net_apply(tab, false);
         }
@@ -955,8 +963,11 @@ impl App {
         secrets: bool,
         agent: bool,
     ) -> Result<std::path::PathBuf, String> {
-        if self.is_private_tab(tab) {
-            return Err("Network data of private windows can't be exported".into());
+        // Nothing of the secret workspace goes to disk; looking at it live stays possible.
+        if self.is_private_tab(tab) || self.is_secret(tab) {
+            return Err(
+                "Network data of private windows and the Secret profile can't be exported".into(),
+            );
         }
         let tn = self
             .net
@@ -1105,6 +1116,13 @@ impl App {
                 Ok(p) => self.toast("info", &format!("HAR saved: {}", p.display())),
                 Err(e) => self.toast("error", &e),
             },
+            Cmd::NetExport {
+                id,
+                req_ids,
+                format,
+                bodies,
+                secrets,
+            } => self.net_export(&id, &req_ids, format, bodies, secrets),
             Cmd::NetReplay { id, req_id } => {
                 if self.is_private_tab(&id) {
                     return self.toast("error", "Replay is unavailable in private windows");
@@ -1293,11 +1311,10 @@ impl App {
             Net::CookiesList { .. } | Net::CookieSet { .. } | Net::CookieDelete { .. } => {
                 (!d.cookie_tools).then_some("Cookie tools")
             }
-            Net::RuleList {} | Net::RuleAdd { .. } | Net::Intercept { .. } => {
-                (!d.request_rules).then_some("Request rules")
-            }
+            Net::RuleList {} | Net::RuleAdd { .. } => (!d.request_rules).then_some("Request rules"),
+            Net::Intercept { .. } => (!d.interceptor).then_some("Interceptor and requests"),
             Net::List { .. } | Net::Get { .. } | Net::ExportHar { .. } => {
-                (!d.network_console_panels).then_some("Network tools")
+                (!d.network_console_panels && !d.interceptor).then_some("Network tools")
             }
             _ => None,
         };
@@ -1505,8 +1522,8 @@ mod tests {
     #[test]
     fn stale_generation_is_not_alive() {
         let mut n = NetState::default();
-        let boot = |gen, url: Option<&str>| Boot {
-            gen,
+        let boot = |epoch, url: Option<&str>| Boot {
+            epoch,
             url: url.map(String::from),
             deadline: Instant::now(),
         };

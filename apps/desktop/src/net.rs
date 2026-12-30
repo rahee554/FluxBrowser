@@ -275,10 +275,10 @@ impl TabNet {
                         rec.e.blocked_by_rule = Some(rule);
                     }
                 }
-                if self.recs.len() >= RING {
-                    if let Some(old) = self.recs.pop_front() {
-                        self.dirty.remove(&old.e.req_id);
-                    }
+                if self.recs.len() >= RING
+                    && let Some(old) = self.recs.pop_front()
+                {
+                    self.dirty.remove(&old.e.req_id);
                 }
                 self.dirty.insert(id.into());
                 self.recs.push_back(rec);
@@ -348,6 +348,11 @@ impl TabNet {
     pub fn list(&self, f: &Filter, limit: usize) -> Vec<&Rec> {
         let m: Vec<&Rec> = self.recs.iter().filter(|r| f.matches(&r.e)).collect();
         m[m.len().saturating_sub(limit)..].to_vec()
+    }
+
+    /// Report everything once more, for a list that starts now.
+    pub fn again(&mut self) {
+        self.dirty = self.recs.iter().map(|r| r.e.req_id.clone()).collect();
     }
 
     pub fn all(&self) -> Vec<&Rec> {
@@ -513,25 +518,25 @@ fn level(t: &str) -> String {
 impl Filter {
     pub fn matches(&self, e: &NetEntry) -> bool {
         let lc = |s: &str| s.to_ascii_lowercase();
-        if let Some(t) = self.text.as_deref().filter(|t| !t.is_empty()) {
-            if !lc(&e.url).contains(&lc(t)) {
-                return false;
-            }
+        if let Some(t) = self.text.as_deref().filter(|t| !t.is_empty())
+            && !lc(&e.url).contains(&lc(t))
+        {
+            return false;
         }
-        if let Some(t) = &self.rtype {
-            if lc(t) != e.rtype {
-                return false;
-            }
+        if let Some(t) = &self.rtype
+            && lc(t) != e.rtype
+        {
+            return false;
         }
-        if let Some(d) = &self.domain {
-            if !lc(host_of(&e.url)).contains(&lc(d)) {
-                return false;
-            }
+        if let Some(d) = &self.domain
+            && !lc(host_of(&e.url)).contains(&lc(d))
+        {
+            return false;
         }
-        if let Some(m) = &self.method {
-            if !m.eq_ignore_ascii_case(&e.method) {
-                return false;
-            }
+        if let Some(m) = &self.method
+            && !m.eq_ignore_ascii_case(&e.method)
+        {
+            return false;
         }
         match self.status.as_deref().map(lc).as_deref() {
             None | Some("") => true,
@@ -803,12 +808,29 @@ pub fn is_secret(name: &str) -> bool {
     SECRET_HEADERS.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// For files that are saved without secrets: also any header whose name suggests a key.
+pub fn is_secret_saved(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    is_secret(name)
+        || ["token", "key", "secret", "auth", "session", "csrf"]
+            .iter()
+            .any(|w| n.contains(w))
+}
+
 pub fn redact(h: &Headers) -> Headers {
+    redact_by(h, is_secret)
+}
+
+pub fn redact_saved(h: &Headers) -> Headers {
+    redact_by(h, is_secret_saved)
+}
+
+fn redact_by(h: &Headers, secret: fn(&str) -> bool) -> Headers {
     h.iter()
         .map(|(k, v)| {
             (
                 k.clone(),
-                if is_secret(k) {
+                if secret(k) {
                     "[redacted]".into()
                 } else {
                     v.clone()
@@ -1039,10 +1061,10 @@ pub fn cap_body(body: &str, base64: bool) -> (String, bool) {
 
 // ---------------- device emulation + User-Agent precedence ----------------
 
-const UA_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
-const UA_IPAD: &str = "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
-const UA_PIXEL: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
-const UA_GALAXY: &str = "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+const UA_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1";
+const UA_IPAD: &str = "Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1";
+const UA_PIXEL: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const UA_GALAXY: &str = "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 
 /// (id, width, height, device scale factor, mobile, UA) in portrait.
 type Preset = (&'static str, u32, u32, f64, bool, Option<&'static str>);
@@ -1089,7 +1111,7 @@ pub fn resolve_emulation(
                 height: h,
                 device_scale_factor: dpr,
                 mobile,
-                user_agent: ua.map(String::from),
+                user_agent: ua.map(|x| crate::ua::renew(x, 0).unwrap_or_else(|| x.into())),
                 landscape: false,
             }
         }

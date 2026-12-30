@@ -1,3 +1,7 @@
+<script lang="ts" module>
+  const kept = $state({ hold: false }); // while the dock shows something else
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import type { HeldEdit, HeldItem, InterceptReq, NetRuleAction, PastItem, Tab } from "./types";
@@ -5,13 +9,18 @@
   import { icpt, makeRule } from "./dock.net.svelte";
   import { send } from "./ipc.svelte";
   import Icon from "./Icon.svelte";
+  import RequestsPanel from "./RequestsPanel.svelte";
 
-  // Requests of this tab stop here until the user lets each one go, changes it, answers it, or drops it. What went through stays in a list: to look at,
-  // to send again with changes, or to make a lasting rule of. (Plain watching is the job of the Network tab in DevTools.)
+  // Two ways to look at the requests of a tab: watch them go by (RequestsPanel), or hold them.
+  // Held requests stop here until the user lets each one go, changes it, answers it, or drops it. What went through stays in a list: to look at,
+  // to send again with changes, or to make a lasting rule of.
   let { tab }: { tab: Tab } = $props();
   const id = untrack(() => tab.id); // one panel per tab
   const w = $derived(icpt.tabs[id]);
   const on = $derived(tab.net_held != null);
+  const hold = $derived(on || kept.hold);
+  /** Nothing may stay behind that holds the page. */
+  const mode = (h: boolean) => { kept.hold = h; if (!h && on) ask({ action: "off" }); };
   const items = $derived(w?.items ?? []), log = $derived(w?.log ?? []);
   const ask = (req: InterceptReq) => send({ cmd: "net_intercept", id, req });
   ask({ action: "list" });
@@ -83,8 +92,12 @@
   }
 </script>
 
+<div class="mode"><div class="seg" role="radiogroup" aria-label="What to do with requests"><button role="radio" aria-checked={!hold} onclick={() => mode(false)}>Watch</button><button role="radio" aria-checked={hold} onclick={() => mode(true)}>Hold</button></div>
+  <span class="truncate" role="status" class:wait={on && items.length > 0}>{!hold ? "The page works as always" : on && items.length ? "The page waits until you let these go" : on ? "The next request stops here" : "Each request stops until you let it go"}</span></div>
+
+{#if !hold}<RequestsPanel {tab} />{:else}
 <form class="bar" onsubmit={(e) => { e.preventDefault(); start(); }}>
-  <button type="button" class="btn" class:primary={!on} onclick={() => (on ? ask({ action: "off" }) : start())}><Icon name={on ? "pause" : "play"} size={13} /> {on ? "Stop" : "Start intercepting"}</button>
+  <button type="button" class="btn" class:primary={!on} onclick={() => (on ? ask({ action: "off" }) : start())}><Icon name={on ? "pause" : "play"} size={13} /> {on ? "Stop holding" : "Hold requests"}</button>
   <input class="field mono" bind:value={pattern} placeholder="Every address, or a pattern: *api.example.com/*" aria-label="Address pattern" spellcheck="false" onchange={again} />
   <label class="chk"><input type="checkbox" bind:checked={responses} onchange={again} />Answers too</label>
   <label class="chk"><input type="checkbox" bind:checked={all} onchange={again} />Images, styles and scripts too</label>
@@ -138,11 +151,12 @@
 {:else}
   <div class="none">
     {#if on}<p><b>Waiting for the next request</b></p><p>Use the page. Each {all ? "request" : "page or data request"} that matches stops here first.</p>
-    {:else}<p><b>Stop requests before they leave</b></p><p>Read them, change address, headers or body, answer them yourself, or drop them. Only this tab is affected.</p>{/if}
+    {:else}<p><b>Stop requests before they leave</b></p><p>Read them, change address, headers or body, answer them yourself, or drop them. The page waits meanwhile, so a chat or a form seems to hang until you press Continue. Only this tab is affected.</p>{/if}
   </div>
-{/if}
+{/if}{/if}
 
 <style>
+  .mode { display: flex; align-items: center; gap: 10px; padding: 6px 10px 0; font-size: 12px; color: var(--text-muted); flex: none; } .mode .wait { color: var(--warn); font-weight: 500; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex: none; }
   .bar .btn { display: flex; align-items: center; gap: 6px; } .bar .field { flex: 1 1 200px; width: auto; min-width: 120px; }
   .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }

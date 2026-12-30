@@ -1,9 +1,10 @@
 import { app, activeTab, newTab, visibleTabs, openSettings } from "./store.svelte";
 import { send } from "./ipc.svelte";
-import { ui, toggleSidebar, closeMenu } from "./ui.svelte";
+import { ui, toggleSidebar, closeMenu, menuAt } from "./ui.svelte";
 import { toggleDock } from "./dock.svelte";
 import { dev, feat } from "./edition";
-import { secretProfile } from "./profiles.svelte";
+import { goProfile, isLocked, profileMenu, secretProfile } from "./profiles.svelte";
+import { flip } from "./flip";
 import type { DeveloperSettings } from "./types";
 import { closeWithUndo, groupNow, newGroupDialog } from "./actions";
 
@@ -45,6 +46,7 @@ function cycleFocus() {
   else ui.focusAddress++;
 }
 const openMainMenu = () => document.querySelector<HTMLElement>("#main-menu")?.click();
+const openProfiles = () => { const at = document.querySelector("#profile-menu, #main-menu"); if (at) menuAt(at, profileMenu()); };
 const notWeb = (id: string) => !/^https?:/i.test(app.s.tabs.find((t) => t.id === id)?.url ?? "");
 
 /** The zoom panel shows the new size for a moment. */
@@ -57,8 +59,10 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "new_same", label: "New tab in the same session", group: "Tabs", dev: "isolated_accounts", keys: ["Ctrl+Shift+S"], run: () => { const t = act(); if (t) send({ cmd: "new_tab", mode: "shared", session_id: t.session_id }); else newTab(); } },
   { id: "close_tab", label: "Close tab", group: "Tabs", keys: ["Ctrl+W", "Ctrl+F4"], run: withTab((id) => closeWithUndo([id])) },
   { id: "reopen_closed", label: "Reopen closed tab", group: "Tabs", keys: ["Ctrl+Shift+T"], run: () => send({ cmd: "reopen_closed" }) },
-  { id: "next_tab", label: "Next tab", group: "Tabs", keys: ["Ctrl+Tab", "Ctrl+PageDown"], run: () => step(1) },
-  { id: "prev_tab", label: "Previous tab", group: "Tabs", keys: ["Ctrl+Shift+Tab", "Ctrl+PageUp"], run: () => step(-1) },
+  { id: "next_tab", label: "Next tab", group: "Tabs", keys: ["Ctrl+PageDown"], run: () => step(1) },
+  { id: "flip_next", label: "Switch between tabs (hold Ctrl to see them)", group: "Tabs", keys: ["Ctrl+Tab"], run: () => flip(1) },
+  { id: "flip_prev", label: "The same, backwards", group: "Tabs", keys: ["Ctrl+Shift+Tab"], run: () => flip(-1) },
+  { id: "prev_tab", label: "Previous tab", group: "Tabs", keys: ["Ctrl+PageUp"], run: () => step(-1) },
   { id: "tab_1", label: "Go to tab 1 to 8", group: "Tabs", keys: ["Ctrl+1"], run: () => nth(1) },
   { id: "tab_9", label: "Go to the last tab", group: "Tabs", keys: ["Ctrl+9"], run: () => nth(9) },
   { id: "search_tabs", label: "Search tabs", group: "Tabs", keys: ["Ctrl+Shift+A"], run: () => (ui.switcher = true) },
@@ -92,7 +96,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "history", label: "History", group: "Library", keys: ["Ctrl+H"], run: () => (ui.library = ui.library === "history" ? null : "history") },
   { id: "downloads", label: "Downloads", group: "Library", keys: ["Ctrl+J"], run: () => (ui.downloads = !ui.downloads) },
   { id: "clear_data", label: "Clear browsing data", group: "Library", keys: ["Ctrl+Shift+Delete"], run: () => (ui.clearData = true) },
-  { id: "lock_profile", label: "Lock the secret profile", group: "Browser", keys: ["Ctrl+Shift+L"], run: () => send({ cmd: "profile_lock" }) },
+  { id: "profiles", label: "Switch profile", group: "Browser", keys: ["Ctrl+Shift+U"], run: openProfiles },
+  { id: "lock_profile", label: "Open the secret profile, or lock it", group: "Browser", keys: ["Ctrl+Shift+L"], run: () => { const p = secretProfile(); if (p && isLocked(p)) goProfile(p); else send({ cmd: "profile_lock" }); } },
   { id: "fullscreen", label: "Full screen", group: "Browser", keys: ["F11"], run: () => send({ cmd: "toggle_fullscreen" }) },
   { id: "menu", label: "Main menu", group: "Browser", keys: ["Alt+F"], run: openMainMenu },
   { id: "settings", label: "Settings", group: "Browser", keys: ["Ctrl+,"], run: () => openSettings() },

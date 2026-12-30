@@ -570,16 +570,17 @@ impl App {
             self.devtools_close(id);
             self.net_forget_tab(id);
             let live = self.b.tab(id).filter(|t| t.state.is_live());
-            if let (Some(t), Some(v)) = (live, self.views.get(id)) {
-                if !t.muted && platform::set_muted(v, true).is_ok() {
-                    self.lock.muted.insert(id.clone());
-                }
+            if let (Some(t), Some(v)) = (live, self.views.get(id))
+                && !t.muted
+                && platform::set_muted(v, true).is_ok()
+            {
+                self.lock.muted.insert(id.clone());
             }
         }
         self.find.take_if(|f| ids.contains(&f.0));
         let profile = self.b.secret().map(|s| s.profile.clone());
         self.perm_views.retain(|v| Some(&v.0) != profile.as_ref());
-        self.ext_close_popup();
+        self.ext_views_lost();
         crate::assets::set_behind(vec![]);
         crate::assets::set_shot(vec![]);
         if let Some(s) = self.b.secret().map(|s| s.id.clone()) {

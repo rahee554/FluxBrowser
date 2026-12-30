@@ -46,11 +46,14 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (0x54, true, true, false) => "reopen_closed",   // Ctrl+Shift+T
         (0x57 | 0x73, true, false, false) => "close_tab", // Ctrl+W, Ctrl+F4
         (0x57, true, true, false) => "close_window",    // Ctrl+Shift+W
-        (0x09 | 0x22, true, false, false) => "next_tab", // Ctrl+Tab, Ctrl+PageDown
-        (0x09, true, true, false) | (0x21, true, false, false) => "prev_tab", // Ctrl+Shift+Tab, Ctrl+PageUp
-        (k @ 0x31..=0x39, true, false, false) => TABS[(k - 0x31) as usize],   // Ctrl+1..9
+        (0x09, true, false, false) => "flip_next",      // Ctrl+Tab
+        (0x09, true, true, false) => "flip_prev",       // Ctrl+Shift+Tab
+        (0x22, true, false, false) => "next_tab",       // Ctrl+PageDown
+        (0x21, true, false, false) => "prev_tab",       // Ctrl+PageUp
+        (k @ 0x31..=0x39, true, false, false) => TABS[(k - 0x31) as usize], // Ctrl+1..9
         (k @ 0x61..=0x69, true, false, false) => TABS[(k - 0x61) as usize], // the same on the number pad
         (0x4E, true, true, false) => "new_temp",                            // Ctrl+Shift+N
+        (0x55, true, true, false) => "profiles",                            // Ctrl+Shift+U
         (0x4C, true, true, false) => "lock_profile",                        // Ctrl+Shift+L
         (0x53, true, true, false) => "new_same",                            // Ctrl+Shift+S
         (0x4B, true, true, false) => "duplicate",                           // Ctrl+Shift+K
@@ -132,6 +135,28 @@ fn down(vk: i32) -> bool {
     unsafe { GetKeyState(vk) < 0 }
 }
 
+/// Ctrl+Tab ends when Ctrl is let go, wherever the keyboard is by then: the page, the interface or another window. So
+/// the key itself is asked, by one thread that lives as long as the key is down.
+fn when_ctrl_is_up(proxy: &EventLoopProxy<Ev>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WAITS: AtomicBool = AtomicBool::new(false);
+    if WAITS.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        // SAFETY: GetAsyncKeyState takes no pointers and has no preconditions; it reads one key of the keyboard.
+        let held = || unsafe {
+            windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
+        };
+        while held() {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        WAITS.store(false, Ordering::Release);
+        let _ = p.send_event(Ev::Shortcut("flip_done"));
+    });
+}
+
 /// Browser shortcuts for one view. The chrome and the pages share this, so a key does the same thing
 /// wherever the focus is. A key handled here never reaches the document.
 fn hook_keys(
@@ -175,6 +200,9 @@ fn hook_keys(
                 if let Some(a) = map_shortcut(vk, ctrl, shift, alt) {
                     args.SetHandled(true)?;
                     let _ = proxy.send_event(Ev::Shortcut(a));
+                    if a.starts_with("flip_") {
+                        when_ctrl_is_up(&proxy);
+                    }
                 }
                 Ok(())
             })),
@@ -298,16 +326,16 @@ pub fn hook_page(
             let (p, t) = (proxy, tab);
             wv15.add_FaviconChanged(
                 &FaviconChangedEventHandler::create(Box::new(move |wv, _| {
-                    if let Some(wv) = wv {
-                        if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
-                            let mut s = windows::core::PWSTR::null();
-                            wv15.FaviconUri(&mut s)?;
-                            let u = take_pwstr(s);
-                            let _ = p.send_event(Ev::Favicon(
-                                t.clone(),
-                                if u.is_empty() { None } else { Some(u) },
-                            ));
-                        }
+                    if let Some(wv) = wv
+                        && let Ok(wv15) = wv.cast::<ICoreWebView2_15>()
+                    {
+                        let mut s = windows::core::PWSTR::null();
+                        wv15.FaviconUri(&mut s)?;
+                        let u = take_pwstr(s);
+                        let _ = p.send_event(Ev::Favicon(
+                            t.clone(),
+                            if u.is_empty() { None } else { Some(u) },
+                        ));
                     }
                     Ok(())
                 })),
@@ -332,7 +360,8 @@ fn hook_ext_pages(wv: &ICoreWebView2, tab: &str, proxy: &EventLoopProxy<Ev>) {
                 let Some(a) = a else { return Ok(()) };
                 let url = pwstr(|s| a.Uri(s));
                 // With a key it came from a worker: `Ev::NewWindow` handles it.
-                if !url.starts_with("chrome-extension://") || url.contains(crate::ext::worker::MARK)
+                if !url.starts_with("chrome-extension://")
+                    || crate::ext::worker::split_key(&url).is_some()
                 {
                     return Ok(());
                 }
@@ -458,10 +487,10 @@ fn hook_loads(
                         let _ = p1.send_event(Ev::Kept(t1.clone(), url));
                         return Ok(());
                     }
-                    if let Some(wv) = wv {
-                        if let Err(e) = crate::ua::starting(&wv, &t1, &url) {
-                            tracing::warn!("user agent not set: {e}");
-                        }
+                    if let Some(wv) = wv
+                        && let Err(e) = crate::ua::starting(&wv, &t1, &url)
+                    {
+                        tracing::warn!("user agent not set: {e}");
                     }
                     l1.set(id);
                     // The user expects the spinner now. The end of the load comes from below, which knows whether it
@@ -1543,16 +1572,18 @@ unsafe extern "system" fn edge_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if msg == WM_NCCALCSIZE && w.0 != 0 && !IsZoomed(hwnd).as_bool() {
-        // Let Windows compute the (invisible) resize borders on left/right/bottom, but keep the
-        // original top so content reaches the very top edge. Maximized falls through to tao's work-area fit.
-        let p = l.0 as *mut NCCALCSIZE_PARAMS;
-        let top = (*p).rgrc[0].top;
-        let r = DefWindowProcW(hwnd, msg, w, l);
-        (*p).rgrc[0].top = top;
-        return r;
+    unsafe {
+        if msg == WM_NCCALCSIZE && w.0 != 0 && !IsZoomed(hwnd).as_bool() {
+            // Let Windows compute the (invisible) resize borders on left/right/bottom, but keep the
+            // original top so content reaches the very top edge. Maximized falls through to tao's work-area fit.
+            let p = l.0 as *mut NCCALCSIZE_PARAMS;
+            let top = (*p).rgrc[0].top;
+            let r = DefWindowProcW(hwnd, msg, w, l);
+            (*p).rgrc[0].top = top;
+            return r;
+        }
+        DefSubclassProc(hwnd, msg, w, l)
     }
-    DefSubclassProc(hwnd, msg, w, l)
 }
 
 /// Frameless windows: keep the thick frame's invisible side/bottom resize borders, content flush at the top.
@@ -1746,8 +1777,9 @@ mod tests {
         is(cs(0x54), "reopen_closed");
         is(c(0x57), "close_tab");
         is(c(0x73), "close_tab");
-        is(c(0x09), "next_tab");
-        is(cs(0x09), "prev_tab");
+        is(c(0x09), "flip_next");
+        is(cs(0x09), "flip_prev");
+        is(cs(0x55), "profiles");
         is(c(0x22), "next_tab");
         is(c(0x21), "prev_tab");
         is(c(0x31), "tab_1");

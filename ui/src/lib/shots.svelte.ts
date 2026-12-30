@@ -8,12 +8,12 @@ export const shots = $state<Record<string, { url: string; src: string }>>({});
 export const mem = $state<Record<string, { mb: number; tabs: number }>>({});
 export const shotOf = (t: Tab) => (t.locked ? undefined : shots[t.id]?.url === t.url ? shots[t.id].src : t.thumb);
 
-let at = 0;
-/** Take a new picture of the page in front, but not over and over. */
+let at = 0, of = "";
+/** Take a new picture of the page in front, but not of the same one over and over. */
 export function askShot() {
   const t = activeTab(app.s);
-  if (!t || isChromePage(t.url) || t.state !== "active" || t.error || document.hidden || Date.now() - at < 1500) return;
-  at = Date.now();
+  if (!t || isChromePage(t.url) || t.state !== "active" || t.error || document.hidden || (of === t.id + t.url && Date.now() - at < 1500)) return;
+  at = Date.now(); of = t.id + t.url;
   send({ cmd: "tab_shot" });
 }
 export async function onShot(id: string, rev: number) {

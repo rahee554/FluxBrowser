@@ -851,10 +851,10 @@ impl App {
             return reply(&tx, json!({"ok": true}));
         }
         let (mut tab, mut what) = (Some(tab), what);
-        if tab.as_deref().is_none_or(|t| self.b.tab(t).is_none()) {
-            if let Some(s) = tab.take().and_then(|s| self.b.session(&s)) {
-                what = format!("{what} (session {})", s.name);
-            }
+        if tab.as_deref().is_none_or(|t| self.b.tab(t).is_none())
+            && let Some(s) = tab.take().and_then(|s| self.b.session(&s))
+        {
+            what = format!("{what} (session {})", s.name);
         }
         let host = tab.as_deref().map(|t| name_of(&self.shown(t)).to_string());
         let host = host.unwrap_or_default();

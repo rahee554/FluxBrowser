@@ -11,7 +11,7 @@
   import Icon from "./Icon.svelte";
   import { shows } from "./edition";
   import { secretOf } from "./profiles.svelte";
-  import { UA_GROUPS } from "./uas";
+  import { uaGroups } from "./uas";
   import ZoomButton from "./ZoomButton.svelte";
   import { progress } from "./downloads";
   import { urlDrag, safeDrop } from "./drop";
@@ -74,7 +74,7 @@
       send({ cmd: "reload", id });
     } });
     return [row("Normal"), { sep: true }, ...(own.length ? [...own.map((x) => row(x.name, x.ua)), { sep: true }] : []),
-      ...UA_GROUPS.map((g): MenuItem => ({ label: g.name, sub: g.list.map((x) => row(x.label, x.ua)) })), { sep: true }, { label: "All sites…", icon: "gear", run: () => openSettings("Privacy and security") }];
+      ...uaGroups().map((g): MenuItem => ({ label: g.name, sub: g.list.map((x) => row(x.label, x.ua)) })), { sep: true }, { label: "All sites…", icon: "gear", run: () => openSettings("Privacy and security") }];
   }
   const icon = $derived(!web ? (url ? "gear" : "search") : secure ? "lock" : local ? "info" : scheme ? "warn" : source ? "code" : "puzzle");
   function siteMenu(e: MouseEvent) {
@@ -212,7 +212,7 @@
   .wrap { position: relative; flex: 1 1 auto; min-width: 120px; margin: 0 6px; }
   .addr { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 3px; border-radius: var(--r-full); background: var(--surface-2); border: 1px solid transparent; transition: background var(--dur); }
   .addr:hover { background: var(--surface-3); }
-  :global(:root[data-glass]) .addr:not(.focused) { box-shadow: inset 0 1px 2px light-dark(#0f101a1a, #00000040), inset 0 -1px 0 light-dark(#ffffffa6, #ffffff1a); }
+  :global(:root[data-glass]) .addr:not(.focused) { box-shadow: inset 0 0 0 1px light-dark(#0f101a0d, #ffffff0d); }
   .addr.focused { background: var(--raised); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .fld { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; }
   .disp { position: absolute; inset: 0; padding: 1px 2px; display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }

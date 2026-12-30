@@ -312,7 +312,7 @@ pub struct Shield {
     dir: PathBuf,
     engine: RwLock<Option<Arc<Engine>>>,
     /// Bumped whenever the engine is swapped (cosmetic scripts are rebuilt).
-    pub gen: AtomicU64,
+    pub epoch: AtomicU64,
     pub cfg: RwLock<Cfg>,
     /// Per-session override of the global switch, by tab (Some(false) = off, Some(true) = on).
     pub tab_ov: RwLock<HashMap<String, bool>>,
@@ -351,7 +351,7 @@ impl Shield {
         Self {
             dir,
             engine: RwLock::new(None),
-            gen: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
             cfg: RwLock::new(Cfg::default()),
             tab_ov: RwLock::new(HashMap::new()),
             top: Mutex::new(HashMap::new()),
@@ -412,7 +412,7 @@ impl Shield {
 
     fn set_engine(&self, e: Engine) {
         *self.engine.write().unwrap() = Some(Arc::new(e));
-        self.gen.fetch_add(1, Ordering::Relaxed);
+        self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// First requests after launch wait (max 2 s in total, only while a cached engine is loading) so
@@ -522,10 +522,8 @@ impl Shield {
             )
         };
         let mut out = url.to_string();
-        if strip {
-            if let Some(s) = strip_params(&out) {
-                out = s;
-            }
+        if strip && let Some(s) = strip_params(&out) {
+            out = s;
         }
         if upgrade && !http_ok_host {
             let ok = self.cfg.read().unwrap().http_ok.clone();

@@ -122,7 +122,7 @@
   /* On a picture, boxes are glass and text sits on a plate, so it reads on any picture. */
   .pic .sbox, .pic .fav { background: light-dark(#ffffffc7, #1c1e25a8); border-color: light-dark(#ffffff, #ffffff33); backdrop-filter: blur(18px) saturate(1.5); color: var(--text); }
   :global(:root[data-glass]) .pic .sbox:not(:focus-within), :global(:root[data-glass]) .pic .fav, :global(:root[data-glass]) .pic .clock, :global(:root[data-glass]) .pic .recent, :global(:root[data-glass]) .edit { box-shadow: var(--edge); }
-  :global(:root[data-glass]) .pic .sbox, :global(:root[data-glass]) .pic .fav, :global(:root[data-glass]) .pic .clock { background: var(--sheen), light-dark(#ffffff94, #1c1e2578); backdrop-filter: blur(16px) saturate(1.9); }
+  :global(:root[data-glass]) .pic .sbox, :global(:root[data-glass]) .pic .fav, :global(:root[data-glass]) .pic .clock { background: var(--sheen), light-dark(#ffffffa6, #0d0e128c); backdrop-filter: blur(28px) saturate(1.7); }
   .pic .tile > .truncate { padding: 2px 9px; border-radius: 10px; background: light-dark(#ffffff94, #1417208c); backdrop-filter: blur(12px); text-shadow: none; }
   .pic .clock, .pic .col > p, .pic .recent { padding: 10px 16px; border-radius: var(--radius); background: light-dark(#ffffffc7, #141720a8); backdrop-filter: blur(18px) saturate(1.5); text-shadow: none; }
   .pic .tile, .pic .clock, .pic p, .pic .recent button { color: var(--text); }

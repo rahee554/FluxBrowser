@@ -32,6 +32,7 @@ pub mod intercept;
 pub mod logincmd;
 mod momentcmd;
 mod netcmd;
+pub mod netexport;
 mod pagecmd;
 mod perfcmd;
 mod pointcmd;
@@ -192,10 +193,15 @@ pub struct App {
     perm_views: Vec<(String, WebView)>,
     /// Tab the DevTools were just asked for.
     devtools_for: Option<(String, Instant)>,
+    /// Its DevTools open as soon as its page is there.
+    devtools_wait: Option<String>,
     /// Store page that has our install button: tab, address, state of the button.
     store_page: Option<(String, String, &'static str)>,
     /// Tab and world of the last page check (toolcmd.rs).
     tools_check: Option<(String, i64)>,
+    /// Whether Flux started with a global proxy, and with a global DNS server.
+    start_net: (bool, bool),
+    ua_firefox: u32,
     asks: askcmd::Asks,
     moments: momentcmd::Moments,
     points: pointcmd::Points,
@@ -213,16 +219,16 @@ pub fn window_look(win: &Window, s: &Settings) -> bool {
         _ => None,
     });
     let on = platform::set_glass(win.hwnd(), s.glass);
-    win.set_background_color(Some(backdrop(win, on)));
+    win.set_background_color(Some(backdrop(win, on, &s.dark_shade)));
     on
 }
 
 /// What shows where the interface has not drawn yet. Black is what the system draws its glass through.
-fn backdrop(win: &Window, glass: bool) -> (u8, u8, u8, u8) {
+fn backdrop(win: &Window, glass: bool, shade: &str) -> (u8, u8, u8, u8) {
     if glass {
         (0, 0, 0, 0)
     } else {
-        crate::webviews::bg(win.theme() == tao::window::Theme::Dark)
+        crate::webviews::bg(win.theme() == tao::window::Theme::Dark, shade)
     }
 }
 
@@ -260,13 +266,16 @@ impl App {
             &b.settings,
             &store,
         );
-        let xt = extcmd::ExtState::new(&store);
+        let ua_firefox = crate::ua::firefox(&store);
+        b.renew_uas(ua_firefox);
+        let xt = extcmd::ExtState::new(&store, data_dir.parent().unwrap_or(&data_dir));
         let port = b.settings.effective().debug_port
             || data_dir.parent().is_some_and(crate::agent_debug_port);
         let root_dir = data_dir.parent().map(std::path::Path::to_path_buf);
         let root = root_dir.as_deref().unwrap_or(&data_dir);
         let update = crate::update::Updater::new(root);
         let for_agents = crate::agent_profile(root);
+        let start_net = (b.settings.proxy.is_some(), b.settings.dns_server.is_some());
         let mut views = Views::new(
             data_dir,
             proxy.clone(),
@@ -276,7 +285,8 @@ impl App {
         );
         let l: tao::dpi::LogicalSize<f64> = win.inner_size().to_logical(win.scale_factor());
         views.size = (l.width, l.height);
-        let chrome = views.build_chrome(&win, cfg!(debug_assertions), backdrop(&win, glass_on))?;
+        let bg = backdrop(&win, glass_on, &b.settings.dark_shade);
+        let chrome = views.build_chrome(&win, cfg!(debug_assertions), bg)?;
         crate::mark("chrome view created");
         let last_max = win.is_maximized();
         let mut net = NetState::default();
@@ -344,8 +354,11 @@ impl App {
             rebuilt: None,
             perm_views: vec![],
             devtools_for: None,
+            devtools_wait: None,
             store_page: None,
             tools_check: None,
+            start_net,
+            ua_firefox,
             asks: Default::default(),
             moments: Default::default(),
             points: Default::default(),
@@ -438,8 +451,12 @@ impl App {
             cache_freed_mb: Some(self.perf.freed_mb),
         };
         let mut st = self.b.state_lite(Metrics::default());
-        st.tabs
-            .retain(|t| t.workspace_id != crate::browser::AGENT_SPACE);
+        // A helper lives for a moment, without a place in the tab strip (`sessionio::carrier`).
+        let front = &self.b.active_tab_id;
+        st.tabs.retain(|t| {
+            t.workspace_id != crate::browser::AGENT_SPACE
+                && (t.url != crate::browser::HELPER || front.as_ref() == Some(&t.id))
+        });
         self.fill_state(&mut st, false);
         let revs = (self.b.history_rev, self.b.bookmarks_rev);
         let mut stale = vec!["metrics"];
@@ -497,6 +514,7 @@ impl App {
         self.ext_fill_state(st);
         st.background_rev = self.background_rev;
         st.glass_on = self.glass_on;
+        st.ua_firefox = self.ua_firefox;
         st.agent = self.agents.as_ref().map(|a| crate::model::AgentView {
             tabs: self.agent_marks.clone(),
             names: match agent || self.agent_marks.is_empty() {
@@ -507,11 +525,12 @@ impl App {
         });
         st.debug_port = self.views.debug_port;
         st.update = Some(self.update.view.clone());
+        let own = self.b.settings.devtools_side == "window";
         st.devtools = self
             .views
             .docks
             .iter()
-            .filter(|d| d.docked())
+            .filter(|d| own || d.docked())
             .map(|d| d.tab.clone())
             .collect();
         for t in &mut st.tabs {
@@ -663,7 +682,10 @@ impl App {
             self.pending_profiles.push(p);
         }
         let b = &self.b;
-        self.popups.retain(|id, _| b.tab(id).is_some());
+        // Accounts are in it too, see `ExtEv::OpenTab`.
+        let account = |p: &str| b.sessions.iter().any(|s| s.profile == p);
+        self.popups
+            .retain(|id, _| b.tab(id).is_some() || account(id));
         if self.views.page_full && !self.full_tab_active() {
             self.leave_page_full();
         }
@@ -759,9 +781,11 @@ impl App {
     /// Theme and glass of the window itself, as the settings say.
     pub fn apply_look(&mut self) {
         self.glass_on = window_look(&self.win, &self.b.settings);
-        let _ = self
-            .chrome
-            .set_background_color(backdrop(&self.win, self.glass_on));
+        let _ = self.chrome.set_background_color(backdrop(
+            &self.win,
+            self.glass_on,
+            &self.b.settings.dark_shade,
+        ));
     }
 
     pub fn window(&self) -> &Window {
@@ -866,10 +890,10 @@ impl App {
             slot[0].store(v.to_bits(), Ordering::Relaxed);
             slot[1].store(all.to_bits(), Ordering::Relaxed);
             // Benchmarks (FLUX_BENCH=1): process tree working set = this process + every descendant.
-            if bench_enabled() {
-                if let Some(a) = app_mb.filter(|_| v.is_finite()) {
-                    tracing::info!("bench: process_tree_mb {:.0}", a + v);
-                }
+            if bench_enabled()
+                && let Some(a) = app_mb.filter(|_| v.is_finite())
+            {
+                tracing::info!("bench: process_tree_mb {:.0}", a + v);
             }
         });
         self.agents_rest();
@@ -907,6 +931,9 @@ impl App {
         if self.b.settings.auto_update && self.update.due() && !self.for_agents {
             self.update.check(self.proxy.clone());
             self.b.dirty = true;
+            if self.b.settings.developer_mode && crate::ua::fetch_due(&self.store) {
+                crate::ua::fetch_firefox(self.proxy.clone());
+            }
         }
         self.save_window();
         if self.chrome_dead {
@@ -923,7 +950,7 @@ impl App {
         self.ext_views_lost();
         self.perm_views.clear();
         self.rebuilt = Some(Instant::now());
-        let bg = backdrop(&self.win, self.glass_on);
+        let bg = backdrop(&self.win, self.glass_on, &self.b.settings.dark_shade);
         match self
             .views
             .build_chrome(&self.win, cfg!(debug_assertions), bg)
@@ -1138,6 +1165,10 @@ impl App {
                 self.login_arm(&t);
                 self.moment_arm(&t);
                 self.point_loading(&t, false);
+                self.json_page(&t);
+                if self.devtools_wait.take_if(|w| *w == t).is_some() {
+                    self.devtools(&t);
+                }
             }
             Ev::Url(t, url) => {
                 self.guard_moved(&t, &url);
@@ -1213,7 +1244,7 @@ impl App {
                 self.finish();
             }
             Ev::ExtPage(t, url) => {
-                if self.may_open(&t) {
+                if !self.b.tab_locked(&t) && self.may_open(&t) {
                     self.ext_open_page(&t, &url);
                     self.finish();
                 }
@@ -1222,12 +1253,20 @@ impl App {
             // only, so that a site cannot raise messages.
             Ev::NewWindow(_, url)
                 if url.starts_with("chrome-extension://")
-                    && !url.contains(crate::ext::worker::MARK) =>
+                    && !crate::ext::worker::from_worker(&url).1 =>
             {
                 tracing::debug!("extension page asked for without a key");
             }
             Ev::NewWindow(t, url) => {
+                let (clean, worker) = crate::ext::worker::from_worker(&url);
+                let url = clean.to_string();
                 if self.b.tab(&t).is_none() || self.b.tab_locked(&t) {
+                    return;
+                }
+                if worker && self.b.profile_of(&t).is_some_and(|p| self.ext_quiet(&p)) {
+                    tracing::info!(
+                        "a page opened by an extension that was just added again: not shown"
+                    );
                     return;
                 }
                 let ok = self.may_open(&t);
@@ -1325,6 +1364,13 @@ impl App {
             Ev::Password(c) => self.password_checked(*c),
             Ev::Vault(d) => self.vault_done(d),
             Ev::Downloads => self.send_downloads(),
+            Ev::UaFirefox(v) => {
+                crate::ua::save_firefox(&self.store, v);
+                self.ua_firefox = crate::ua::firefox(&self.store);
+                self.b.renew_uas(self.ua_firefox);
+                crate::ua::set_sites(&self.b.settings.site_user_agents);
+                self.finish();
+            }
             Ev::Swept(done) => {
                 self.pending_profiles.retain(|p| !done.contains(p));
                 self.save_pending();
@@ -1367,6 +1413,7 @@ impl App {
                 self.touch();
             }
             Ev::CastNext(t, n) => self.moment_next(&t, n),
+            Ev::Say(v) if v["type"] == "api_answer" => self.api_answer(v),
             Ev::Say(v) => self.send_json(&v),
             Ev::Shortcut(logincmd::WAKE) => self.login_woken(),
             Ev::Shortcut(a) => self.shortcut(a),
@@ -1388,10 +1435,10 @@ impl App {
         }
         // Always applied: a view that was slept or recreated comes back at 100% whatever the cache says.
         let level = self.b.site_zoom.get(&host).copied().unwrap_or(1.0);
-        if let Some(v) = self.views.get(id) {
-            if v.zoom(level).is_ok() {
-                self.zoom.insert(id.to_string(), level);
-            }
+        if let Some(v) = self.views.get(id)
+            && v.zoom(level).is_ok()
+        {
+            self.zoom.insert(id.to_string(), level);
         }
     }
 
@@ -1441,6 +1488,13 @@ impl App {
         let pos = active
             .as_ref()
             .and_then(|a| strip.iter().position(|x| x == a));
+        let action = match action {
+            "flip_next" if self.b.settings.interface.tab_switch == "off" => "next_tab",
+            "flip_prev" if self.b.settings.interface.tab_switch == "off" => "prev_tab",
+            // Nothing waits for it then; it must not take the keyboard from the page.
+            "flip_done" => return self.send(&Msg::Shortcut { action }),
+            a => a,
+        };
         match action {
             "new_tab" => {
                 let r = self.b.new_tab(None, None, None, None, now);
@@ -1509,6 +1563,12 @@ impl App {
                         id,
                         url: crate::browser::BLANK.into(),
                     },
+                });
+            }
+            // The same key asks for the PIN while it is locked.
+            "lock_profile" if self.b.secret().is_some_and(Session::locked) => {
+                return self.send(&Msg::Shortcut {
+                    action: "unlock_profile",
                 });
             }
             "lock_profile" => return self.cmd(Cmd::ProfileLock {}),
@@ -1700,11 +1760,11 @@ impl App {
         }
         // A tab still applying its CDP setup is at about:blank: park evals so callers that wait for
         // readyState/content don't read the placeholder document.
-        if let Kind::Eval { id, .. } = &r.kind {
-            if self.net.booting(id) {
-                self.net.park(id.clone(), r);
-                return;
-            }
+        if let Kind::Eval { id, .. } = &r.kind
+            && self.net.booting(id)
+        {
+            self.net.park(id.clone(), r);
+            return;
         }
         let (tx, who) = (r.tx, r.who);
         let send = |tx: &std::sync::mpsc::Sender<String>, v: serde_json::Value| {
@@ -1721,6 +1781,12 @@ impl App {
                     cache_mb: platform::cache_now(self.perf.root.as_deref()),
                     cache_freed_mb: Some(self.perf.freed_mb),
                 });
+                let mut st = json!(st);
+                // They may hold keys to services (api.rs).
+                if let Some(s) = st["settings"].as_object_mut() {
+                    s.remove("api_requests");
+                    s.remove("api_vars");
+                }
                 send(&tx, json!({"ok": true, "state": st}));
             }
             Kind::Procs => send(&tx, self.procs_json()),
@@ -1793,6 +1859,9 @@ impl App {
                             let fresh = fresh.map(|s| s.id.clone());
                             let new = new.map(|t| t.id.clone());
                             self.guard_made(new.as_deref(), fresh.as_deref());
+                            if let Some(t) = &new {
+                                self.net.agent.mark_made(t);
+                            }
                             v
                         }
                     },
@@ -2152,12 +2221,13 @@ impl App {
                     // A view still applying its CDP setup loads this once ready.
                     let retargeted = self.net.retarget(&id, &u);
                     // Settings is drawn by the chrome: `sync` closes the page view instead.
-                    if !retargeted && u != crate::browser::SETTINGS {
-                        if let Some(v) = self.views.get(&id) {
-                            // With the new address, so the error page does not say that this one failed.
-                            if v.load_url(&u).is_ok() && self.b.errors.contains_key(&id) {
-                                self.b.set_loading(&id, true);
-                            }
+                    if !retargeted
+                        && u != crate::browser::SETTINGS
+                        && let Some(v) = self.views.get(&id)
+                    {
+                        // With the new address, so the error page does not say that this one failed.
+                        if v.load_url(&u).is_ok() && self.b.errors.contains_key(&id) {
+                            self.b.set_loading(&id, true);
                         }
                     }
                 }
@@ -2212,10 +2282,10 @@ impl App {
             }
             Cmd::ViewSource { id } => self.view_source(&id),
             Cmd::PrintPage { id } => {
-                if let Some(v) = self.views.get(&id) {
-                    if let Err(e) = v.print() {
-                        self.toast("error", &format!("Print failed: {e}"));
-                    }
+                if let Some(v) = self.views.get(&id)
+                    && let Err(e) = v.print()
+                {
+                    self.toast("error", &format!("Print failed: {e}"));
                 }
             }
             Cmd::ToggleFullscreen {} => {
@@ -2420,7 +2490,9 @@ impl App {
                     self.b.settings.shields.clone(),
                     self.b.settings.privacy.clone(),
                 );
-                let old_look = (self.b.settings.theme.clone(), self.b.settings.glass);
+                let look = |s: &Settings| (s.theme.clone(), s.dark_shade.clone(), s.glass);
+                let old_look = look(&self.b.settings);
+                let old_colour = self.b.settings.colour().to_string();
                 let old_ua = self.b.settings.user_agent.clone();
                 let old_rules = self.b.settings.agent_rules.clone();
                 let old_dev = self.b.settings.effective();
@@ -2433,10 +2505,13 @@ impl App {
                         if self.b.settings.agent_rules != old_rules {
                             self.guard_rules();
                         }
-                        if (&self.b.settings.theme, self.b.settings.glass)
-                            != (&old_look.0, old_look.1)
-                        {
+                        if look(&self.b.settings) != old_look {
                             self.apply_look();
+                        }
+                        if self.b.settings.colour() != old_colour {
+                            self.win
+                                .set_window_icon(crate::brand::window(self.b.settings.colour()));
+                            self.brand_files(Duration::from_secs(2));
                         }
                         crate::ua::set_sites(&self.b.settings.site_user_agents);
                         if self.b.settings.user_agent != old_ua
@@ -2497,6 +2572,7 @@ impl App {
             | Cmd::NetGet { .. }
             | Cmd::NetExportHar { .. }
             | Cmd::NetReplay { .. }
+            | Cmd::NetExport { .. }
             | Cmd::NetConditions { .. }
             | Cmd::NetRuleUpsert { .. }
             | Cmd::NetRuleDelete { .. }
@@ -2572,6 +2648,7 @@ impl App {
             Cmd::PageCheckShow { id, at } => return self.page_check_show(id, at),
             Cmd::SiteReset { id } => return self.site_reset(id),
             Cmd::LocalServers {} => return self.local_servers(),
+            Cmd::ApiSend { id, tab, request } => return self.api_send(id, tab, request),
             Cmd::AskPick { id } => return self.ask_pick(id),
             Cmd::AskPickEnd {} => return self.ask_pick_end(),
             Cmd::AskSend { note } => return self.ask_send(note),
@@ -2724,11 +2801,11 @@ impl App {
             .collect();
         let wanted = if all { profiles.len() } else { 1 };
         for (p, env) in profiles.into_iter().take(wanted) {
-            if self.views.tab_of_profile(&p).is_none() && !self.perm_views.iter().any(|v| v.0 == p)
+            if self.views.tab_of_profile(&p).is_none()
+                && !self.perm_views.iter().any(|v| v.0 == p)
+                && let Some(v) = self.profile_view(&p, &env)
             {
-                if let Some(v) = self.profile_view(&p, &env) {
-                    self.perm_views.push((p, v));
-                }
+                self.perm_views.push((p, v));
             }
         }
         let mut views: Vec<&WebView> = tabs.iter().filter_map(|t| self.views.get(t)).collect();

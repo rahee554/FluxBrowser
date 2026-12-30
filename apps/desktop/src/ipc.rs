@@ -339,6 +339,16 @@ pub enum Cmd {
         id: String,
         req_id: String,
     },
+    /// Save recorded requests to the Downloads folder (app/netexport.rs). No `req_ids` = all.
+    NetExport {
+        id: String,
+        req_ids: Vec<String>,
+        format: crate::app::netexport::Format,
+        /// With the answers of the server.
+        bodies: bool,
+        /// With cookies and other sign-in headers.
+        secrets: bool,
+    },
     NetConditions {
         id: String,
         preset: String,
@@ -456,6 +466,13 @@ pub enum Cmd {
         id: String,
     },
     LocalServers {},
+    /// Send a request to an API (api.rs); `api_answer` with the same `id` follows. `tab`: whose session, proxy and,
+    /// if asked for, cookies are used.
+    ApiSend {
+        id: u64,
+        tab: Option<String>,
+        request: crate::api::Send,
+    },
     // ---- point and ask, what just happened, before and after, save points (OD-033) ----
     AskPick {
         id: String,
@@ -669,11 +686,13 @@ impl Cmd {
             Cmd::AgentsList { .. } => ("agents_list", d.agent_control),
             Cmd::AgentStop { .. } => ("agent_stop", d.agent_control),
             Cmd::AgentShow { .. } => ("agent_show", d.agent_control),
-            Cmd::NetCapture { .. } => ("net_capture", d.network_console_panels),
-            Cmd::NetClear { .. } => ("net_clear", d.network_console_panels),
-            Cmd::NetGet { .. } => ("net_get", d.network_console_panels),
-            Cmd::NetExportHar { .. } => ("net_export_har", d.network_console_panels),
-            Cmd::NetReplay { .. } => ("net_replay", d.network_console_panels),
+            Cmd::NetCapture { .. } => ("net_capture", d.network_console_panels || d.interceptor),
+            Cmd::NetClear { .. } => ("net_clear", d.network_console_panels || d.interceptor),
+            Cmd::NetGet { .. } => ("net_get", d.network_console_panels || d.interceptor),
+            Cmd::NetExportHar { .. } => {
+                ("net_export_har", d.network_console_panels || d.interceptor)
+            }
+            Cmd::NetReplay { .. } => ("net_replay", d.network_console_panels || d.interceptor),
             Cmd::NetConditions { user_agent, .. } if user_agent.is_some() => {
                 ("net_conditions", d.network_console_panels && d.per_tab_ua)
             }
@@ -681,7 +700,8 @@ impl Cmd {
             Cmd::NetRuleUpsert { .. } => ("net_rule_upsert", d.request_rules),
             Cmd::NetRuleDelete { .. } => ("net_rule_delete", d.request_rules),
             Cmd::NetRuleMove { .. } => ("net_rule_move", d.request_rules),
-            Cmd::NetIntercept { .. } => ("net_intercept", d.request_rules),
+            Cmd::NetIntercept { .. } => ("net_intercept", d.interceptor),
+            Cmd::NetExport { .. } => ("net_export", d.interceptor),
             Cmd::CookiesList { .. } => ("cookies_list", d.cookie_tools),
             Cmd::CookieSet { .. } => ("cookie_set", d.cookie_tools),
             Cmd::CookieDelete { .. } => ("cookie_delete", d.cookie_tools),
@@ -699,6 +719,7 @@ impl Cmd {
             Cmd::PageCheckShow { .. } => ("page_check_show", d.page_tools),
             Cmd::SiteReset { .. } => ("site_reset", d.page_tools),
             Cmd::LocalServers { .. } => ("local_servers", d.page_tools),
+            Cmd::ApiSend { .. } => ("api_send", d.api_client),
             Cmd::AskPick { .. } => ("ask_pick", d.page_tools),
             Cmd::AskPickEnd { .. } => ("ask_pick_end", d.page_tools),
             Cmd::AskSend { .. } => ("ask_send", d.page_tools),

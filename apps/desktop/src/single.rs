@@ -5,6 +5,7 @@
 //! property of the same name; a later one finds that window, brings it forward and exits.
 use std::{
     path::Path,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 use windows::core::{BOOL, HSTRING};
@@ -42,10 +43,8 @@ fn instance_name(root: &Path) -> String {
         .fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
-    // A profile from before the new name keeps the old lock, so an old copy and this one never share it.
-    let old = root
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("Dotlane"));
+    // The lock that an old copy of the browser takes too, until the data has moved (`oldname.rs`).
+    let old = flux_mcp::new_name(root).is_some();
     format!("Local\\{}-{h:016x}", if old { "Dotlane" } else { "Flux" })
 }
 
@@ -88,15 +87,35 @@ pub fn acquire(root: &Path, quiet: bool) -> Start {
     }
 }
 
+/// The name this instance had before it moved its data (`oldname.rs`).
+static FORMER: OnceLock<String> = OnceLock::new();
+
+/// Call with the lock of `root` held, before its data moves: a copy that was started meanwhile waits for that lock
+/// and looks for a window with that name.
+pub fn moves_from(root: &Path) {
+    let _ = FORMER.set(instance_name(root));
+}
+
+fn names(root: &Path) -> impl Iterator<Item = HSTRING> {
+    let now = instance_name(root);
+    let former = FORMER.get().filter(|f| **f != now).map(HSTRING::from);
+    std::iter::once(HSTRING::from(now)).chain(former)
+}
+
 /// Tag this instance's window so a later launch can find it.
 pub fn mark_window(root: &Path, hwnd: isize) {
-    let name = HSTRING::from(instance_name(root));
+    for name in names(root) {
+        mark(&name, hwnd);
+    }
+}
+
+fn mark(name: &HSTRING, hwnd: isize) {
     // SAFETY: `hwnd` is our own live window; `name` outlives the call. The "handle" value is an opaque
     // non-null marker that is never dereferenced.
     let r = unsafe {
         SetPropW(
             HWND(hwnd as *mut _),
-            &name,
+            name,
             Some(HANDLE(std::ptr::without_provenance_mut(1))),
         )
     };
@@ -107,9 +126,10 @@ pub fn mark_window(root: &Path, hwnd: isize) {
 
 /// Untag before shutting down, so a relaunch waits for the exit instead of focusing a closing window.
 pub fn unmark_window(root: &Path, hwnd: isize) {
-    let name = HSTRING::from(instance_name(root));
-    // SAFETY: as in `mark_window`; the removed value is a marker, nothing to free.
-    let _ = unsafe { RemovePropW(HWND(hwnd as *mut _), &name) };
+    for name in names(root) {
+        // SAFETY: as in `mark`; the removed value is a marker, nothing to free.
+        let _ = unsafe { RemovePropW(HWND(hwnd as *mut _), &name) };
+    }
 }
 
 /// A visible top-level window tagged with `name`. Windows of other programs never carry the tag.

@@ -4,10 +4,17 @@ use super::App;
 use crate::ipc::Msg;
 use crate::platform;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 
 const MAX_OUT: usize = 200_000;
 const MAX_CODE: usize = 256 * 1024;
 const CHECK_JS: &str = include_str!("page_check.js");
+/// The viewer of the API panel, for a page that is nothing but JSON. It is left alone on every other page.
+static JSON_JS: LazyLock<String> = LazyLock::new(|| {
+    let view =
+        include_str!("../../../../ui/src/lib/jsonview.js").replace("export function", "function");
+    format!("(() => {{ if (!/[/+]json$/i.test(document.contentType)) return;\n{view}\njsonPage(); }})()")
+});
 
 /// Turns any value into text to read: elements, maps, errors and circles included.
 const SHOW_JS: &str = r#"function(max) {
@@ -266,6 +273,136 @@ impl App {
         let items = listeners();
         self.send(&Msg::LocalServers { items: &items });
     }
+
+    /// A request from the API panel. The answer goes to the panel only; neither is logged or kept.
+    pub(super) fn api_send(&mut self, id: u64, tab: Option<String>, r: crate::api::Send) {
+        let of = tab.clone();
+        let fail = move |app: &App, e: &str| {
+            app.send_json(&api_message(id, &of, json!({"error": e, "ms": 0})));
+        };
+        let url = match crate::api::check(&r) {
+            Ok(u) => u.to_string(),
+            Err(e) => return fail(self, &e),
+        };
+        // Only no tab at all means "no session": an unknown one must not leave by another way.
+        let session = match &tab {
+            None => None,
+            Some(t) => match self.b.tab(t).and_then(|t| self.b.session(&t.session_id)) {
+                Some(s) => Some(s),
+                None => return fail(self, GONE),
+            },
+        };
+        if tab.as_ref().is_some_and(|t| self.b.tab_locked(t)) {
+            return fail(self, "This tab is locked");
+        }
+        let eff = self.b.settings.effective();
+        let env = session.map(|s| crate::webviews::Env::of(s, &eff));
+        let (own_dns, proxy) = env.map_or((false, None), |e| (e.dns.is_some(), e.proxy));
+        // Global proxy and DNS server count from the start of Flux; a new one already counts here.
+        let (start_proxy, start_dns) = self.start_net;
+        if (proxy.is_some() || start_proxy)
+            && let Err(e) = crate::api::check_proxied(&r)
+        {
+            return fail(self, &e);
+        }
+        let dns = own_dns || start_dns || self.b.settings.dns_server.is_some();
+        let no_dns = dns_refuses(dns, proxy.is_some() || start_proxy);
+        let (px, with_cookies, of) = (self.proxy.clone(), r.cookies, tab.clone());
+        let go = move |cookies: Option<String>| {
+            std::thread::spawn(move || {
+                let answer = crate::api::run(r, cookies, proxy, no_dns);
+                let _ = px.send_event(crate::Ev::Say(api_message(id, &of, answer)));
+            });
+        };
+        if !with_cookies {
+            return go(None);
+        }
+        let Some(t) = tab.filter(|t| self.views.get(t).is_some()) else {
+            return fail(
+                self,
+                "Open the website in this tab first, so that its cookies are there",
+            );
+        };
+        let p = json!({"urls": [url]});
+        let at = t.clone();
+        self.cdp(&at, "Network.getCookies", p, move |app, r| match r {
+            _ if !app.api_open(&t) => fail(app, GONE),
+            Ok(v) => go(Some(cookie_line(&v))),
+            Err(_) => fail(app, "The cookies of this tab cannot be read"),
+        });
+    }
+
+    fn api_open(&self, tab: &str) -> bool {
+        self.b.tab(tab).is_some() && !self.b.tab_locked(tab)
+    }
+
+    /// An answer back from its thread. The tab may have been closed or locked meanwhile.
+    pub(super) fn api_answer(&self, v: Value) {
+        let open = v["tab_id"].as_str().is_none_or(|t| self.api_open(t));
+        self.send_json(&gate_answer(v, open));
+    }
+
+    /// Show an answer of an API as a tree that can be read, searched and folded. The page keeps its text.
+    /// It runs in a world of its own: the page cannot change it, and its buttons work where the page may run no script.
+    pub(super) fn json_page(&mut self, id: &str) {
+        let off = !self.b.settings.effective().json_view
+            || self.headless.is_some()
+            || self.net.agent.taken(id)
+            || self.net.agent.recent(id)
+            || self.net.agent.made(id)
+            || self
+                .b
+                .tab(id)
+                .is_some_and(|t| t.workspace_id == crate::browser::AGENT_SPACE)
+            || self.b.tab_locked(id);
+        if off {
+            return;
+        }
+        let t = id.to_string();
+        self.cdp(id, "Page.getFrameTree", json!({}), move |app, r| {
+            let main = r.ok().and_then(|v| {
+                let f = v.pointer("/frameTree/frame")?;
+                let json = f["mimeType"].as_str().is_some_and(|m| m.ends_with("json"));
+                f["id"].as_str().filter(|_| json).map(String::from)
+            });
+            let Some(frame) = main else { return };
+            let p = json!({"frameId": frame, "worldName": "flux-json"});
+            let t2 = t.clone();
+            app.cdp(&t, "Page.createIsolatedWorld", p, move |app, r| {
+                if let Some(ctx) = r.ok().and_then(|v| v["executionContextId"].as_i64()) {
+                    let p = json!({"contextId": ctx, "expression": *JSON_JS});
+                    app.cdp(&t2, "Runtime.evaluate", p, |_, _| {});
+                }
+            });
+        });
+    }
+}
+
+const GONE: &str = "The tab was closed or locked";
+
+fn api_message(id: u64, tab: &Option<String>, answer: Value) -> Value {
+    json!({"type": "api_answer", "id": id, "tab_id": tab, "answer": answer})
+}
+
+/// Without its tab the answer does not reach the panel.
+fn gate_answer(mut v: Value, open: bool) -> Value {
+    if !open {
+        v["answer"] = json!({"error": GONE, "ms": 0});
+    }
+    v
+}
+
+/// The panel's requests can use a proxy but no DNS server of the user's (docs/SECURITY.md: no fall-back).
+fn dns_refuses(dns_server: bool, proxy: bool) -> bool {
+    dns_server && !proxy
+}
+
+/// The `Cookie` header for the answer of `Network.getCookies`. Those of a frame inside another site stay out.
+fn cookie_line(v: &Value) -> String {
+    let all = v["cookies"].as_array().into_iter().flatten();
+    let one = |c: &Value| Some(format!("{}={}", c["name"].as_str()?, c["value"].as_str()?));
+    let own = all.filter(|c| c["partitionKey"].is_null());
+    own.filter_map(one).collect::<Vec<_>>().join("; ")
 }
 
 /// What a script threw, with where, as the console shows it.
@@ -404,6 +541,18 @@ mod tests {
             m.iter().map(|x| (x.pid, x.open)).collect::<Vec<_>>(),
             [(1, true), (2, false)]
         );
+    }
+
+    #[test]
+    fn an_api_answer_needs_its_tab_and_its_dns_server() {
+        let m = api_message(7, &Some("t".into()), json!({"status": 200}));
+        assert_eq!(gate_answer(m.clone(), true), m);
+        let shut = gate_answer(m, false);
+        assert_eq!((&shut["id"], &shut["tab_id"]), (&json!(7), &json!("t")));
+        assert_eq!(shut["answer"], json!({"error": GONE, "ms": 0}));
+        assert!(api_message(1, &None, json!({}))["tab_id"].is_null());
+        assert!(dns_refuses(true, false));
+        assert!(!dns_refuses(true, true) && !dns_refuses(false, false));
     }
 
     #[test]

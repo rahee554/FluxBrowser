@@ -3,6 +3,10 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    # webview2-com, wry and tao share their Windows types with Flux: these two move only together with them.
+    ignore:
+      - { dependency-name: windows, versions: [">=0.63"] }
+      - { dependency-name: windows-core, versions: [">=0.63"] }
   - package-ecosystem: npm
     directory: /ui
     schedule: { interval: weekly }

@@ -94,9 +94,9 @@
   /* Liquid glass: thin enough to see the page through it. The lens (glass.ts) bends the page along the rim; light catches the edge. */
   :global(:root[data-glass]) .toast {
     border-color: transparent;
-    background: linear-gradient(160deg, light-dark(#ffffffb8, #ffffff17), transparent 46%), light-dark(#f2f4faa3, #1a1c24b5);
-    backdrop-filter: blur(16px) saturate(1.9); backdrop-filter: var(--lens, ) blur(7px) saturate(1.8);
-    box-shadow: inset 0 0 0 1px light-dark(#ffffff8c, #ffffff1f), inset 1.5px 1.5px 1px -0.5px light-dark(#ffffff, #ffffff8f), inset -1.5px -1.5px 1px -0.5px light-dark(#ffffffcc, #ffffff40), inset 0 -10px 18px -12px light-dark(#0f101a1f, #00000066), inset 0 0 0 1.5px light-dark(#0f101a14, #00000040);
+    background: var(--sheen), light-dark(#f4f6fbc7, color-mix(in srgb, var(--g-pane) 88%, transparent));
+    backdrop-filter: blur(24px) saturate(1.7); backdrop-filter: var(--lens, ) blur(14px) saturate(1.7);
+    box-shadow: var(--edge), inset 0 0 0 1px light-dark(#0f101a1a, #ffffff1a);
   }
   .toast.err { --tint: var(--danger); }
   /* A new text in the same message rises into place while the icon gives a small bounce. */

@@ -52,10 +52,10 @@ fn join(n: usize, then: impl FnOnce() + 'static) -> Rc<dyn Fn()> {
         let (then, left) = (then.clone(), left.clone());
         Rc::new(move || {
             left.set(left.get().saturating_sub(1));
-            if left.get() == 0 {
-                if let Some(t) = then.borrow_mut().take() {
-                    t();
-                }
+            if left.get() == 0
+                && let Some(t) = then.borrow_mut().take()
+            {
+                t();
             }
         })
     };
@@ -314,12 +314,18 @@ impl Drop for FocusWatch {
 
 /// Resolves with `[width, height, typing]` of the content once it differs from the last size we were told, so the
 /// host waits for one pending call instead of polling. Shrink-to-fit like Chrome: the page's own width if it
-/// sets one, else as wide as its content (up to the limit), then the height at that width. A size counts once
+/// sets one, else as wide as its content (up to the limit), then the height at that width. A smallest size of the
+/// page itself counts, unless it only repeats the size the view has now (`100vh`): with the same number, its style
+/// rules tell the two apart (Bitwarden asks for the full 600 px). A size counts once
 /// it has held for a moment, so a page that builds itself in steps does not make its window jump.
 const MEASURE: &str = r#"new Promise(done=>{const d=document.documentElement,W=__W__,H=__H__,[lw,lh]=[__LW__,__LH__];
-let t=0,seen='',T0=performance.now();const size=()=>{const b=document.body;if(!b)return null;const s=d.style,o=d.getAttribute('style');
+let t=0,seen='',T0=performance.now();const size=()=>{const b=document.body;if(!b)return null;const s=d.style,o=d.getAttribute('style'),cs=getComputedStyle(d),rem=parseFloat(cs.fontSize)||16;
+const says=(l,k,n)=>[...l].some(r=>{try{if(r.cssRules&&!r.selectorText)return(!r.media||matchMedia(r.media.mediaText).matches)&&says(r.cssRules,k,n);
+const v=r.selectorText&&d.matches(r.selectorText)?r.style[k]:'',m=/^([\d.]+)(px|r?em)$/.exec(v);return!!m&&Math.abs(m[1]*(m[2]=='px'?1:rem)-n)<1}catch{return false}});
+const own=(k,full)=>{const n=parseFloat(cs[k])||0;return n&&cs[k].endsWith('px')&&(Math.abs(n-full)>1||says(document.styleSheets,k,n))?n:0};
+const mw=own('minWidth',innerWidth),mh=own('minHeight',innerHeight);
 s.setProperty('width','max-content','important');s.setProperty('height','max-content','important');
-s.setProperty('min-width','0','important');s.setProperty('min-height','0','important');
+s.setProperty('min-width',mw+'px','important');s.setProperty('min-height',mh+'px','important');
 const w=Math.min(W,Math.ceil(Math.max(d.getBoundingClientRect().width,b.getBoundingClientRect().width)));
 s.setProperty('width',w+'px','important');
 const r=b.getBoundingClientRect(),h=Math.min(H,Math.ceil(Math.max(d.getBoundingClientRect().height,r.bottom+(parseFloat(getComputedStyle(b).marginBottom)||0))));

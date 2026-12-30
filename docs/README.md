@@ -1,7 +1,7 @@
 # Flux documentation
 
 One owner doc per topic. Update the owner; link from elsewhere. Decision records keep the text they were written with, so
-some use the former name DotLane.
+some older ones use the former name of the browser; OD-034 says what changed.
 
 | Topic | Doc |
 |---|---|

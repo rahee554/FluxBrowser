@@ -20,11 +20,20 @@ impl App {
         if let Some(d) = self.views.docks.iter().find(own) {
             return d.front();
         }
-        self.devtools_for = Some((id.to_string(), Instant::now()));
-        match self.views.get(id) {
-            Some(v) => platform::open_devtools(v),
-            None => self.toast("info", "Tab is not loaded; activate it first"),
+        if self.b.tab_locked(id) {
+            return;
         }
+        if let Some(v) = self.views.get(id) {
+            self.devtools_for = Some((id.to_string(), Instant::now()));
+            return platform::open_devtools(v);
+        }
+        if !self.b.tab(id).is_some_and(|t| t.url.starts_with("http")) {
+            return self.toast("info", "Open a website first, then its DevTools");
+        }
+        // A sleeping tab wakes up; `Ev::Ready` comes back here.
+        self.devtools_wait = Some(id.to_string());
+        self.b.activate(id, now_ms());
+        self.finish();
     }
 
     pub(super) fn devtools_close(&mut self, id: &str) {
@@ -39,6 +48,7 @@ impl App {
             use tao::platform::windows::WindowExtWindows;
             let main = (self.b.settings.devtools_side != "window").then(|| self.win.hwnd());
             devdock::watch(self.views.browser_pids(), main, &self.proxy);
+            devdock::esc(self.b.settings.devtools_esc);
         }
     }
 
@@ -87,6 +97,14 @@ impl App {
             } else {
                 d.dock(main);
             }
+        }
+    }
+
+    /// Shortcuts and notifications show the mark in the colour of the user too.
+    pub fn brand_files(&self, wait: Duration) {
+        if self.headless.is_none() {
+            let dir = self.views.data_dir.with_file_name("icon");
+            crate::brand::shortcuts_later(dir, self.b.settings.colour().into(), wait);
         }
     }
 

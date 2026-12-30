@@ -234,10 +234,10 @@ fn merge_settings(root: &mut Value, path: &str, stored: &Map<String, Value>) {
             continue;
         }
         let child = format!("{path}/{}", k.replace('~', "~0").replace('/', "~1"));
-        if let Value::Object(m) = v {
-            if root.pointer(&child).is_some_and(Value::is_object) {
-                merge_settings(root, &child, m);
-            }
+        if let Value::Object(m) = v
+            && root.pointer(&child).is_some_and(Value::is_object)
+        {
+            merge_settings(root, &child, m);
         }
     }
 }
@@ -353,10 +353,10 @@ impl Store {
             (None, true) => {}
         }
         // Also finishes a clean-up that a crash or a full disk cut short.
-        if store.kv_get("db_scrub")?.is_some() {
-            if let Err(e) = scrub(&store.conn) {
-                tracing::warn!("old data not yet removed from the database file: {e}");
-            }
+        if store.kv_get("db_scrub")?.is_some()
+            && let Err(e) = scrub(&store.conn)
+        {
+            tracing::warn!("old data not yet removed from the database file: {e}");
         }
         Ok(store)
     }
@@ -826,6 +826,7 @@ impl Store {
             debug_port: None,
             update: None,
             devtools: vec![],
+            ua_firefox: 0,
         }))
     }
 

@@ -18,6 +18,7 @@ Owner chat, 2026-12-25, quoted:
    `flux-mcp`, `FLUX_*` variables, `flux://ui/`, `flux.db`, `.flux-session`. Old session files still open. The helper files inside
    extensions that are already installed keep their old names.
 3. New profiles use `%LOCALAPPDATA%\FluxBrowser`. An existing `%LOCALAPPDATA%\Dotlane` profile stays where it is and in use.
+   Note (2026-12-30): replaced by [OD-034](OD-034-former-name-and-browser-round.md). The old folder and `dotlane.db` are now renamed at the first start.
 4. The repository is public. It starts with one clean commit; the earlier local history is not published, because its commits
    carry a private e-mail address.
 5. The first version is 0.1 (tag `v0.1.0`). It is not code-signed (OD-004 is still open) and says so.

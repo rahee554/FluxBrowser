@@ -57,7 +57,9 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 | Page menu | Our items act in Rust. The page never learns of them. | `platform.rs` `hook_page_menu` |
 | Docked DevTools | WebView2's own window is moved into ours. No debugging port. | `devdock.rs` |
 | Permission question | Flux's own. "Until I close this site" is kept in memory only. Private tabs save nothing. At most 8 open questions per tab. | `permissions.rs` |
-| Request interceptor | Request rules switch. Refused in private tabs. Nothing written to disk. At most 200 wait. Requests held for an agent go on after 60 s. Headers are redacted for agents unless `include_secrets`. | `app/intercept.rs` |
+| Request interceptor | Interceptor switch (`developer.interceptor`). Refused in private tabs. Nothing written to disk except a file the user exports (Downloads; cookies and sign-in headers only if ticked; refused for private windows and the Secret profile). At most 200 wait. Requests held for an agent go on after 60 s. Headers are redacted for agents unless `include_secrets`. | `app/intercept.rs`, `app/netexport.rs` |
+| API client | Developer Mode switch (`developer.api_client`). Sent from Flux, not from the page. Cookies only when ticked, and never with an unchecked certificate unless the address is this computer. Sign-in headers and cookies never follow a redirect to another site. Nothing of a request or answer is logged or stored. | `api.rs`, `app/toolcmd.rs` |
+| JSON view | Developer Mode switch (`developer.json_view`). Runs in an isolated world the page cannot reach, only on pages of type JSON. | `app/toolcmd.rs` (`json_page`), `ui/src/lib/jsonview.js` |
 | Custom DNS | `https://` only, no sign-in. No fall-back to another server. | `dns.rs` |
 | Site user agents | Value and site are validated in Rust. | `ua.rs` |
 

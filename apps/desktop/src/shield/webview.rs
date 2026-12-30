@@ -31,7 +31,7 @@ type Cosmetic = Slot<(String, u64)>;
 /// One document-start script. Registration is asynchronous, so each request gets a generation and a
 /// completion that arrives for an older one hands its script id back for removal.
 struct Slot<K> {
-    gen: u64,
+    epoch: u64,
     /// What is registered or being registered (None = nothing).
     key: Option<K>,
     id: Option<String>,
@@ -40,7 +40,7 @@ struct Slot<K> {
 impl<K> Default for Slot<K> {
     fn default() -> Self {
         Self {
-            gen: 0,
+            epoch: 0,
             key: None,
             id: None,
         }
@@ -53,14 +53,14 @@ impl<K: PartialEq> Slot<K> {
         if self.key == want {
             return (None, None);
         }
-        self.gen += 1;
+        self.epoch += 1;
         self.key = want;
-        (self.id.take(), self.key.is_some().then_some(self.gen))
+        (self.id.take(), self.key.is_some().then_some(self.epoch))
     }
 
-    /// Result of the registration started as `gen` (None = failed). Returns a stale id to remove.
-    fn complete(&mut self, gen: u64, id: Option<String>) -> Option<String> {
-        if gen != self.gen {
+    /// Result of the registration started as `epoch` (None = failed). Returns a stale id to remove.
+    fn complete(&mut self, epoch: u64, id: Option<String>) -> Option<String> {
+        if epoch != self.epoch {
             return id;
         }
         if id.is_none() {
@@ -77,17 +77,17 @@ fn remove_script(wv: &ICoreWebView2, id: String) {
     let _ = unsafe { wv.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) };
 }
 
-/// Register `js` for generation `gen` of `slot`.
+/// Register `js` for generation `epoch` of `slot`.
 fn add_script<K: PartialEq + 'static>(
     wv: &ICoreWebView2,
     js: &str,
     slot: &Rc<RefCell<Slot<K>>>,
-    gen: u64,
+    epoch: u64,
 ) {
     let (w, s) = (wv.clone(), slot.clone());
     let done =
         AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
-            let stale = s.borrow_mut().complete(gen, hr.is_ok().then_some(id));
+            let stale = s.borrow_mut().complete(epoch, hr.is_ok().then_some(id));
             if let Some(id) = stale {
                 remove_script(&w, id);
             }
@@ -99,7 +99,7 @@ fn add_script<K: PartialEq + 'static>(
     let r = unsafe { wv.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) };
     if let Err(e) = r {
         tracing::warn!("document script not registered: {e}");
-        slot.borrow_mut().complete(gen, None);
+        slot.borrow_mut().complete(epoch, None);
     }
 }
 
@@ -281,20 +281,20 @@ fn register_cosmetic(
     state: &Rc<RefCell<Cosmetic>>,
 ) {
     let host = super::host_of(url).unwrap_or_default();
-    let key = (host, sh.gen.load(Ordering::Relaxed));
+    let key = (host, sh.epoch.load(Ordering::Relaxed));
     let css = sh.cosmetic_for(tab, url).filter(|c| !c.is_empty());
     let (old, new) = state.borrow_mut().set(css.as_ref().map(|_| key));
     if let Some(id) = old {
         remove_script(wv, id);
     }
-    let (Some(gen), Some(css)) = (new, css) else {
+    let (Some(epoch), Some(css)) = (new, css) else {
         return;
     };
     let js = format!(
         "(function(){{if(window!==window.top)return;try{{var s=new CSSStyleSheet();s.replaceSync({});document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}}catch(e){{}}}})();",
         serde_json::to_string(&css).unwrap_or_default()
     );
-    add_script(wv, &js, state, gen);
+    add_script(wv, &js, state, epoch);
 }
 
 /// Read class and id names of the loaded page, ask the engine for generic hide rules, apply them.
@@ -358,25 +358,25 @@ impl ShieldView {
         // The only out-pointer is `&mut got`, a live local. Every result is checked or logged, and no
         // failure path dereferences a pointer.
         unsafe {
-            if let Ok(w13) = self.wv.cast::<ICoreWebView2_13>() {
-                if let Ok(Ok(p3)) = w13.Profile().map(|x| x.cast::<ICoreWebView2Profile3>()) {
-                    let level = if p.tracking_strict {
-                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
-                    } else {
-                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
-                    };
-                    match p3.SetPreferredTrackingPreventionLevel(level) {
-                        Ok(()) => {
-                            let mut got = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(-1);
-                            let _ = p3.PreferredTrackingPreventionLevel(&mut got);
-                            tracing::info!(
-                                "tracking prevention level set={} read back={}",
-                                level.0,
-                                got.0
-                            );
-                        }
-                        Err(e) => tracing::warn!("tracking prevention level: {e}"),
+            if let Ok(w13) = self.wv.cast::<ICoreWebView2_13>()
+                && let Ok(Ok(p3)) = w13.Profile().map(|x| x.cast::<ICoreWebView2Profile3>())
+            {
+                let level = if p.tracking_strict {
+                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+                } else {
+                    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                };
+                match p3.SetPreferredTrackingPreventionLevel(level) {
+                    Ok(()) => {
+                        let mut got = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(-1);
+                        let _ = p3.PreferredTrackingPreventionLevel(&mut got);
+                        tracing::info!(
+                            "tracking prevention level set={} read back={}",
+                            level.0,
+                            got.0
+                        );
                     }
+                    Err(e) => tracing::warn!("tracking prevention level: {e}"),
                 }
             }
             if let Ok(st) = self
@@ -404,8 +404,8 @@ impl ShieldView {
         if let Some(id) = old {
             remove_script(&self.wv, id);
         }
-        if let Some(gen) = new {
-            add_script(&self.wv, js, slot, gen);
+        if let Some(epoch) = new {
+            add_script(&self.wv, js, slot, epoch);
         }
     }
 

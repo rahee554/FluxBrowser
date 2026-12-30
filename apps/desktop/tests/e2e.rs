@@ -35,17 +35,16 @@ impl Api {
     fn connect(dir: &Path) -> Api {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json")) {
-                if let Ok(v) = serde_json::from_str::<Value>(&j) {
-                    if let Ok(s) = TcpStream::connect(format!("127.0.0.1:{}", v["port"])) {
-                        s.set_read_timeout(Some(Duration::from_secs(45))).unwrap();
-                        return Api {
-                            r: BufReader::new(s.try_clone().unwrap()),
-                            w: s,
-                            token: v["token"].as_str().unwrap().into(),
-                        };
-                    }
-                }
+            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json"))
+                && let Ok(v) = serde_json::from_str::<Value>(&j)
+                && let Ok(s) = TcpStream::connect(format!("127.0.0.1:{}", v["port"]))
+            {
+                s.set_read_timeout(Some(Duration::from_secs(45))).unwrap();
+                return Api {
+                    r: BufReader::new(s.try_clone().unwrap()),
+                    w: s,
+                    token: v["token"].as_str().unwrap().into(),
+                };
             }
             assert!(Instant::now() < end, "automation.json never appeared");
             sleep(Duration::from_millis(200));
@@ -71,10 +70,10 @@ impl Api {
     fn wait_read(&mut self, id: &str, js: &str) -> String {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
-            if let Some(s) = self.eval(id, js).as_str() {
-                if s != "wait" {
-                    return s.into();
-                }
+            if let Some(s) = self.eval(id, js).as_str()
+                && s != "wait"
+            {
+                return s.into();
             }
             assert!(Instant::now() < end, "timed out waiting on tab {id}");
             sleep(Duration::from_millis(250));

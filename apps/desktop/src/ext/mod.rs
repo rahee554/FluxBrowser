@@ -38,8 +38,9 @@ pub enum ExtEv {
     PopupShow(u64),
     /// Drop the unused spare view `.0`.
     SpareDrop(u64),
-    /// window.open / target=_blank inside the popup: open in a tab of the same account.
-    OpenTab(String),
+    /// window.open / target=_blank inside popup `.0`: open in a tab of the same account. Its worker is reported the same
+    /// way while the account has no page.
+    OpenTab(u64, String),
 }
 
 /// One installed extension (persisted as JSON in app_state "extensions").
@@ -73,6 +74,9 @@ pub struct Ext {
     /// profile -> version installed there (WebView2 keeps the extension inside the profile).
     #[serde(default)]
     pub applied: BTreeMap<String, String>,
+    /// It has been in an account before. Many open a web page when they are added; once is enough.
+    #[serde(default)]
+    pub greeted: bool,
     pub compat: Compat,
     pub reasons: Vec<String>,
     #[serde(default)]
@@ -259,10 +263,11 @@ draw()})"#;
 
 /// Runs in extension popups only, and tells Flux nothing. To the extension system each of our views is a
 /// window with one active tab, so a popup that asks for "the active tab" finds itself. These wrappers answer
-/// with the page the user was on, as in Chrome. `openOptionsPage` would open a window Flux does not manage;
+/// with the page the user was on, as in Chrome, and say that a popup is no tab (some lay themselves out as a page
+/// otherwise). `openOptionsPage` would open a window Flux does not manage;
 /// a normal link becomes a tab.
 pub const POPUP_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs;if(!T||location.protocol!=='chrome-extension:'||window!==top)return;
-if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>r.active.postMessage('dotlane-click'));return}
+if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>{for(const m of['flux-click','dotlane-click'])r.active.postMessage(m)});return}
 const q=T.query.bind(T),me=T.getCurrent.bind(T)().catch(()=>null),set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
 const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
 const find=async o=>{o={...o};const m=await me,cur=o.currentWindow||o.lastFocusedWindow||o.windowId===-2||(m&&o.windowId===m.windowId);
@@ -270,7 +275,8 @@ if(!cur&&!o.active&&!o.windowType)return q(o);
 if(cur)delete o.windowId;for(const k of['currentWindow','lastFocusedWindow','windowType'])delete o[k];
 const r=await pages(o);return o.active?r.slice(0,1):r};
 const cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
-set(T,'query',(o,f)=>cb(find(o||{}),f));
+set(T,'query',(o,f)=>cb(find(o||{}),f));set(T,'getCurrent',f=>cb(Promise.resolve(),f));
+const X=c.extension,gv=X&&X.getViews&&X.getViews.bind(X);if(gv)set(X,'getViews',o=>o&&o.type==='popup'?[window]:gv(o).filter(w=>w!==window||!(o&&o.type)));
 const active=async()=>(await pages({active:true}))[0];
 for(const k of['update','reload','executeScript','insertCSS']){const g=T[k]&&T[k].bind(T);if(g)set(T,k,(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0;
 return cb((async()=>{if(typeof a[0]!=='number'){const t=await active();if(a[0]==null)a.shift();if(t)a.unshift(t.id)}return g(...a)})(),f)})}
@@ -362,10 +368,7 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         description: m.description.clone(),
         mv: m.mv,
         source: source.into(),
-        dir: dir
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .to_string(),
+        dir: plain_path(dir),
         icon: m.icon.clone(),
         popup: m.popup.clone(),
         click: m.click,
@@ -375,6 +378,7 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         pinned: true,
         off_sessions: vec![],
         applied: BTreeMap::new(),
+        greeted: false,
         compat,
         reasons,
         permissions: m.permissions.clone(),
@@ -451,6 +455,41 @@ pub fn prepare_package(
         let _ = std::fs::remove_dir_all(&staging);
     }
     res
+}
+
+/// An installed extension after the data folder moved, or a portable copy did. Before the engine starts. True = something changed.
+pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
+    if e.source == "unpacked" || e.removed {
+        return false;
+    }
+    let old = PathBuf::from(&e.dir);
+    let (Some(version), Some(folder)) = (
+        old.file_name(),
+        old.parent().and_then(std::path::Path::file_name),
+    ) else {
+        return false;
+    };
+    let dir = root(data_root).join(folder).join(version);
+    let moved = dir != old && dir.is_dir();
+    if moved {
+        // Without a "key" in its manifest the engine makes the id from the path.
+        if e.id == path_id(&old) {
+            // What it kept belongs to the former id: it starts afresh.
+            tracing::warn!("extension {} has a new id after the move", e.name);
+            e.id = path_id(&dir);
+        }
+        e.dir = plain_path(&dir);
+    }
+    if moved {
+        // Every account gets it from where it is now; it is not new there (`greeted`).
+        e.greeted |= !e.applied.is_empty();
+        e.applied.clear();
+    }
+    moved
+}
+
+fn plain_path(p: &Path) -> String {
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
 }
 
 /// Unpacked downloads left by a run that quit with an install prompt open. Call only at startup.
@@ -548,6 +587,38 @@ mod tests {
         super::clean_staging(&d);
         assert!(!staged.exists() && kept.exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_extension_follows_its_data_folder() {
+        let l = std::env::temp_dir().join(format!("flux-settle-{}", crate::model::new_id()));
+        let new = l.join("FluxBrowser");
+        let own = |id: &str| super::root(&new).join(id).join("1.0");
+        std::fs::create_dir_all(own("abc")).unwrap();
+        std::fs::create_dir_all(own("local-1")).unwrap();
+        let ext = |source: &str, dir: std::path::PathBuf, id: String| -> super::Ext {
+            serde_json::from_value(serde_json::json!({"id":id,"name":"n","version":"1.0","mv":3,"source":source,
+                "dir":dir,"icon":null,"popup":null,"options":null,"enabled":true,"applied":{"p":"1.0"},
+                "compat":"full","reasons":[],"permissions":[],"hosts":[],"native_messaging":false}))
+            .unwrap()
+        };
+        let old = |id: &str| super::root(&l.join("Dotlane")).join(id).join("1.0");
+        let mut e = ext("store", old("abc"), "abc".into());
+        assert!(super::settle(&new, &mut e));
+        assert_eq!(std::path::Path::new(&e.dir), own("abc"));
+        assert!(e.id == "abc" && e.greeted && e.applied.is_empty());
+        assert!(!super::settle(&new, &mut e)); // once
+        let mut e = ext("file", old("local-1"), super::path_id(&old("local-1")));
+        assert!(super::settle(&new, &mut e));
+        assert_eq!(e.id, super::path_id(&own("local-1")));
+        // A folder of the user, and one that did not come along, stay as they are.
+        for mut e in [
+            ext("unpacked", old("abc"), "x".into()),
+            ext("store", old("gone"), "g".into()),
+        ] {
+            assert!(!super::settle(&new, &mut e) && !e.applied.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&l);
     }
 
     #[test]

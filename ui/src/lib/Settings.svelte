@@ -5,7 +5,7 @@
   import { copyText, radios, send } from "./ipc.svelte";
   import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch, UpdateView } from "./types";
   import { proxyError } from "./netopts";
-  import { BUTTONS, look, shows, dev, feat, FEATURES, DT_SIDES, windowsCalm } from "./edition";
+  import { BUTTONS, TOOLS, usable, look, shows, dev, feat, FEATURES, DT_SIDES, windowsCalm } from "./edition";
   import { toggleButton } from "./actions";
   import { withHint } from "./shortcuts";
   import Icon from "./Icon.svelte";
@@ -92,6 +92,8 @@
   const sameLook = $derived(l.corners === "soft" && l.density === "normal" && l.tab_width === 240 && l.motion === "full" && l.tab_preview && !l.hidden.length);
   const win = (p: Partial<InterfaceSettings>) => set({ interface: p });
   const SPOTS: [InterfaceSettings["toast_place"], string][] = [["top_left", "Top left"], ["top", "Top"], ["top_right", "Top right"], ["bottom_left", "Bottom left"], ["bottom", "Bottom"], ["bottom_right", "Bottom right"]];
+  // Little windows in the real colours (app.css).
+  const SHADES: ["grey" | "dark" | "black", string, string, string, string][] = [["grey", "Grey", "#1a1b1f", "#2d2e34", "#4b4d56"], ["dark", "Dark", "#0b0c0e", "#1e1f23", "#3a3b41"], ["black", "Black", "#000000", "#151517", "#353539"]];
   let nf = $state(""), as = $state(""), os = $state("");
   let px = $state(app.s.settings.proxy ?? "");
   const ago = (t?: number | null) => { if (!t) return "never"; const n = Math.round((Date.now() - t) / 60000); return n < 1 ? "just now" : n < 60 ? `${n} min ago` : n < 2880 ? `${Math.round(n / 60)} hours ago` : `${Math.round(n / 1440)} days ago`; };
@@ -145,6 +147,12 @@
     {#if secs.includes("Appearance")}
       <section>
         {@render seg("Theme", "", [["system", "Same as Windows"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => set({ theme: v as "system" | "light" | "dark" }))}
+        {#if s.theme !== "light"}
+          <div class="set" data-k="dark black grey gray night oled amoled">{@render text("Dark colours", s.theme === "system" ? "Used when Windows is set to dark." : "")}
+            <div class="shades" role="radiogroup" aria-label="Dark colours" use:radios>
+              {#each SHADES as [v, n, bg, bar, line]}<button role="radio" aria-checked={(s.dark_shade ?? "dark") === v} onclick={() => set({ dark_shade: v })} style:--b={bg} style:--p={bar} style:--l={line}><i aria-hidden="true"><b></b></i>{n}</button>{/each}
+            </div></div>
+        {/if}
         {@render sw("Liquid glass", app.s.glass_on || s.glass === false ? "The desktop shines through the bars, and pages through menus and messages." : "This version of Windows cannot draw it behind the window. Menus and messages still use it.", s.glass ?? true, (v) => set({ glass: v }))}
       </section>
       <section><h2>Window</h2>
@@ -152,6 +160,7 @@
         {@render seg("Height of the bars", "", [["compact", "Low"], ["normal", "Normal"], ["roomy", "High"]], l.density, (v) => win({ density: v as typeof l.density }))}
         {@render seg("Tab size", "", [["normal", "Normal"], ["compact", "Compact"], ["dots", "Icons only"]], s.tab_mode, (v) => set({ tab_mode: v as "normal" | "compact" | "dots" }))}
         {#if s.tab_mode === "normal"}<label class="set">{@render text("Widest tab")}<span class="rng"><input type="range" min="120" max="360" step="20" value={l.tab_width} onchange={(e) => win({ tab_width: +e.currentTarget.value })} />{l.tab_width} px</span></label>{/if}
+        {@render seg("Ctrl+Tab", l.tab_switch === "off" ? "Goes to the next tab at once." : "Hold Ctrl to see your tabs as pictures, and let go on the one you want.", [["recent", "Last used first"], ["order", "In tab order"], ["off", "No pictures"]], l.tab_switch, (v) => win({ tab_switch: v as typeof l.tab_switch }))}
         {@render sw("Picture when pointing at a tab", "Shows the page, its address and its memory use.", l.tab_preview, (v) => win({ tab_preview: v }))}
         {@render seg("Animations", windowsCalm.current && l.motion === "full" ? "Windows is set to show no animations, so Flux shows none. Choose On to see them all the same." : "Off makes every change instant.", [["full", "As Windows"], ["always", "On"], ["less", "Off"]], l.motion, (v) => win({ motion: v as "full" | "always" | "less" }))}
         <div class="set" data-k="alerts notifications toast position corner side">{@render text("Messages", "Where the notes of Flux appear on the page.")}
@@ -296,7 +305,10 @@
         </section>
         <section><h2>Tools</h2>
           {#each FEATURES.filter((f) => f.key !== "agent_control" && f.key !== "debug_port") as f (f.key)}{@render sw(f.label, f.note, s.developer[f.key], (v) => set({ developer: { [f.key]: v } }))}
-            {#if f.key === "devtools_shortcut" && s.developer.devtools_shortcut}{@render seg("DevTools open at", "", DT_SIDES.map(([v, l]) => [v, l]), s.devtools_side ?? "right", (v) => set({ devtools_side: v as DevtoolsSide }))}{/if}{/each}
+            {#if f.key === "devtools_shortcut" && s.developer.devtools_shortcut}{@render seg("DevTools open at", "", DT_SIDES.map(([v, l]) => [v, l]), s.devtools_side ?? "right", (v) => set({ devtools_side: v as DevtoolsSide }))}
+              {@render sw("Esc closes DevTools", "While you work in them. Off: Esc opens and closes the console there, as in Chrome.", s.devtools_esc !== false, (v) => set({ devtools_esc: v }))}{/if}{/each}
+          <div class="set block" data-k="developer tool button toolbar main bar pin isolated tab api interceptor">{@render text("Buttons in the main bar", "Give a tool a button of its own there. The one for isolated tabs stands beside the New tab button.")}
+            <div class="btns">{#each TOOLS.filter(usable) as t (t.id)}{@const on = !!look().pinned.includes(t.id)}<button aria-pressed={on} onclick={() => win({ pinned: on ? look().pinned.filter((x) => x !== t.id) : [...look().pinned, t.id] })}><Icon name={on ? "check" : "plus"} size={13} />{t.label}</button>{/each}</div></div>
         </section>
         {#if s.developer.isolated_accounts}
           <section><h2>Isolated sessions</h2>
@@ -349,6 +361,13 @@
   .btns button:hover { background: var(--surface-2); color: var(--text); }
   .btns button[aria-pressed="true"] { background: var(--accent-soft); border-color: transparent; color: var(--text); }
   /* A small window with six places in it. */
+  .shades { display: flex; gap: 6px; }
+  .shades button { display: grid; justify-items: center; gap: 5px; padding: 4px 4px 5px; border-radius: var(--radius); font-size: 12px; color: var(--text-muted); }
+  .shades i { display: block; width: 76px; height: 46px; overflow: hidden; border-radius: 6px; background: var(--b); border: 1px solid #ffffff2b; }
+  .shades b { display: block; height: 13px; background: linear-gradient(var(--l), var(--l)) 6px 4px / 26px 5px no-repeat, var(--p); }
+  .shades button:hover { color: var(--text); }
+  .shades button[aria-checked="true"] { color: var(--text); } .shades button[aria-checked="true"] i { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .shades button:focus-visible { box-shadow: var(--focus); }
   .spot { flex: none; display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(2, 22px); padding: 3px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .spot button { display: grid; place-items: center; border-radius: calc(var(--radius-sm) - 1px); } .spot i { width: 16px; height: 6px; border-radius: 3px; background: var(--dot-neutral); transition: background var(--dur); }
   .spot button:hover { background: var(--surface-3); } .spot button[aria-checked="true"] i { background: var(--accent); } .spot button:focus-visible { box-shadow: var(--focus); }

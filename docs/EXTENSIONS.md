@@ -24,16 +24,19 @@ Extensions do not run in private tabs: WebView2 starts none in an InPrivate prof
 - **Ids:** CRX installs write the signing key into `manifest.json` as `"key"`, so WebView2 uses the Web Store id. Unpacked
   folders without a key get Chromium's path-derived id (SHA-256 of the UTF-16LE absolute path).
 - **Worker wrapper** (`ext/worker.rs`, called from `ext/mod.rs` `prepare` after the signature check): an installed package
-  (store, CRX or zip) with an MV3 background service worker gets two files, `dotlane-worker.js` and `dotlane-compat.js`, next
+  (store, CRX or zip) with an MV3 background service worker gets two files, `flux-worker.js` and `flux-compat.js`, next
   to the worker. The wrapper imports the original worker and does two things: `tabs.query` and `windows.*` answer as in a
   one-window browser (`popup` windows report as `normal`), and a toolbar click on an extension with no popup reaches
   `action.onClicked`. `tabs.create`, `tabs.duplicate` and `windows.create`
   (own pages) return the tab Flux opened, and the extension can open its own pages (next point). The wrapper has no channel to Rust and does not replace an existing file. Unpacked extensions are left
   as they are. Only new installs and updates get the wrapper; an installed extension keeps its old files until updated.
+  Extensions installed before the rename (file names `dotlane-worker.js`, `dotlane-compat.js`, marks `#dotlane`) keep those
+  names until their next update; the update replaces them with the new names (OD-034, `ext/worker.rs` tests). Chromium registers a worker once per
+  version, so the new name is not used before the next version (`ext/worker.rs`, `OLD`).
 - **Extension pages as tabs.** A website must not be able to open `chrome-extension://` pages, but WebView2 names the
   website in front as the opener when a *worker* calls `tabs.create`. So:
   - a page of an extension may open pages of the same extension (`platform.rs` `hook_ext_pages`, `same_extension`);
-  - a worker's request carries `#dotlane=<key>`, a random key made at each install (`Ext.page_key`). Rust compares it
+  - a worker's request carries `#flux=<key>`, a random key made at each install (`Ext.page_key`). Rust compares it
     (`worker.rs` `own_page`), removes it, and opens the clean address. It is never logged or sent to the UI;
   - no key is written when `web_accessible_resources` lets a website read the wrapper (for example `*` or `*.js`): then
     worker-opened pages stay blocked for that extension;

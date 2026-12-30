@@ -120,12 +120,13 @@ fn free_debug_port() -> Option<u16> {
     (9222..=9231).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
 }
 
-/// Opaque chrome background without glass (`--bg` in ui/src/app.css).
-pub fn bg(dark: bool) -> (u8, u8, u8, u8) {
-    if dark {
-        (0x12, 0x13, 0x16, 0xFF)
-    } else {
-        (0xe9, 0xe9, 0xed, 0xFF)
+/// Opaque chrome background without glass (`--bg` in ui/src/app.css). `shade`: Settings.dark_shade.
+pub fn bg(dark: bool, shade: &str) -> (u8, u8, u8, u8) {
+    match shade {
+        _ if !dark => (0xe9, 0xe9, 0xed, 0xFF),
+        "grey" => (0x1a, 0x1b, 0x1f, 0xFF),
+        "black" => (0, 0, 0, 0xFF),
+        _ => (0x0b, 0x0c, 0x0e, 0xFF),
     }
 }
 
@@ -346,10 +347,10 @@ impl Views {
         if *env == Env::default() || self.pctx.contains_key(env) {
             return Ok(());
         }
-        if let Some(id) = &env.own {
-            if crate::vault::closed(&self.data_dir.join(own_dir(id))) {
-                return Err("the secret profile is locked");
-            }
+        if let Some(id) = &env.own
+            && crate::vault::closed(&self.data_dir.join(own_dir(id)))
+        {
+            return Err("the secret profile is locked");
         }
         let dir = self.data_dir.join(env.dir());
         // Read by the browser process of this folder when it starts, which the first view makes it do.
@@ -603,11 +604,11 @@ impl Views {
                     return true;
                 }
                 // A link out of the popup opens as a tab of the same account.
-                let _ = p1.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(u)));
+                let _ = p1.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(n, u)));
                 false
             })
             .with_new_window_req_handler(move |u, _| {
-                let _ = p2.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(u)));
+                let _ = p2.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(n, u)));
                 NewWindowResponse::Deny
             })
             .with_on_page_load_handler({

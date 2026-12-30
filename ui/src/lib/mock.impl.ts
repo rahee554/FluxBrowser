@@ -50,7 +50,7 @@ const st: State = {
     theme: "system", tab_mode: "normal", default_session_mode: "shared", developer_mode: DEV, startup: "restore", page_background: "theme", accent: "default", glass: true, new_tab: { search: true, clock: false, bookmarks: true, visited: true, recent: false, dim: 30 }, perf_mode: "balanced", https_upgrade: true,
     max_live_webviews: 8, suspend_after_min: 15, dot_size: 8, group_line_px: 2,
     search_url: "https://duckduckgo.com/?q={q}",
-    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, agent_control: false, debug_port: false },
+    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, interceptor: true, api_client: true, json_view: true, agent_control: false, debug_port: false },
     cache: { smart_clean: true, keep_minutes: 30, max_mb: 512, trim_cachestorage: false },
     memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, ram_cap_mb: null, never_freeze: ["mail.example.com"] },
     shields: {
@@ -202,6 +202,7 @@ export function mockHandle(c: Cmd): void {
       break;
     }
     case "profile_lock": lock(); break;
+    case "api_send": { const { id, request: r } = c; return void setTimeout(() => tell({ type: "api_answer", id, tab_id: c.tab, answer: { status: 200, reason: "OK", url: r.url, ms: 184, first_ms: 150, kind: "application/json", size: 96, headers: [["content-type", "application/json"]], hops: [], body: JSON.stringify({ method: r.method, headers: Object.fromEntries(r.headers), items: [{ id: 1, name: "One" }] }) } }), 400); }
     case "local_servers": return void tell({ type: "local_servers", items: [{ port: 3000, process: "node.exe", pid: 4120, open: false }, { port: 5173, process: "node.exe", pid: 9932, open: false }, { port: 8000, process: "php.exe", pid: 7010, open: true }, { port: 5432, process: "postgres.exe", pid: 3300, open: false }, { port: 49670, process: "lsass.exe", pid: 900, open: true }] });
     case "agents_list": return void tell({ type: "agents", items: [
       { id: "a", name: "Claude Code", since: Date.now() - 6e5, last: Date.now() - 900, doing: "click", count: 214, paused: aiPaused, active: !aiPaused, tabs: st.tabs.slice(0, 2).map((t, i) => ({ id: t.id, title: t.title, url: t.url, favicon: null, hidden: i === 1, state: null })) },

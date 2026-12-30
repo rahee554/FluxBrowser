@@ -6,6 +6,8 @@
   import { openSettings } from "./store.svelte";
   import { tools } from "./tools.svelte";
   import Icon from "./Icon.svelte";
+  import ApiPanel from "./ApiPanel.svelte";
+  import { menuAt } from "./ui.svelte";
   import InterceptPanel from "./InterceptPanel.svelte";
   import RulesPanel from "./RulesPanel.svelte";
   import ConditionsPanel from "./ConditionsPanel.svelte";
@@ -21,7 +23,7 @@
   const tab = $derived(activeTab(app.s));
   const ALL = [
     { id: "agents", label: "Agents", key: "agent_control" }, { id: "ask", label: "Point and ask", key: "page_tools" }, { id: "moment", label: "What happened", key: "page_tools" }, { id: "check", label: "Page check", key: "page_tools" }, { id: "points", label: "Save points", key: "page_tools" },
-    { id: "intercept", label: "Interceptor", key: "request_rules" }, { id: "rules", label: "Request rules", key: "request_rules" }, { id: "conditions", label: "Conditions", key: "network_console_panels" }, { id: "cookies", label: "Cookies", key: "cookie_tools" },
+    { id: "api", label: "API client", key: "api_client" }, { id: "intercept", label: "Interceptor", key: "interceptor" }, { id: "rules", label: "Request rules", key: "request_rules" }, { id: "conditions", label: "Conditions", key: "network_console_panels" }, { id: "cookies", label: "Cookies", key: "cookie_tools" },
     { id: "scripts", label: "Scripts", key: "page_tools" }, { id: "servers", label: "Servers", key: "page_tools" },
   ] as const;
   // Only the tools that are switched on.
@@ -53,7 +55,11 @@
     queueMicrotask(() => document.getElementById("dk-" + dock.tab)?.focus());
   }
   const setPos = () => { dock.pos = dock.pos === "bottom" ? "right" : "bottom"; persistDock(); };
-  $effect(() => { void dock.pos; document.getElementById(`dk-${dock.tab}`)?.scrollIntoView({ block: "nearest", inline: "nearest" }); });
+  // Tabs without room go into the menu behind "»".
+  let strip: HTMLElement | undefined = $state(), hidden = $state(false);
+  const fit = () => { hidden = !!strip && strip.scrollWidth > strip.clientWidth + 1; };
+  $effect(() => { if (!strip) return; void TABS; fit(); const ro = new ResizeObserver(fit); ro.observe(strip); return () => ro.disconnect(); });
+  $effect(() => { void dock.pos; void hidden; document.getElementById(`dk-${dock.tab}`)?.scrollIntoView({ block: "nearest", inline: hidden ? "center" : "nearest" }); });
 </script>
 
 <section class="dock {dock.pos}" aria-label="Developer dock" style={dock.pos === "bottom" ? `height:${dock.h}px` : `width:${dock.w}px`}>
@@ -61,12 +67,13 @@
   <div class="grip" role="separator" tabindex="0" aria-orientation={dock.pos === "bottom" ? "horizontal" : "vertical"}
     aria-label="Resize developer dock" onpointerdown={drag} onkeydown={key}></div>
   <header>
-    <div class="tabs" role="tablist" aria-label="Developer tools" tabindex="-1" onkeydown={tabKey}>
+    <div class="tabs" role="tablist" aria-label="Developer tools" tabindex="-1" onkeydown={tabKey} class:cut={hidden} bind:this={strip}>
       {#each TABS as t}
         <button id="dk-{t.id}" role="tab" aria-selected={dock.tab === t.id} aria-controls="dk-panel" tabindex={dock.tab === t.id ? 0 : -1}
           class:on={dock.tab === t.id} onclick={() => (dock.tab = t.id)}>{t.label}{#if t.id === "conditions" && tab?.net_conditions_active}<i class="cd"></i>{/if}{#if t.id === "intercept" && tab?.net_held != null}<span class="n" class:zero={!tab.net_held}>{tab.net_held || "on"}</span>{/if}{#if t.id === "moment" && tools.moment?.on && tools.moment.tab_id === tab?.id}<i class="cd rec"></i>{/if}</button>
       {/each}
     </div>
+    {#if hidden}<button class="icon-btn" aria-label="All tools" title="All tools" aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, TABS.map((t) => ({ label: t.label, checked: dock.tab === t.id ? true : undefined, run: () => (dock.tab = t.id) })))}><Icon name="all" size={15} /></button>{/if}
     <span class="sp"></span>
     <!-- Elements, Network, Console and the rest are WebView2's own DevTools. -->
     {#if feat("devtools_shortcut")}<button class="btn quiet" title="Elements, Network, Console (F12)" onclick={() => runShortcut("devtools")}>{dock.pos === "right" ? "DevTools" : "Open DevTools"}</button>{/if}
@@ -76,6 +83,7 @@
   <div class="panel" id="dk-panel" role="tabpanel" aria-labelledby="dk-{dock.tab}">
     {#if !TABS.length}
       <p class="empty">The tools of the dock are switched off. <button class="btn" onclick={() => openSettings("Developer")}>Developer settings</button></p>
+    {:else if dock.tab === "api"}<ApiPanel {tab} />
     {:else if !tab}
       <p class="empty">Open a tab to inspect it.</p>
     {:else if dock.tab === "intercept"}{#key tab.id}<InterceptPanel {tab} />{/key}
@@ -102,6 +110,7 @@
   .grip:hover, .grip:focus-visible { background: var(--accent-soft); box-shadow: none; }
   header { display: flex; align-items: center; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--border); flex: none; }
   .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 36px; align-items: center; }
+  .tabs.cut { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
   .dock.right .tabs button { padding: 0 7px; } .tabs button { flex: none; } header > :global(.btn), header > :global(.icon-btn) { flex: none; }
   .dock.right header > :global(.btn) { padding: 0 8px; }
   .tabs button { position: relative; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; transition: background var(--dur), color var(--dur); }

@@ -1,20 +1,26 @@
 //! DevTools beside the page. WebView2 only opens its DevTools as a window of their own; that very window is put
 //! into ours (OD-025). Nothing of them is copied and no debugging port is opened. UI thread only.
 use crate::{platform, Ev};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use tao::event_loop::EventLoopProxy;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowExW, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, IsIconic, IsWindow, PostMessageW, SetForegroundWindow, SetParent,
-    SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, GWL_STYLE, HWND_TOP, OBJID_WINDOW,
-    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_RESTORE, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP,
+    CreateWindowExW, DestroyWindow, FindWindowExW, GetClassNameW, GetGUIThreadInfo,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsChild, IsIconic, IsWindow, PostMessageW,
+    SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS, EVENT_OBJECT_NAMECHANGE,
+    EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, GWL_STYLE, HWND_MESSAGE, HWND_TOP,
+    OBJID_WINDOW, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_CLOSE,
+    WM_HOTKEY, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP,
 };
 
 /// Title bar and frame of a normal window: given back when the DevTools become one again.
@@ -28,6 +34,9 @@ struct Watch {
     known: HashSet<isize>,
     /// Our main window while DevTools belong inside it; None = they stay windows of their own.
     main: Option<isize>,
+    /// Closes the DevTools with Esc; there while any are open and the setting is on.
+    esc: Option<Rc<Esc>>,
+    esc_on: bool,
     /// Windows taken in when they were created, before they had a name or were shown: no window flashes up.
     early: HashMap<isize, (DevWin, isize)>,
 }
@@ -42,15 +51,19 @@ thread_local! {
 /// Report the DevTools windows of these browser processes from now on (`Ev::Devtools`). Cheap to call again.
 /// `main` = the window they are docked in.
 pub fn watch(pids: Vec<u32>, main: Option<isize>, px: &EventLoopProxy<Ev>) {
-    WATCH.with_borrow_mut(|w| {
+    // Nothing of `Esc` is made or dropped while WATCH is borrowed: that may bring window events in.
+    let old = WATCH.with_borrow_mut(|w| {
         let w = w.get_or_insert_with(|| Watch {
             px: px.clone(),
             hooks: HashMap::new(),
             known: HashSet::new(),
             main: None,
+            esc: None,
+            esc_on: false,
             early: HashMap::new(),
         });
         w.main = main;
+        let had = w.hooks.len();
         for pid in pids {
             w.hooks.entry(pid).or_insert_with(|| {
                 [
@@ -71,7 +84,10 @@ pub fn watch(pids: Vec<u32>, main: Option<isize>, px: &EventLoopProxy<Ev>) {
                 .collect()
             });
         }
+        // Esc listens for the focus in each browser process: a new one needs new hooks (`esc` follows).
+        w.esc.take_if(|_| w.hooks.len() != had)
     });
+    drop(old);
 }
 
 /// DevTools are switched off: no hook stays (OD-020).
@@ -107,7 +123,8 @@ unsafe extern "system" fn on_event(
     }
     let gone = event == EVENT_OBJECT_DESTROY;
     if gone {
-        WATCH.with_borrow_mut(|w| w.as_mut().and_then(|w| w.early.remove(&id)));
+        let early = WATCH.with_borrow_mut(|w| w.as_mut().and_then(|w| w.early.remove(&id)));
+        drop(early); // its host window goes after the borrow
     } else if !is_devtools(hwnd) {
         // A name of something else: not ours after all.
         if event == EVENT_OBJECT_NAMECHANGE && named(hwnd) {
@@ -115,8 +132,8 @@ unsafe extern "system" fn on_event(
         }
         return;
     }
-    WATCH.with_borrow_mut(|w| {
-        let Some(w) = w else { return };
+    let news = WATCH.with_borrow_mut(|w| {
+        let Some(w) = w else { return false };
         let news = if gone {
             w.known.remove(&id)
         } else {
@@ -125,7 +142,197 @@ unsafe extern "system" fn on_event(
         if news {
             let _ = w.px.send_event(Ev::Devtools(id, !gone));
         }
+        news
     });
+    if news {
+        esc_sync();
+    }
+}
+
+/// Whether Esc closes the DevTools that have the keyboard.
+pub fn esc(on: bool) {
+    WATCH.with_borrow_mut(|w| {
+        if let Some(w) = w {
+            w.esc_on = on;
+        }
+    });
+    esc_sync();
+}
+
+/// Make or drop `Esc` as needed: decided under a borrow of WATCH, done after it.
+fn esc_sync() {
+    let (old, pids) = WATCH.with_borrow_mut(|w| match w {
+        Some(w) if !w.wants_esc() => (w.esc.take(), None),
+        Some(w) if w.esc.is_none() => (None, Some(w.hooks.keys().copied().collect::<Vec<_>>())),
+        _ => (None, None),
+    });
+    drop(old);
+    let Some(new) = pids.and_then(|p| Esc::new(p.into_iter())) else {
+        return;
+    };
+    let new = Rc::new(new);
+    // An event meanwhile may have made one, or the last DevTools are gone.
+    let inside = WATCH.with_borrow_mut(|w| {
+        let w = w.as_mut().filter(|w| w.wants_esc() && w.esc.is_none())?;
+        w.esc = Some(new.clone());
+        Some(w.focused().is_some())
+    });
+    if let Some(inside) = inside {
+        new.hold(inside);
+    }
+}
+
+impl Watch {
+    fn wants_esc(&self) -> bool {
+        self.esc_on && !self.known.is_empty()
+    }
+
+    /// The DevTools window that has the keyboard now.
+    fn focused(&self) -> Option<HWND> {
+        let mut g = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `g` is a live out-param with its size set; thread 0 = the one in front. IsChild accepts any
+        // window, also one that is gone.
+        unsafe {
+            GetGUIThreadInfo(0, &mut g).ok()?;
+            let at = g.hwndFocus;
+            self.known
+                .iter()
+                .map(|w| HWND(*w as _))
+                .find(|w| *w == at || IsChild(*w, at).as_bool())
+        }
+    }
+}
+
+/// Esc in the DevTools. They are a window of the browser process that takes its own keys, so Windows is asked for
+/// this one key, and only while the keyboard is inside a DevTools window: everywhere else Esc is as ever, and no
+/// other key is ever seen.
+struct Esc {
+    /// A window of ours that is never shown; it gets the key.
+    win: HWND,
+    hooks: Vec<HWINEVENTHOOK>,
+    held: Cell<bool>,
+}
+
+impl Esc {
+    fn new(pids: impl Iterator<Item = u32>) -> Option<Self> {
+        // SAFETY: a plain message-only window of this thread; `esc_proc` has the signature of a subclass and is
+        // removed with the window. `on_focus` is as `on_event` in `watch`.
+        unsafe {
+            let win = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .ok()?;
+            if !SetWindowSubclass(win, Some(esc_proc), 1, 0).as_bool() {
+                let _ = DestroyWindow(win);
+                return None;
+            }
+            let hook =
+                |e, pid| SetWinEventHook(e, e, None, Some(on_focus), pid, 0, WINEVENT_OUTOFCONTEXT);
+            let mut hooks = vec![hook(EVENT_SYSTEM_FOREGROUND, 0)];
+            hooks.extend(
+                pids.chain([std::process::id()])
+                    .map(|p| hook(EVENT_OBJECT_FOCUS, p)),
+            );
+            hooks.retain(|h| !h.is_invalid());
+            Some(Self {
+                win,
+                hooks,
+                held: Cell::new(false),
+            })
+        }
+    }
+
+    /// Never called while WATCH is borrowed.
+    fn hold(&self, on: bool) {
+        // Set first: a nested event then finds it done.
+        if self.held.replace(on) == on {
+            return;
+        }
+        // SAFETY: the window is ours and alive as long as `self`.
+        unsafe {
+            if on {
+                // Another program may have the key already: then Esc does not close, nothing else changes.
+                if RegisterHotKey(Some(self.win), 1, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_err() {
+                    self.held.set(false);
+                }
+            } else {
+                let _ = UnregisterHotKey(Some(self.win), 1);
+            }
+        }
+    }
+}
+
+impl Drop for Esc {
+    fn drop(&mut self) {
+        self.hold(false);
+        // SAFETY: hooks and window were made by this thread and are given up once.
+        unsafe {
+            for h in self.hooks.drain(..) {
+                let _ = UnhookWinEvent(h);
+            }
+            let _ = DestroyWindow(self.win);
+        }
+    }
+}
+
+unsafe extern "system" fn on_focus(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    focus_changed();
+}
+
+/// Hold Esc only while the keyboard is inside a DevTools window.
+fn focus_changed() {
+    let now = WATCH.with(|w| {
+        let w = w.try_borrow().ok()?;
+        let w = w.as_ref()?;
+        Some((w.esc.clone()?, w.focused()))
+    });
+    if let Some((esc, at)) = now {
+        esc.hold(at.is_some());
+    }
+}
+
+// SAFETY: called by Windows on this thread with valid arguments; everything but our key goes on to DefSubclassProc.
+unsafe extern "system" fn esc_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_HOTKEY {
+            let at = WATCH.with(|w| w.try_borrow().ok()?.as_ref()?.focused());
+            match at {
+                Some(at) => DevWin::new(String::new(), at.0 as isize).close(),
+                None => focus_changed(), // none of them has the keyboard: give the key back
+            }
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
 }
 
 /// Only the DevTools have a window with a title bar in the browser process (dialogs and menus are drawn in ours or
@@ -156,14 +363,15 @@ fn take_early(hwnd: HWND) {
     if !d.docked() {
         return;
     }
-    WATCH.with_borrow_mut(|w| {
-        let Some(w) = w else { return };
-        w.early.insert(id, (d, main));
+    let _replaced = WATCH.with_borrow_mut(|w| {
+        let w = w.as_mut()?;
+        let replaced = w.early.insert(id, (d, main));
         let px = w.px.clone();
         std::thread::spawn(move || {
             std::thread::sleep(UNNAMED);
             let _ = px.send_event(Ev::DevtoolsUnnamed(id));
         });
+        replaced
     });
 }
 

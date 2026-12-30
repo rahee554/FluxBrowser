@@ -1,0 +1,2 @@
+# The layout of the code stays as it is; the language edition is 2024 (Cargo.toml).
+style_edition = "2021"

@@ -126,10 +126,39 @@ CDP `Fetch` (`requestPaused`, `continueRequest`, `continueResponse`, `fulfillReq
 | Seen | The last 100 requests per tab that went through, in memory. Look at one, send it again (`resend`: a `fetch` in its page, with the cookies of the page; CORS applies; in a world the page cannot see, and only while the tab shows the site the request came from or goes to) or make a rule of it |
 | Limit | 200 held per tab. Further requests pass. Edited bodies at most 5 MB |
 | Private windows | Refused |
-| Switch | Developer Mode, Request rules. Turning it off releases everything and turns the interceptor off |
+| Switch | Developer Mode, Interceptor (`developer.interceptor`, OD-034). Turning it off releases everything and turns the interceptor off |
+| Modes | Watch: the page works as always, nothing waits (choosing it turns holding off). Hold: each request waits until the user lets it go. The panel is the Interceptor tab of the dock |
+| Export | The picked requests go to the Downloads folder as HAR, JSON, curl or CSV. Cookies and sign-in headers are left out unless ticked. Refused for private windows and the Secret profile (`app/netexport.rs`) |
 | Agent holds | If an agent turned it on, each held request goes on unchanged after 60 s. A hold from the UI has no time limit |
 | Also released | `off`; the tab loads a new page; the user takes the tab over from an agent (also turns it off) |
 | Refused change | If the engine refuses a change, the request goes on unchanged and Flux shows a toast |
+
+## API client
+
+Developer Mode, switch "API client" (`developer.api_client`, OD-034). The API panel sends one request of the user's own
+(method, address, headers, body, time limit 1-300 s). It goes out from Flux, not from the page: no CORS, any header, any
+method except CONNECT. Code: `apps/desktop/src/api.rs`, `app/toolcmd.rs`; wire format: [IPC.md](IPC.md#api-client-request-export-json-view-od-034-behaviour-docsnetworkmd).
+
+| Topic | Behaviour |
+|---|---|
+| Cookies | Only with the box ticked. Then the cookies this tab has for that address are sent. The website must be open in that tab first |
+| Unchecked certificate | Allowed for servers under development. Never together with cookies, unless the address is this computer (`localhost`, `127.x.x.x`, `::1`) and no proxy is in use |
+| Redirects | Followed when asked, at most 10. Headers that may carry a key (anything but Accept, Accept-Language, Content-Type, Content-Length, User-Agent) and cookies do not go to another site. A body stays on its site. A 303, or a 301 or 302 after POST, becomes GET without a body |
+| DNS server | With a DNS server of the user and no proxy, only `localhost` and IP addresses work. Flux does not ask another server instead. A proxy of the tab's session is used for names |
+| Answers | Up to 5 MB. An image up to 2 MB is shown as a picture. Nothing of a request or answer is logged or stored |
+| User agent | `FluxBrowser`, unless a header gives another |
+
+### JSON view
+
+Developer Mode, switch "JSON view" (`developer.json_view`). A page whose type is JSON is shown as a tree you can fold,
+search and copy, and its lists as a table you can edit. The script is `ui/src/lib/jsonview.js`. It runs in a world of its
+own (`flux-json`): the page cannot change it, and it works where the page may not run scripts. API answers use the same view.
+
+## Recorded requests export
+
+Only the user starts it, from the Interceptor. Formats: HAR, JSON, curl, CSV. Bodies only if ticked. Cookies and other
+sign-in headers only if ticked. Refused for private windows and the Secret profile. Agents use `net_export_har`
+instead, which has its own rules (MCP.md).
 
 ## User agent precedence
 
@@ -147,6 +176,15 @@ The first that applies wins (`apps/desktop/src/ua.rs`, `App::ua_step` in `app/ne
 A site rule is `example.com` (with subdomains), `localhost:3000`, or with a path (`example.com/shop`). The longest
 matching rule wins. When the value changes on a navigation, the request hook also writes the header, because the view
 setting comes too late for the first request.
+
+### Versions in the list
+
+The list offers Chrome, Edge, Firefox, Safari and Samsung Internet. Chrome and Edge carry the version of the engine that
+runs. Safari and Samsung Internet come with Flux. Firefox takes the present version from Mozilla's public list
+(`https://product-details.mozilla.org/1.0/firefox_versions.json`, field `LATEST_FIREFOX_VERSION`, through the proxy of
+Flux if one is set). It is asked for at most once a week, only with automatic updates on and Developer Mode on
+(`app.rs`, `ua::fetch_due`). The request sends no information about the user. A chosen user agent that names an older
+browser is renewed to the present version; a user agent saved under a name of the user's own is never changed.
 
 ## Custom DNS
 

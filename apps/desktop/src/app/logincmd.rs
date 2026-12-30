@@ -639,23 +639,23 @@ impl App {
         if self.login_wanted().as_deref() != Some(tab) {
             return;
         }
-        let gen = self.logins.generation;
+        let epoch = self.logins.generation;
         let t = tab.to_string();
         self.cdp(tab, "Page.getFrameTree", json!({}), move |app, r| {
-            if gen != app.logins.generation || app.login_wanted().as_deref() != Some(t.as_str()) {
+            if epoch != app.logins.generation || app.login_wanted().as_deref() != Some(t.as_str()) {
                 return;
             }
             let Some((frame, loader, origin)) = r.ok().and_then(|v| main_frame(&v)) else {
                 return;
             };
-            if let Some(a) = app.logins.armed.as_ref().filter(|a| a.tab == t) {
-                if a.loader == loader {
-                    return;
-                }
+            if let Some(a) = app.logins.armed.as_ref().filter(|a| a.tab == t)
+                && a.loader == loader
+            {
+                return;
             }
             app.login_close(Some(&t));
             app.logins.generation += 1;
-            let gen = app.logins.generation;
+            let epoch = app.logins.generation;
             app.logins.armed = Some(Armed {
                 tab: t.clone(),
                 loader,
@@ -665,7 +665,7 @@ impl App {
             let p = json!({"frameId": frame, "worldName": "flux-login"});
             let t2 = t.clone();
             app.cdp(&t, "Page.createIsolatedWorld", p, move |app, r| {
-                if gen != app.logins.generation {
+                if epoch != app.logins.generation {
                     return;
                 }
                 let ctx = r.ok().and_then(|v| v["executionContextId"].as_i64());
@@ -680,12 +680,12 @@ impl App {
                 // Is it in the document it was made for? Another one can have come in between.
                 let t3 = t2.clone();
                 app.cdp(&t2, "Page.getFrameTree", json!({}), move |app, r| {
-                    if gen != app.logins.generation {
+                    if epoch != app.logins.generation {
                         return;
                     }
                     let now = r.ok().and_then(|v| loader_of(&v));
                     if app.logins.armed.as_ref().map(|a| &a.loader) == now.as_ref() {
-                        app.login_listen(&t3, c, gen);
+                        app.login_listen(&t3, c, epoch);
                     } else {
                         app.logins.armed = None;
                         app.login_arm(&t3);
@@ -696,7 +696,7 @@ impl App {
     }
 
     /// Wait for the next events of the script.
-    fn login_listen(&mut self, tab: &str, context: i64, gen: u64) {
+    fn login_listen(&mut self, tab: &str, context: i64, epoch: u64) {
         let p = json!({
             "contextId": context, "awaitPromise": true, "returnByValue": true,
             "expression": format!("({PAGE_JS})('next')"),
@@ -719,7 +719,7 @@ impl App {
                 // The script can land in a document that came a moment later than the one it was made for.
                 .filter(|s| origin_of(&s.origin).is_ok_and(|o| o == origin))
                 .map(|s| s.events);
-            let current = gen == app.logins.generation;
+            let current = epoch == app.logins.generation;
             let Some(events) = events else {
                 // The document is gone. The next one arms again.
                 if current {
@@ -742,8 +742,8 @@ impl App {
                         app.login_event(&t2, &origin, e);
                     }
                 }
-                if gen == app.logins.generation {
-                    app.login_listen(&t2, context, gen);
+                if epoch == app.logins.generation {
+                    app.login_listen(&t2, context, epoch);
                 }
             });
         });
@@ -875,12 +875,12 @@ impl App {
         if private || self.sealed(&scope, |_, _| ()).is_none() {
             return;
         }
-        if username.is_empty() {
-            if let Some((o, name, at)) = self.logins.names.get(tab) {
-                if o == origin && at.elapsed() < NAME_FOR {
-                    username.clone_from(name);
-                }
-            }
+        if username.is_empty()
+            && let Some((o, name, at)) = self.logins.names.get(tab)
+            && o == origin
+            && at.elapsed() < NAME_FOR
+        {
+            username.clone_from(name);
         }
         tracing::debug!("login: submit candidate received");
         let now = Instant::now();

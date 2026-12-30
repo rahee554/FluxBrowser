@@ -13,8 +13,8 @@ the public binary too. They are refused at one point
 (`Cmd::dev_gate`, called first in `App::cmd`) unless `Settings::effective()` has the matching toggle on; a refused
 command is dropped, a warning names only the command, and the UI gets an error toast. Toggles: devtools_shortcut
 (`devtools*`), agent_control (`agent_pause`, `window_size`, `agent_answer`, `agents_list`, `agent_stop`, `agent_show`), page_tools
-("Page tools" and "Tools for agents and people" below), network_console_panels (`net_*`), request_rules
-(`net_rule_*`, `net_intercept`), cookie_tools, responsive_toolbar (`set_emulation`), per_tab_ua,
+("Page tools" and "Tools for agents and people" below), network_console_panels (`net_capture`, `net_clear`, `net_get`, `net_export_har`, `net_replay`), interceptor
+(`net_intercept`, `net_export`), request_rules (`net_rule_*`), api_client (`api_send`), json_view (JSON pages, no command), cookie_tools, responsive_toolbar (`set_emulation`), per_tab_ua,
 load_unpacked_extensions, isolated_accounts (`update_session.proxy`). While Developer Mode is off,
 `effective()` still has `devtools_shortcut` on (OD-025), so the `devtools*` commands pass in public mode. `set_user_agent` scope `all` is public
 and writes `settings.user_agent`, the same field as `set_settings.user_agent` (validated by `valid_ua`).
@@ -90,7 +90,9 @@ type Cmd =
   | { cmd: "tab_shot" }               // picture of the visible page for the tab hover card; answers with `tab_shot`
   | { cmd: "tab_mem"; id: string }    // memory of the tab's process; answers with `tab_mem`
   | { cmd: "set_tab_dns"; ids: string[]; server: string | null } // per_tab_dns; null = as other tabs; not over automation (docs/NETWORK.md)
-  | { cmd: "net_intercept"; id: string; req: InterceptReq } // request_rules; see "Request interceptor" below
+  | { cmd: "net_intercept"; id: string; req: InterceptReq } // interceptor; see "Request interceptor" below
+  | { cmd: "net_export"; id: string; req_ids: string[]; format: "har" | "json" | "curl" | "csv"; bodies: boolean; secrets: boolean } // interceptor; see "API client" below
+  | { cmd: "api_send"; id: number; tab: string | null; request: ApiRequest } // api_client; answers with `api_answer`, see "API client" below
   | { cmd: "screenshot"; ids: string[] }
   | { cmd: "find"; id: string; text: string; forward: boolean }  // same text again = next/previous match; answers with find_result
   | { cmd: "find_stop"; id: string }                   // remove the highlights
@@ -152,7 +154,7 @@ interface Session { id: string; name: string; profile: string; color: string | n
   shields?: boolean | null;
   dns_server?: string | null; home?: string | null; } // made by `set_tab_dns`: its server, and the session its tabs came from
 interface Workspace { id: string; name: string; }
-interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "compact" | "dots";
+interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "dark" | "black" /* how dark the dark theme is; default "dark" */; tab_mode: "normal" | "compact" | "dots";
   default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string;
@@ -163,6 +165,7 @@ interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "c
   auto_update: boolean;         // default true; agents cannot change it (docs/AUTO_UPDATE.md)
   agent_rules: AgentRules;      // see "Agents"; a patch may carry any part; agents cannot change it
   devtools_side: "right" | "bottom" | "left" | "window"; // default "right"
+  devtools_esc: boolean;        // Esc closes the DevTools that have the keyboard; default on (devdock.rs)
   dns_server?: string | null;   // DNS-over-HTTPS https:// address, null/"" clears; after a restart (docs/NETWORK.md)
   user_agent?: string | null;   // overall User-Agent (null/"" clears)
   site_user_agents: { site: string; ua: string }[]; // at most 200; a patch replaces the list (docs/NETWORK.md)
@@ -176,11 +179,16 @@ interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "co
   tab_width: number;            // 120-360 px, default 240
   motion: "full" | "always" | "less"; // full = as Windows says
   tab_preview: boolean; // picture card on tab hover
-  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session")[]; }
+  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session")[];
+  pinned: PinnedTool[]; } // developer tools with a button in the main bar; none by default. Settings key is `interface.pinned` (model.rs PINNABLE)
+type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
 interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: boolean; dock: boolean;
   network_console_panels: boolean; // Settings label "Network conditions"
   isolated_accounts: boolean;      // "Isolated sessions"
   cookie_tools: boolean; load_unpacked_extensions: boolean; per_tab_ua: boolean; per_tab_dns: boolean; request_rules: boolean; page_tools: boolean;
+  interceptor: boolean;            // See and hold requests of a tab, and save them (the Interceptor; OD-034)
+  api_client: boolean;             // Requests of your own to an API (the API panel; OD-034)
+  json_view: boolean;              // A page that is only JSON is shown as a tree (OD-034)
   agent_control: boolean;          // Settings > Developer > AI Agent Control (docs/MCP.md)
   debug_port: boolean; }           // Debugging port for outside Playwright scripts, off by default (OD-022); applies after a restart
 interface State { workspaces: Workspace[]; active_workspace_id: string;
@@ -191,7 +199,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   settings: Settings;
   agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused">; names?: Record<string, string> /* tab -> name of its agent, only for the UI */ } | null; // tabs under an agent's control, or taken over by the user // set while AI Agent Control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
   debug_port?: number | null; // the debugging port open in this run; null = none
-  devtools: string[];         // ids of tabs whose DevTools are docked beside the page
+  devtools: string[];         // ids of tabs whose DevTools are docked beside the page; with devtools_side "window", of tabs with an open DevTools window
   window: { maximized: boolean; focused: boolean; fullscreen: boolean };
   net_rules: object[];        // docs/NETWORK.md
   bookmarks: { id: string; url: string; title: string; created_at: number; favicon?: string | null }[];
@@ -200,6 +208,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   shield_stats: object; shield_sites_disabled: string[];
   extensions: object[]; ext_prompt: object | null;  // see "Chrome extensions"
   background_rev: number; glass_on: boolean;
+  ua_firefox?: number;     // present Firefox version, for the user agents one can choose (docs/NETWORK.md, User agent precedence)
   update: { current: string; copy: "installed" | "portable" | "source"; // "source" is never updated
     state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null };
   metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number;
@@ -235,7 +244,11 @@ Timestamps: unix ms. IDs: UUID v4 strings. Colors: `#rrggbb`.
 
 - `window` actions `drag_resize_n|nw|ne` start an OS resize drag from the top edge/corners (sent by the 4px hit strip at the top of the tab strip when not maximized).
 
+The tab switcher (Ctrl+Tab held) is drawn by the chrome from the `flip_*` shortcuts. Its pick ends with `activate_tab` and `focus_page`.
+
 ## Request interceptor (behaviour: docs/NETWORK.md)
+
+Switch: `developer.interceptor` (OD-034; it was `request_rules` before). `net_intercept` and `net_export` need it.
 
 ```ts
 type InterceptReq =
@@ -255,6 +268,23 @@ interface PastItem { request_id: string; url: string; method: string; type: stri
   outcome: "passed" | "changed" | "answered" | "dropped"; since: number } // `get` works on it too
 ```
 `include_secrets` matters only over automation: without it, headers are redacted there. The UI gets them as they are.
+
+## API client, request export, JSON view (OD-034; behaviour: docs/NETWORK.md)
+
+Switches: `developer.api_client` (`api_send`), `developer.interceptor` (`net_export`), `developer.json_view` (the JSON view, no command).
+
+```ts
+interface ApiRequest { method: string; url: string; headers: [string, string][]; body: string | null;
+  timeout_s: number; follow: boolean; any_cert: boolean; cookies: boolean }
+type Msg = ...
+  | { type: "api_answer"; id: number; tab_id: string | null; answer: ApiAnswer }  // same id as `api_send`; answer: status and reason, headers, body, size, hops, picture, or `error`
+```
+
+- `api_send.tab` names the tab whose session, proxy and (if `cookies`) cookies the request uses. The request goes out from Flux, not from the page.
+- `net_export` writes the picked requests (`req_ids`) to the Downloads folder in one of four formats. `secrets: false` leaves out cookies and sign-in headers.
+- Refused for private tabs and the secret profile.
+- The JSON view is started by Rust (`json_page`) in a world of its own. It runs only on pages whose type is JSON.
+- The list of checks and what the API client refuses: [NETWORK.md](NETWORK.md#api-client).
 
 ## Session / cookie import-export, emulation, User-Agent scopes
 
@@ -316,7 +346,7 @@ type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null };
 ```
 
 `Settings.interface` has `main_color` (`#rrggbb`) and `main_avatar` for the main tabs, `toast_place` (`top_left`, `top`,
-`top_right`, `bottom_left`, `bottom`, `bottom_right`) and `toast_stay` (`short`, `normal`, `long`). `Settings.accent == "default"`
+`top_right`, `bottom_left`, `bottom`, `bottom_right`), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `recent`, `order`, `off`). `Settings.accent == "default"`
 means the colour of the profile in front.
 
 ## Page tools (switch `developer.page_tools`; refused for locked tabs)
@@ -512,7 +542,7 @@ Native page-focused accelerators are marked handled (the page does not see them)
 | Handled | Actions |
 |---|---|
 | In Rust | `new_tab` (then sends `focus_address`), `close_tab`, `reopen_closed`, `next_tab`, `prev_tab`, `tab_1..tab_9`, `reload`, `hard_reload`, `back`, `forward`, `home`, `zoom_in`, `zoom_out`, `zoom_reset`, `print`, `save_page`, `view_source`, `bookmark` (Ctrl+D), `duplicate` (Ctrl+Shift+K), `pin` (Ctrl+Shift+P), `mute` (Ctrl+M), `toggle_bookmarks_bar` (Ctrl+Shift+B), `fullscreen`, `close_window` |
-| Sent to the UI as `{ type: "shortcut", action }`, chrome focused | `new_temp` (Ctrl+Shift+N), `new_same` (Ctrl+Shift+S), `move_left` / `move_right` (Ctrl+Shift+PageUp / PageDown), `group_tabs` (Ctrl+G), `new_group` (Ctrl+Shift+G), `search_tabs` (Ctrl+Shift+A), `focus_address`, `focus_search` (Ctrl+K / Ctrl+E), `cycle_focus` (F6), `find`, `find_next`, `find_prev`, `bookmarks`, `history`, `downloads`, `clear_data`, `task_manager`, `menu`, `settings` (Ctrl+,), `shortcuts` (Ctrl+/, F1), `toggle_dock` (Ctrl+Shift+E), `device_mode` (Ctrl+Shift+M) |
+| Sent to the UI as `{ type: "shortcut", action }`, chrome focused | `profiles` (Ctrl+Shift+U), `flip_next` / `flip_prev` (Ctrl+Tab / Ctrl+Shift+Tab, once per press; with `tab_switch` "off" Rust runs `next_tab` / `prev_tab` instead), `flip_done` (Ctrl is let go), `new_temp` (Ctrl+Shift+N), `new_same` (Ctrl+Shift+S), `move_left` / `move_right` (Ctrl+Shift+PageUp / PageDown), `group_tabs` (Ctrl+G), `new_group` (Ctrl+Shift+G), `search_tabs` (Ctrl+Shift+A), `focus_address`, `focus_search` (Ctrl+K / Ctrl+E), `cycle_focus` (F6), `find`, `find_next`, `find_prev`, `bookmarks`, `history`, `downloads`, `clear_data`, `task_manager`, `menu`, `settings` (Ctrl+,), `shortcuts` (Ctrl+/, F1), `toggle_dock` (Ctrl+Shift+E), `device_mode` (Ctrl+Shift+M) |
 
 ## Memory and task manager (docs/MEMORY.md)
 UI -> Rust: `tab_lifecycle {ids, action: trim|freeze|idle|wake}`, `keep_awake {id, on}`, `free_memory_now`, `end_process {pid}`,

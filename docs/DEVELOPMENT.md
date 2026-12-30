@@ -32,8 +32,9 @@ installed. To go back to `target/`, delete that file and set `RUST_SHARED_ROOT` 
 
 ## Data root
 
-All app data lives in one root: `%LOCALAPPDATA%\FluxBrowser` by default. A profile from before the rename stays in
-`%LOCALAPPDATA%\Dotlane` if that folder holds a database (`user_root` in `crates/flux-mcp/src/lib.rs`). It holds the SQLite database
+All app data lives in one root: `%LOCALAPPDATA%\FluxBrowser` by default. Data from the former name (`%LOCALAPPDATA%\Dotlane`,
+`dotlane.db`) moves to the new names at the first start (`apps/desktop/src/oldname.rs`, OD-034). If something is in the way,
+it stays where it is and the next start tries again (`settle` and `user_root` in `crates/flux-mcp/src/lib.rs`). The root holds the SQLite database
 (`flux.db`), WebView2 profiles, logs (`logs\flux.log`, `logs\automation.log`), screenshots, and
 `automation.json` (port, token, pid, written while automation is on).
 

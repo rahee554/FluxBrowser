@@ -6,10 +6,10 @@ use crate::model::*;
 
 const MAX_CLOSED: usize = 25;
 pub const BLANK: &str = "about:blank";
-/// An empty tab with a view of its own, opened for a moment to reach a session that has no page (sessionio.rs).
 /// The space of tabs agents keep out of sight (OD-033). No workspace has this id, so nothing that picks or lists the
 /// tabs of a workspace finds them; they are not saved.
 pub const AGENT_SPACE: &str = "agents";
+/// An empty tab with a view of its own, opened for a moment to reach a session that has no page (sessionio.rs).
 pub const HELPER: &str = "about:blank#helper";
 /// The Settings page: a tab whose content the chrome draws. It has no native webview (webviews.rs `sync`).
 pub const SETTINGS: &str = "about:settings";
@@ -229,10 +229,11 @@ impl Browser {
             return;
         }
         let url = stored_url(&t.url);
-        if let Some(last) = self.history.first() {
-            if last.url == url && now - last.at < 60_000 {
-                return;
-            }
+        if let Some(last) = self.history.first()
+            && last.url == url
+            && now - last.at < 60_000
+        {
+            return;
         }
         let title = trunc(&t.title, 300);
         self.history.insert(
@@ -322,6 +323,33 @@ impl Browser {
             debug_port: None,
             update: None,
             devtools: vec![],
+            ua_firefox: 0,
+        }
+    }
+
+    /// Chosen user agents that name an older browser of ours get its present version (`ua::renew`). One the user saved
+    /// under a name of their own stays as it is.
+    pub fn renew_uas(&mut self, firefox: u32) {
+        let own: Vec<String> = self
+            .settings
+            .user_agents
+            .iter()
+            .map(|x| x.ua.clone())
+            .collect();
+        let set = &mut self.settings;
+        let all = (set.user_agent.iter_mut())
+            .chain(set.site_user_agents.iter_mut().map(|x| &mut x.ua))
+            .chain(
+                self.sessions
+                    .iter_mut()
+                    .filter_map(|x| x.user_agent.as_mut()),
+            )
+            .chain(self.tabs.iter_mut().filter_map(|x| x.user_agent.as_mut()));
+        for ua in all.filter(|x| !own.contains(x)) {
+            if let Some(new) = crate::ua::renew(ua, firefox) {
+                *ua = new;
+                self.dirty = true;
+            }
         }
     }
 
@@ -910,16 +938,16 @@ impl Browser {
         if locked && self.space_owner(&ws).is_some_and(Session::locked) {
             return false;
         }
-        if let Some(prev) = self.active_tab_id.clone() {
-            if prev != id {
-                if let Some(p) = self.tab_mut(&prev) {
-                    // Idle time counts from when the tab was left, not from when it was opened;
-                    // otherwise a long-used tab is suspended right after switching away.
-                    p.last_active_at = now;
-                    if matches!(p.state, TabState::Active | TabState::Loading) {
-                        p.state = TabState::Background;
-                    }
-                }
+        if let Some(prev) = self.active_tab_id.clone()
+            && prev != id
+            && let Some(p) = self.tab_mut(&prev)
+        {
+            // Idle time counts from when the tab was left, not from when it was opened;
+            // otherwise a long-used tab is suspended right after switching away.
+            p.last_active_at = now;
+            // One that still loads stays so until its page says that it is done.
+            if p.state == TabState::Active {
+                p.state = TabState::Background;
             }
         }
         let t = self.tab_mut(id).unwrap();
@@ -1304,12 +1332,11 @@ impl Browser {
         if self.space_owner(id).is_some_and(Session::locked) {
             return Err(LOCKED.into());
         }
-        if let Some(prev) = self.active_tab_id.take() {
-            if let Some(p) = self.tab_mut(&prev) {
-                if matches!(p.state, TabState::Active | TabState::Loading) {
-                    p.state = TabState::Background;
-                }
-            }
+        if let Some(prev) = self.active_tab_id.take()
+            && let Some(p) = self.tab_mut(&prev)
+            && p.state == TabState::Active
+        {
+            p.state = TabState::Background;
         }
         self.active_workspace_id = id.to_string();
         // Each workspace "remembers" its active tab = its most recently active one.
@@ -1525,10 +1552,10 @@ impl Browser {
             .as_deref()
             .map(|n| self.profile_name(n, Some(id)))
             .transpose()?;
-        if let Some(Some(ua)) = &u.user_agent {
-            if !ua.trim().is_empty() {
-                valid_ua(ua)?;
-            }
+        if let Some(Some(ua)) = &u.user_agent
+            && !ua.trim().is_empty()
+        {
+            valid_ua(ua)?;
         }
         let s = self
             .sessions
@@ -1887,11 +1914,12 @@ impl Browser {
 
     /// Memory saver: reflect trim/freeze in the tab state (only for hidden live tabs).
     pub fn set_saver_state(&mut self, id: &str, s: TabState) {
-        if let Some(t) = self.tab_mut(id) {
-            if t.state.is_background() && t.state != s {
-                t.state = s;
-                self.dirty = true;
-            }
+        if let Some(t) = self.tab_mut(id)
+            && t.state.is_background()
+            && t.state != s
+        {
+            t.state = s;
+            self.dirty = true;
         }
     }
 
@@ -1994,12 +2022,12 @@ impl Browser {
     }
 
     pub fn set_nav(&mut self, id: &str, back: bool, fwd: bool) {
-        if let Some(t) = self.tab_mut(id) {
-            if t.can_go_back != back || t.can_go_forward != fwd {
-                t.can_go_back = back;
-                t.can_go_forward = fwd;
-                self.dirty = true;
-            }
+        if let Some(t) = self.tab_mut(id)
+            && (t.can_go_back != back || t.can_go_forward != fwd)
+        {
+            t.can_go_back = back;
+            t.can_go_forward = fwd;
+            self.dirty = true;
         }
     }
 
@@ -2450,6 +2478,11 @@ mod tests {
         let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
         let t2 = b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
         assert_eq!(b.active_tab_id.as_deref(), Some(t2.as_str()));
+        // Left while it loads: it goes on, and says itself when it is done.
+        assert_eq!(b.tab(&t1).unwrap().state, TabState::Loading);
+        b.tab_mut(&t1).unwrap().state = TabState::Active;
+        b.activate(&t1, 2);
+        b.activate(&t2, 2);
         assert_eq!(b.tab(&t1).unwrap().state, TabState::Background);
         assert_eq!(b.tab(&t2).unwrap().state, TabState::Loading);
         b.close_tabs(std::slice::from_ref(&t2), 3);
@@ -2623,6 +2656,10 @@ mod tests {
         assert_eq!(b.tab(&c).unwrap().workspace_id, w2);
         b.switch_workspace(&w1, 4).unwrap();
         assert_eq!(b.active_tab_id.as_deref(), Some(a.as_str()));
+        assert_eq!(b.tab(&c).unwrap().state, TabState::Loading); // it goes on out of sight
+        b.tab_mut(&c).unwrap().state = TabState::Active;
+        b.switch_workspace(&w2, 4).unwrap();
+        b.switch_workspace(&w1, 4).unwrap();
         assert_eq!(b.tab(&c).unwrap().state, TabState::Background);
         assert!(b.delete_workspace(&w1, 5).is_ok());
         assert_eq!(b.active_workspace_id, w2);

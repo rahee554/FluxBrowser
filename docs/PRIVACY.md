@@ -44,6 +44,7 @@ The `adblock` crate is MPL-2.0.
 - Cosmetic changes from toggles apply from the next navigation. No Referrer trimming (cannot be done robustly without response header control).
 - HTTPS upgrade does not apply to subresources or to ports other than 80.
 - Flux asks GitHub for a new version of itself at start and every 6 hours (`Settings.auto_update`, on by default; docs/AUTO_UPDATE.md). No identifier is sent.
+- Flux asks Mozilla's public list (`product-details.mozilla.org`) for the newest Firefox version, at most once a week. It runs only with automatic updates on and Developer Mode on, and it sends no information about you. See [NETWORK](NETWORK.md#versions-in-the-list).
 - The net log flags blocked requests with a boolean, not the list name (the engine does not keep per-list attribution).
 
 ## Saved passwords (OD-031)

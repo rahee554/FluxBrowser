@@ -45,8 +45,9 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 - WebView2 runtime check (registry, machine and user). If missing, it asks, then downloads Microsoft's Evergreen bootstrapper and installs it for this user. A silent setup does not ask.
 - Uninstall removes the program. User data (`%LOCALAPPDATA%\FluxBrowser`: tabs, sessions, cookies) is kept unless the user answers Yes to the prompt; a silent uninstall always keeps it.
 - Silent/custom dir: `FluxBrowserSetup-<ver>.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=C:\path`; uninstall with `unins000.exe /VERYSILENT`.
-- Rename note: the program was called DotLane before. If `%LOCALAPPDATA%\Dotlane` holds a database, that folder
-  stays the data root (`user_root`, `apps/desktop/src/main.rs:340`). The new installer does not move it.
+- Rename note: the program was called DotLane before. At the first start the data folder `%LOCALAPPDATA%\Dotlane` is
+  renamed to `FluxBrowser` and `dotlane.db` to `flux.db` (`apps/desktop/src/oldname.rs`, OD-034). The installer does not move it.
+  If something is in the way, the data stays where it is and the next start tries again.
 - Not signed. Windows SmartScreen will warn until the installer is code-signed (not set up).
 
 ## Publishing
@@ -61,6 +62,21 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.2.5 (2026-12-30)
+
+| | Size |
+|---|---|
+| `FluxBrowserSetup-0.2.5.exe` | 7.9 MB (0.2.0: 7.4) |
+| `FluxBrowser-0.2.5-portable-x64.zip` | 8.1 MB (0.2.0: 7.6) |
+| `flux.exe` | 19.5 MB (0.2.0: 18.2) |
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
+- Data of the published 0.2.0 opened with 0.2.5: tabs, sign-in cookie, site storage and an extension's own data are kept, also when the folder still
+  has the former name. A secret profile stays locked, refuses a wrong password and opens with the right one.
+- With every processor core busy, the engine can need more than ten seconds to end. A restart then waited for it for ever. Flux now notes what is left
+  when it closes (`engine.left`) and the next start waits up to eight seconds, then ends it (`procs.rs` `note_left`, `end_left`).
+- Not done: installing on a clean computer, Esc in DevTools, holding the real Ctrl key, the icon in the taskbar.
+
 ## Checks for 0.2.0 (2026-12-30)
 
 | | Size |
@@ -72,4 +88,8 @@ Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 
 - The checks of `ci.yml` in a clean copy of the committed files, all real-app suites (`--ignored`), `cargo audit`, `npm audit`.
 - A profile made by 0.1.0 opened with 0.2.0: tabs, bookmark, history and cookie are there; the database is encrypted, in the portable copy
   not (OD-030). The portable copy starts and keeps its data beside it. `flux.exe --mcp --headless` answers.
+- After publishing: a portable 0.1.0 found 0.2.0 on GitHub, loaded it in 18 seconds and was 0.2.0 after closing, with its tabs, bookmark and
+  history. Closing with `taskkill` and with the Windows Restart Manager (what the installer uses) works with both versions, and no tab is lost.
+- A test must close only the browser window (class `Window Class`). A close message to the hidden `Tao Thread Event Target` window can leave
+  the process hanging; people, `taskkill` and the Restart Manager did not cause this.
 - Not done: installing on a clean computer, and the silent update from an installed 0.1.0.

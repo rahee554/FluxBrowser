@@ -453,8 +453,9 @@ Each tool below works only when its switch is on (Settings > Developer). The bro
 | Switch (Settings label) | Tools |
 |---|---|
 | Cookie tools | `cookies_list`, `cookie_set`, `cookie_delete`, `cookies_export`, `cookies_import`. Without it `session_export` leaves cookies out, and `session_import` ignores the cookies in a file |
-| Request rules | `net_rule_add`, `net_rule_remove`, `net_rule_list`, `net_intercept` |
-| Network conditions | `net_start_capture`, `net_list`, `net_get`, `net_export_har`, `net_replay`, `net_set_conditions`. `net_wait_for` needs capture to be on |
+| Request rules | `net_rule_add`, `net_rule_remove`, `net_rule_list` |
+| Interceptor (OD-034; was Request rules) | `net_intercept`. Refused in private tabs |
+| Network conditions | `net_start_capture`, `net_set_conditions`, and `net_list`, `net_get`, `net_export_har`, `net_replay` (these also work with the Interceptor switch on). `net_wait_for` needs capture to be on |
 | User agent per tab | `set_user_agent` with scope `tabs` or `session`, `set_session_user_agent`, and `net_set_conditions` with `user_agent` (with Network conditions) |
 | Device mode | `set_emulation` |
 | Isolated sessions | `set_session_proxy` (per-session proxy) |

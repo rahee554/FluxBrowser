@@ -23,6 +23,36 @@ pub fn agent(total: Duration) -> Result<ureq::Agent, String> {
         .into())
 }
 
+/// For requests the user sends to an API (api.rs): plain http too, every answer as it is, and no redirect without us.
+/// `proxy`: the one of a session, before the global one.
+pub fn api_agent(
+    total: Duration,
+    proxy: Option<&str>,
+    any_cert: bool,
+    family: ureq::config::IpFamily,
+) -> Result<ureq::Agent, String> {
+    let proxy = proxy_for(proxy.or(PROXY.get().cloned().flatten().as_deref()))?;
+    // A proxy may be reached over either.
+    let family = match proxy {
+        Some(_) => ureq::config::IpFamily::Any,
+        None => family,
+    };
+    let tls = ureq::tls::TlsConfig::builder()
+        .disable_verification(any_cert)
+        .build();
+    Ok(ureq::Agent::config_builder()
+        .proxy(proxy)
+        .tls_config(tls)
+        .ip_family(family)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .allow_non_standard_methods(true)
+        .timeout_global(Some(total))
+        .build()
+        .into())
+}
+
 fn proxy_for(p: Option<&str>) -> Result<Option<ureq::Proxy>, String> {
     let Some(p) = p else { return Ok(None) };
     let p = crate::model::valid_proxy(p).map_err(|_| "The global proxy address is not valid")?;

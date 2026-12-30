@@ -515,6 +515,8 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             ("dns_server", s.dns_server.is_some()),
             // The user runs these later, perhaps in a page the agent may not touch.
             ("snippets", s.snippets.is_some()),
+            ("api_requests", s.api_requests.is_some()),
+            ("api_vars", s.api_vars.is_some()),
             ("agent_rules", s.agent_rules.is_some()),
             (
                 "password_manager",
@@ -571,7 +573,8 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "set_tab_dns" => Err("only the user can choose a DNS server".into()),
         "tabs_to_main" => Err("only the user can work with profiles".into()),
         n if n.starts_with("profile_") => Err("only the user can work with profiles".into()),
-        "snippet_run" | "page_check" | "page_check_show" | "site_reset" | "local_servers" => {
+        "snippet_run" | "page_check" | "page_check_show" | "site_reset" | "local_servers"
+        | "api_send" | "net_export" => {
             Err("this tool belongs to the developer dock; agents have tools of their own".into())
         }
         n if n.starts_with("login_") || n.starts_with("logins_") => {
@@ -1339,6 +1342,8 @@ mod tests {
             ("dns_server", json!("https://dns.google/dns-query")),
             ("auto_update", json!(false)),
             ("snippets", json!([])),
+            ("api_requests", json!([])),
+            ("api_vars", json!("a=b")),
         ] {
             let e = p(json!({"cmd":"set_settings","settings":{k:v}})).unwrap_err();
             assert!(e.contains(k), "{e}");
@@ -1361,6 +1366,7 @@ mod tests {
                     if let Ok((_, _, Kind::Cmd(Cmd::SetSettings { settings: s }))) = r {
                         assert!(s.developer_mode.is_none() && s.developer.is_none());
                         assert!(s.snippets.is_none());
+                        assert!(s.api_requests.is_none() && s.api_vars.is_none());
                     }
                 }
             }

@@ -1,5 +1,5 @@
 //! `flux://ui/...` custom protocol: serves the built Svelte app from ui/dist (read from disk).
-//! Lookup order: $FLUX_UI_DIR, <exe dir>/ui/dist, <exe dir>/../../ui/dist, <CARGO_MANIFEST_DIR>/../../ui/dist.
+//! Lookup order: $FLUX_UI_DIR, <exe dir>/ui/dist, <exe dir>/../../ui/dist, and in debug builds <CARGO_MANIFEST_DIR>/../../ui/dist.
 //! ponytail: no include_dir embedding for release; ship ui/dist next to the exe. Embed when packaging.
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
@@ -24,17 +24,19 @@ pub fn ui_dir() -> Option<PathBuf> {
 fn find_ui_dir() -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = vec![];
     // Dev override only; release builds ignore it (it would let the environment replace the privileged UI).
-    if cfg!(debug_assertions) {
-        if let Ok(d) = std::env::var("FLUX_UI_DIR") {
-            c.push(d.into());
-        }
+    if cfg!(debug_assertions)
+        && let Ok(d) = std::env::var("FLUX_UI_DIR")
+    {
+        c.push(d.into());
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            c.push(d.join("ui").join(UI));
-            c.push(d.join("../../ui").join(UI));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe.parent()
+    {
+        c.push(d.join("ui").join(UI));
+        c.push(d.join("../../ui").join(UI));
     }
+    // Never in a release: on another computer that folder could be anybody's.
+    #[cfg(debug_assertions)]
     c.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ui")

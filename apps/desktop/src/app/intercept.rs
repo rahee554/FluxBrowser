@@ -182,10 +182,9 @@ impl Intercepts {
         if let Some(i) = l
             .iter()
             .position(|p| !h.nid.is_empty() && p.h.nid == h.nid && p.h.url == h.url)
+            && let Some(p) = l.remove(i).filter(|_| outcome == "passed")
         {
-            if let Some(p) = l.remove(i).filter(|_| outcome == "passed") {
-                outcome = p.outcome;
-            }
+            outcome = p.outcome;
         }
         self.next += 1;
         // Only what a request needs to be sent again.

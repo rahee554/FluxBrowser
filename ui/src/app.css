@@ -1,16 +1,20 @@
 /* Design tokens. Light/dark pairs use light-dark(); color-scheme follows the OS unless data-theme forces one. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#e9e9ed, #121316);
-  --surface: light-dark(#ffffff, #1f2025);
+  /* The dark theme in three shades (Settings.dark_shade): these are "dark"; "grey" and "black" are below. */
+  --d-bg: #0b0c0e; --d-surface: #141518; --d-surface-2: #1e1f23; --d-surface-3: #292a2f; --d-raised: #191a1d;
+  --d-border: #26272b; --d-border-strong: #3a3b41; --d-pick: #313238;
+  --g-bg: #08090bd6; --g-bar: #121316e3; --g-pane: #101114ec; /* the same, as glass */
+  --bg: light-dark(#e9e9ed, var(--d-bg));
+  --surface: light-dark(#ffffff, var(--d-surface));
   --bar: var(--surface); /* bars that lie on the window itself */
-  --surface-2: light-dark(#ececef, #2a2b30);
-  --surface-3: light-dark(#e1e1e6, #34363c);
-  --raised: light-dark(#ffffff, #25262b);
-  --border: light-dark(#dcdce1, #303238);
-  --border-strong: light-dark(#c6c6cd, #44464e);
+  --surface-2: light-dark(#ececef, var(--d-surface-2));
+  --surface-3: light-dark(#e1e1e6, var(--d-surface-3));
+  --raised: light-dark(#ffffff, var(--d-raised));
+  --border: light-dark(#dcdce1, var(--d-border));
+  --border-strong: light-dark(#c6c6cd, var(--d-border-strong));
   --border-input: light-dark(#85878f, #6c6f78); /* parts that are nothing but their colour: a switch that is off */
-  --pick: light-dark(#ffffff, #3d3f47); /* the chosen part of a row of choices */
+  --pick: light-dark(#ffffff, var(--d-pick)); /* the chosen part of a row of choices */
   --text: light-dark(#1b1c20, #e9e9ec);
   --text-muted: light-dark(#5d5f68, #a3a5ad);
   --text-faint: light-dark(#5a5c65, #9d9fa7);
@@ -49,33 +53,43 @@
 :root[data-corners="square"] { --radius-sm: 2px; --radius: 3px; --r-full: 3px; }
 :root[data-density="compact"] { --strip-h: 30px; --bar-h: 36px; }
 :root[data-density="roomy"] { --strip-h: 40px; --bar-h: 48px; }
+:root[data-shade="grey"] {
+  --d-bg: #1a1b1f; --d-surface: #232429; --d-surface-2: #2d2e34; --d-surface-3: #383a41; --d-raised: #292a30;
+  --d-border: #36383f; --d-border-strong: #4b4d56; --d-pick: #41434b;
+  --g-bg: #191a1fcc; --g-bar: #24252bdb; --g-pane: #222328ea;
+}
+:root[data-shade="black"] {
+  --d-bg: #000000; --d-surface: #0a0a0b; --d-surface-2: #151517; --d-surface-3: #212124; --d-raised: #0f0f11;
+  --d-border: #202023; --d-border-strong: #353539; --d-pick: #29292d;
+  --g-bg: #000000eb; --g-bar: #070708f0; --g-pane: #060607f2;
+}
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
 /* Liquid glass (Settings.glass): Windows draws the blurred desktop behind the window; bars and panels are tinted panes over it.
+   Dark glass stays dark: a deep tint, one fine line of light along the upper edge, and no glow or haze inside.
    !important: the accent colour sets the same tokens inline. */
 :root[data-glass] {
-  --bg: color-mix(in srgb, var(--accent) 6%, light-dark(#eceef4a6, #0f1014bd)) !important;
-  --surface: light-dark(#ffffff94, #ffffff12) !important;
-  /* Tinted like --bg: a film as thin as --surface straight over the blurred desktop turns grey and hides the icons. */
-  --bar: color-mix(in srgb, var(--accent) 4%, light-dark(#f7f8fcd1, #26282fd1));
-  --surface-2: light-dark(#0f101a12, #ffffff1a) !important;
-  --surface-3: light-dark(#0f101a1f, #ffffff29) !important;
-  --raised: light-dark(#ffffffc7, #2b2d36bf);
-  --border: light-dark(#0f101a1f, #ffffff1c);
-  --border-strong: light-dark(#0f101a33, #ffffff33);
-  --text-muted: light-dark(#474a54, #b9bbc4);
-  --text-faint: light-dark(#474a54, #b1b3bc);
-  --pane: light-dark(#e9ecf5db, #1d1f27de); /* must stand out on a white page too */
-  --rim: light-dark(#0f101a30, #ffffff2e);
-  /* Light caught by the edge of the glass: bright at the top left, softer where it leaves at the bottom right, and a faint glow inside. */
-  --sheen: radial-gradient(120% 90% at 0% 0%, light-dark(#ffffff8c, #ffffff21), transparent 55%), radial-gradient(90% 70% at 100% 100%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 60%);
-  --edge: inset 1.5px 1.5px 1px -1px light-dark(#ffffff, #ffffff8c), inset -1.5px -1.5px 1px -1px light-dark(#ffffffb3, #ffffff40), inset 0 0 14px light-dark(#ffffff73, #ffffff12);
+  --bg: light-dark(color-mix(in srgb, var(--accent) 5%, #eceef4b8), var(--g-bg)) !important;
+  --surface: light-dark(#ffffff94, #ffffff0a) !important;
+  --bar: light-dark(color-mix(in srgb, var(--accent) 3%, #f9fafde0), var(--g-bar));
+  --surface-2: light-dark(#0f101a0f, #ffffff12) !important;
+  --surface-3: light-dark(#0f101a1c, #ffffff1f) !important;
+  --raised: light-dark(#ffffffd9, #ffffff0f) !important;
+  --border: light-dark(#0f101a1a, #ffffff14) !important;
+  --border-strong: light-dark(#0f101a2e, #ffffff29) !important;
+  --text-muted: light-dark(#474a54, #aeb0b8);
+  --text-faint: light-dark(#474a54, #a5a7af);
+  --pane: light-dark(#f4f6fbe0, var(--g-pane)); /* must stand out on a white page too */
+  --rim: light-dark(#0f101a26, #ffffff21);
+  /* Light falls from above: the upper edge catches it, the pane under it gets a trace. */
+  --sheen: linear-gradient(180deg, light-dark(#ffffff99, #ffffff0d), transparent 72px);
+  --edge: inset 0 1px 0 light-dark(#ffffffe6, #ffffff1f);
 }
 :root[data-glass] body { background: none; }
 :root[data-glass] .popup {
   background: var(--sheen), var(--pane);
-  backdrop-filter: blur(22px) saturate(2); border-color: var(--rim);
+  backdrop-filter: blur(40px) saturate(1.7); border-color: var(--rim);
   box-shadow: var(--edge), var(--shadow);
 }
 

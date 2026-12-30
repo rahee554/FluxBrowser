@@ -16,6 +16,8 @@
   import { accentNow } from "./lib/profiles.svelte";
   import StartPage from "./lib/StartPage.svelte";
   import LockPage from "./lib/LockPage.svelte";
+  import { dropApi } from "./lib/api.keep.svelte";
+  import { flipDone } from "./lib/flip";
   import { onProfileResult } from "./lib/profiles.svelte";
   import FindBar from "./lib/FindBar.svelte";
   import { dropCards, onDownloads } from "./lib/downloads";
@@ -40,7 +42,7 @@
   type Load = () => Promise<{ default: Component }>;
   const chunks: Record<string, Load> = {
     settings: () => import("./lib/Settings.svelte"), library: () => import("./lib/Library.svelte"), tasks: () => import("./lib/TaskManager.svelte"),
-    shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"),
+    shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"), flip: () => import("./lib/TabFlip.svelte"),
     extPrompt: () => import("./lib/ExtPrompt.svelte"), sessionEdit: () => import("./lib/SessionDialog.svelte"), sessionIO: () => import("./lib/SessionIODialog.svelte"),
     profiles: () => import("./lib/ProfilesDialog.svelte"), profileEdit: () => import("./lib/ProfileDialog.svelte"), pin: () => import("./lib/PinDialog.svelte"), login: () => import("./lib/LoginDialog.svelte"),
     agentAsk: () => import("./lib/AgentAsk.svelte"),
@@ -63,13 +65,20 @@
   }
   const dtSide = $derived(app.s.settings.devtools_side ?? "right");
   const want = $derived<Record<string, boolean>>({
-    settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher,
+    settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher, flip: !!ui.flip,
     extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO, profiles: ui.profiles, profileEdit: !!ui.profileEdit, pin: !!ui.pin, login: !!logins.edit || !!logins.pin,
     agentAsk: !!ui.agentAsk,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
     devtools: feat("devtools_shortcut") && !!active && !!app.s.devtools?.includes(active.id) && dtSide !== "window",
   });
   $effect(() => { for (const k in want) if (want[k]) need(k); });
+  // DevTools in a window of their own: say once where else they can be.
+  let toldWindow = false;
+  $effect(() => {
+    if (toldWindow || dtSide !== "window" || !app.s.devtools?.length) return;
+    toldWindow = true;
+    untrack(() => toast("DevTools opened in a window of their own.", "info", { label: "Put beside the page", run: () => send({ cmd: "set_settings", settings: { devtools_side: "right" } }) }));
+  });
 
   // Network, console and cookie messages belong to the developer dock.
   let onDockMsg: (m: Msg) => boolean = () => false;
@@ -103,7 +112,7 @@
         app.s = next;
         opened();
         const open = new Set(next.tabs.filter((t) => !t.locked).map((t) => t.id));
-        dropShots(open); dropWatch(open); // nothing of a tab stays behind the lock
+        dropShots(open); dropWatch(open); dropApi(open); // nothing of a tab stays behind the lock
         if (ui.selection.some((i) => !open.has(i))) ui.selection = ui.selection.filter((i) => open.has(i));
         break;
       }
@@ -125,7 +134,7 @@
         onDownloads(m.items);
         break;
       }
-      case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else runShortcut(m.action); break;
+      case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else if (m.action === "flip_done") flipDone(); else runShortcut(m.action); break;
       case "profile_result": onProfileResult(m.ok, m.error); break;
       case "confirm_external":
         confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
@@ -164,7 +173,7 @@
   $effect(() => {
     void [active?.id, active?.url];
     if (active?.state !== "active") return;
-    const t = setTimeout(askShot, 1300);
+    const t = setTimeout(askShot, 700);
     return () => clearTimeout(t);
   });
 
@@ -193,7 +202,8 @@
   $effect(() => {
     const st = app.s.settings, root = document.documentElement;
     if (st.theme === "system") root.removeAttribute("data-theme"); else root.dataset.theme = st.theme;
-    applyAccent(accentNow());
+    root.dataset.shade = st.dark_shade ?? "dark";
+    applyAccent(accentNow(), st.dark_shade);
     const l = look();
     root.dataset.corners = l.corners; root.dataset.density = l.density; root.dataset.motion = calm() ? "less" : "full";
     root.style.setProperty("--tab-w", `${l.tab_width}px`);
@@ -278,7 +288,7 @@
 
 <Menu />
 <Dialog />
-{#each ["library", "tasks", "shortcuts", "clearData", "switcher", "extPrompt", "sessionEdit", "sessionIO", "profiles", "profileEdit", "pin", "login", "agentAsk"] as k (k)}{@render panel(k)}{/each}
+{#each ["library", "tasks", "shortcuts", "clearData", "switcher", "flip", "extPrompt", "sessionEdit", "sessionIO", "profiles", "profileEdit", "pin", "login", "agentAsk"] as k (k)}{@render panel(k)}{/each}
 <PermissionAsk />
 <LoginOffer />
 <SaveLogin />

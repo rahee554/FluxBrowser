@@ -9,8 +9,8 @@
   import DownloadsButton from "./DownloadsButton.svelte";
   import ExtBar from "./ExtBar.svelte";
   import { hint, runShortcut, withHint } from "./shortcuts";
-  import { dock, openDock, toggleDock } from "./dock.svelte";
-  import { dev, feat, shows, DT_SIDES } from "./edition";
+  import { dock, openDock, toggleDock, type DockTab } from "./dock.svelte";
+  import { dev, feat, pinned, shows, DT_SIDES, TOOLS } from "./edition";
   import ProfileButton from "./ProfileButton.svelte";
   import { here, hereColour, profileMenu } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
@@ -64,6 +64,10 @@
       { label: "Turn off Developer Mode", run: () => send({ cmd: "set_settings", settings: { developer_mode: false } }) },
     ];
   }
+  /** Developer tools with a button of their own (Settings > Developer). The one for isolated tabs is in the tab strip. */
+  const tools = $derived(TOOLS.filter((t) => t.id !== "isolated_tab" && pinned(t.id)));
+  const showing = (id: string) => id !== "devtools" && dock.open && dock.tab === id;
+  const use = (id: string) => { if (id === "devtools") runShortcut("devtools"); else if (showing(id)) toggleDock(false); else openDock(id as DockTab); };
   const reloadMenu = (e: MouseEvent) => {
     e.preventDefault();
     menuAt(e.currentTarget as Element, [go("reload", "Reload", "reload"), go("hard_reload", "Reload without the cache")]);
@@ -99,6 +103,7 @@
   {#if feat("responsive_toolbar") && shows("device")}
     <button class="icon-btn" class:on={ui.device} aria-pressed={ui.device} aria-label="Device mode" title={withHint("Device mode", "device_mode")} disabled={!web} onclick={() => runShortcut("device_mode")}><Icon name="device" /></button>
   {/if}
+  {#each tools as t (t.id)}<button class="icon-btn pin" class:on={showing(t.id)} aria-pressed={t.id === "devtools" ? undefined : showing(t.id)} aria-label={t.label} title={t.id === "devtools" ? withHint(t.label, "devtools") : t.label} disabled={t.id === "devtools" && !web} onclick={() => use(t.id)}><Icon name={t.icon} /></button>{/each}
   {#if feat("dock") && shows("dock")}
     <button class="icon-btn" class:on={dock.open} class:held={!!tab?.net_held} aria-pressed={dock.open} aria-label="Developer dock{tab?.net_held ? `, ${tab.net_held} stopped requests wait` : ''}" title={tab?.net_held ? `${tab.net_held} stopped requests wait` : withHint("Developer dock", "toggle_dock")} onclick={() => toggleDock()}
       oncontextmenu={(e) => { e.preventDefault(); menuAt(e.currentTarget, devItems()); }}><Icon name="dock" /></button>
@@ -111,11 +116,11 @@
   .held { position: relative; } .held::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
   .bar { border-bottom: 1px solid var(--border); height: var(--bar-h); display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--bar); flex: none; }
   /* In a profile the toolbar carries its colour, so that one always knows where one is. */
-  .bar { border-bottom-color: color-mix(in srgb, var(--pc) 70%, transparent); background: linear-gradient(to left, color-mix(in srgb, var(--pc) 16%, transparent), transparent 46%), var(--bar); }
+  .bar { border-bottom-color: color-mix(in srgb, var(--pc) 45%, transparent); background: linear-gradient(to left, color-mix(in srgb, var(--pc) 9%, transparent), transparent 40%), var(--bar); }
   .bar :global(.icon-btn) { width: 30px; height: 30px; flex: none; }
   .chip { display: flex; align-items: center; gap: 6px; height: 26px; max-width: 150px; margin: 0 4px; padding: 0 8px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; transition: background var(--dur); }
   .chip:hover { background: var(--surface-2); color: var(--text); }
   .chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  @media (max-width: 640px) { .chip, .bar :global(.ext) { display: none; } } /* extensions stay in the puzzle menu */
+  @media (max-width: 640px) { .chip, .pin, .bar :global(.ext) { display: none; } } /* extensions stay in the puzzle menu */
   .chip i.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }
 </style>

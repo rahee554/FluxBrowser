@@ -33,17 +33,16 @@ impl Api {
     fn connect(dir: &Path) -> Api {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json")) {
-                if let Ok(v) = serde_json::from_str::<Value>(&j) {
-                    if let Ok(s) = TcpStream::connect(format!("127.0.0.1:{}", v["port"])) {
-                        s.set_read_timeout(Some(Duration::from_secs(45))).unwrap();
-                        return Api {
-                            r: BufReader::new(s.try_clone().unwrap()),
-                            w: s,
-                            token: v["token"].as_str().unwrap().into(),
-                        };
-                    }
-                }
+            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json"))
+                && let Ok(v) = serde_json::from_str::<Value>(&j)
+                && let Ok(s) = TcpStream::connect(format!("127.0.0.1:{}", v["port"]))
+            {
+                s.set_read_timeout(Some(Duration::from_secs(45))).unwrap();
+                return Api {
+                    r: BufReader::new(s.try_clone().unwrap()),
+                    w: s,
+                    token: v["token"].as_str().unwrap().into(),
+                };
             }
             assert!(Instant::now() < end, "automation.json never appeared");
             sleep(Duration::from_millis(200));

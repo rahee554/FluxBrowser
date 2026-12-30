@@ -3,6 +3,53 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-30
+
+Extensions that open as they should, DevTools inside the window, an API client, and a quick way between tabs.
+
+### New
+- Hold Ctrl and press Tab to see your tabs as pictures, the last used first. Let go of Ctrl to open the chosen one, or click it.
+  Settings can keep the order of the tab bar instead, or turn the pictures off.
+- Ctrl+Shift+U switches the profile.
+- The dark theme has three depths: grey, dark and black. Settings, Appearance.
+- JSON opens as a tree you can fold, search and copy from, with the same data as a table beside it. Click a cell to copy it, or change
+  cells and copy the result. The original text is one click away. (Developer Mode)
+- API client in the developer dock: write a request with its address, headers, sign-in and body, send it and read the answer.
+  Save requests, use variables, add checks, and paste or copy a request as cURL. (Developer Mode)
+- Requests in the developer dock: everything a page asks for, with filters. Choose some of them, or all, and save them as HAR, JSON, a
+  table or cURL. Private tabs and the secret profile cannot be saved this way. (Developer Mode)
+- You can put single developer tools into the main bar. (Developer Mode)
+- The menu of the new tab button opens a new isolated tab. (Developer Mode)
+
+### Changed
+- DevTools stay in the Flux window, at the right, bottom or left. Their edge is easier to take hold of. If you choose a window of their
+  own, a message offers the way back.
+- The interceptor is a tool of Developer Mode. It says clearly when a page waits for you, and can also only watch.
+- The logo inside Flux follows your accent colour, and the accent is blue to begin with. Main has the same colour until you choose one.
+- The button for an isolated tab beside the new tab button is off to begin with. Settings brings it back.
+- Glass is calmer and easier to read.
+- When you drag a tab, the others glide to their new place.
+- The browsers in the user agent list are the ones of today. Chrome and Edge follow the engine. With Developer Mode and automatic
+  updates on, Flux asks Mozilla once a week which Firefox is the latest.
+- Flux keeps its data in `%LOCALAPPDATA%\FluxBrowser`. If yours is still in a folder with the former name, `Dotlane`, Flux moves it at the
+  first start. Your tabs, sign-ins and extensions stay.
+
+### Fixed
+- The window of an extension, such as Bitwarden, opens in its full size on every page: a website, a new tab, Settings and an isolated tab.
+  It knows the page in front. An extension that has only a button and no window works too.
+- A tab of the secret profile in Main stopped loading when you went to another tab. It now goes on.
+- With the interceptor on, a chat page could seem broken, because its request waited and nothing said so.
+- Saving the sessions of closed accounts made tabs appear and go in the tab bar.
+- A notification that a website sends without sound made a sound all the same.
+- On a very busy computer, Flux could fail to open when it was started again right after closing.
+
+### Security
+- With a DNS server of your own, the API client sends a request only through your proxy, to this computer or to an IP address. It never
+  asks another DNS server without telling you.
+- Requests saved to a file leave out cookies and keys unless you ask for them.
+- Flux's own downloads (updates, extensions, blocking lists) can use encryption made to resist quantum computers, where the server offers it.
+- Built with Rust 1.101 and the present versions of the parts Flux is made of.
+
 ## [0.2.0] - 2026-12-30
 
 Profiles, a password manager, encrypted data, and new tools for people who build with AI agents.

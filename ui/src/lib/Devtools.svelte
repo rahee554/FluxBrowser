@@ -77,9 +77,12 @@
   header .icon-btn { width: 24px; height: 24px; }
   .slot { flex: 1; min-height: 0; }
   /* The page and the DevTools are native windows above this: the grip needs room of its own. */
-  .right { padding-left: 5px; } .left { padding-right: 5px; }
-  .grip { position: absolute; z-index: 2; border-radius: 3px; transition: background var(--dur); }
-  .grip:hover, .grip:active { background: var(--accent); }
-  .right .grip { left: 0; top: 0; bottom: 0; width: 5px; cursor: ew-resize; } .left .grip { right: 0; top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
-  .bottom .grip { left: 0; right: 0; top: 0; height: 5px; cursor: ns-resize; }
+  .right { padding-left: 8px; } .left { padding-right: 8px; } .bottom { padding-top: 4px; }
+  .grip { position: absolute; z-index: 2; touch-action: none; }
+  .grip::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: var(--border-strong); transition: background var(--dur), transform var(--dur); }
+  .right .grip::after, .left .grip::after { width: 3px; height: 36px; } .bottom .grip::after { width: 36px; height: 3px; }
+  .grip:hover::after, .grip:active::after, .grip:focus-visible::after { background: var(--accent); transform: scale(1.35); }
+  .grip:focus-visible { box-shadow: none; }
+  .right .grip { left: 0; top: 0; bottom: 0; width: 8px; cursor: ew-resize; } .left .grip { right: 0; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+  .bottom .grip { left: 0; right: 0; top: 0; height: 8px; cursor: ns-resize; }
 </style>

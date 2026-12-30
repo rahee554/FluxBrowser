@@ -350,9 +350,9 @@ pub struct Snippet {
 }
 
 /// They are sent to the interface with every change of the state, so all of them together stay small.
-fn valid_snippets(mut list: Vec<Snippet>) -> Result<Vec<Snippet>, String> {
+fn valid_snippets(mut list: Vec<Snippet>, what: &str) -> Result<Vec<Snippet>, String> {
     if list.len() > 100 || list.iter().map(|s| s.code.len()).sum::<usize>() > 64 * 1024 {
-        return Err("Saved scripts: at most 100, and 64 KB together".into());
+        return Err(format!("Saved {what}s: at most 100, and 64 KB together"));
     }
     let mut ids = std::collections::HashSet::new();
     for s in &mut list {
@@ -360,10 +360,10 @@ fn valid_snippets(mut list: Vec<Snippet>) -> Result<Vec<Snippet>, String> {
         let plain =
             !s.id.is_empty() && s.id.len() <= 32 && s.id.bytes().all(|b| b.is_ascii_alphanumeric());
         if !plain || !ids.insert(s.id.clone()) {
-            return Err("invalid script id".into());
+            return Err(format!("invalid {what} id"));
         }
         if !(1..=60).contains(&s.name.chars().count()) || s.name.chars().any(char::is_control) {
-            return Err("The name of a script must have 1 to 60 characters".into());
+            return Err(format!("The name of a {what} must have 1 to 60 characters"));
         }
     }
     Ok(list)
@@ -429,6 +429,9 @@ pub enum SessionMode {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: String,
+    /// How dark the dark theme is: "grey", "dark" or "black".
+    #[serde(default = "default_shade")]
+    pub dark_shade: String,
     pub tab_mode: String,
     pub default_session_mode: String,
     pub perf_mode: PerfMode,
@@ -451,6 +454,9 @@ pub struct Settings {
     /// Where the DevTools of a tab open: "right", "bottom", "left", or "window".
     #[serde(default = "default_devtools_side")]
     pub devtools_side: String,
+    /// Esc closes the DevTools (else it shows and hides their console drawer, as in Chrome).
+    #[serde(default = "yes")]
+    pub devtools_esc: bool,
     /// DNS-over-HTTPS server for every page; None = as Windows says. Read at startup (dns.rs).
     #[serde(default)]
     pub dns_server: Option<String>,
@@ -474,7 +480,7 @@ pub struct Settings {
     #[serde(default = "yes")]
     pub https_upgrade: bool,
     /// Per-feature toggles; only honoured through `developer_effective()`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_developer")]
     pub developer: DeveloperSettings,
     /// Global proxy for the default WebView2 environment (read at startup: needs a restart).
     #[serde(default)]
@@ -492,6 +498,12 @@ pub struct Settings {
     /// Scripts the user keeps (developer dock, Scripts).
     #[serde(default)]
     pub snippets: Vec<Snippet>,
+    /// Requests the user keeps (developer dock, API). `code` is the request as the panel writes it (JSON). They may
+    /// hold keys, so agents never see them, nor the variables (`name=value` lines).
+    #[serde(default)]
+    pub api_requests: Vec<Snippet>,
+    #[serde(default)]
+    pub api_vars: String,
     /// What AI agents may do (app/guard.rs, OD-033).
     #[serde(default)]
     pub agent_rules: AgentRules,
@@ -523,6 +535,12 @@ pub struct DeveloperSettings {
     pub page_tools: bool,
     /// Request rules (block, mock, modify headers, redirect, delay).
     pub request_rules: bool,
+    /// Requests of the user's own to an API (api.rs).
+    pub api_client: bool,
+    /// See what a page asks for, stop it on the way, and save it (dock, Interceptor).
+    pub interceptor: bool,
+    /// A page that is only JSON is shown as a tree (jsonview.js).
+    pub json_view: bool,
     /// Programs on this computer may drive the browser (automation.rs, OD-021).
     pub agent_control: bool,
     /// A browser debugging port without a password for outside Playwright scripts (OD-022). Applies at start.
@@ -553,6 +571,9 @@ impl DeveloperSettings {
             per_tab_dns: false,
             page_tools: false,
             request_rules: false,
+            api_client: false,
+            interceptor: false,
+            json_view: false,
             agent_control: false,
             debug_port: false,
         }
@@ -575,6 +596,9 @@ impl DeveloperSettings {
             per_tab_dns: true,
             page_tools: true,
             request_rules: true,
+            api_client: true,
+            interceptor: true,
+            json_view: true,
             agent_control: true,
             debug_port: false,
         }
@@ -596,6 +620,9 @@ impl Default for DeveloperSettings {
             per_tab_dns: true,
             page_tools: true,
             request_rules: true,
+            api_client: true,
+            interceptor: true,
+            json_view: true,
             agent_control: false,
             debug_port: false,
         }
@@ -654,6 +681,9 @@ pub struct DeveloperPatch {
     pub per_tab_dns: Option<bool>,
     pub page_tools: Option<bool>,
     pub request_rules: Option<bool>,
+    pub api_client: Option<bool>,
+    pub interceptor: Option<bool>,
+    pub json_view: Option<bool>,
     pub agent_control: Option<bool>,
     pub debug_port: Option<bool>,
 }
@@ -815,6 +845,27 @@ pub const HIDEABLE: &[&str] = &[
     "session",
 ];
 
+/// Developer tools that can have a button of their own in the bars. None has one until the user asks for it.
+pub const PINNABLE: &[&str] = &[
+    "isolated_tab",
+    "devtools",
+    "api",
+    "agents",
+    "ask",
+    "moment",
+    "check",
+    "points",
+    "intercept",
+    "rules",
+    "conditions",
+    "cookies",
+    "scripts",
+    "servers",
+];
+
+/// Blue. Before 0.2.5 it was the orange of the brand.
+pub const MAIN_COLOR: &str = "#4f7fe0";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct InterfaceSettings {
@@ -832,10 +883,14 @@ pub struct InterfaceSettings {
     pub toast_place: String,
     /// "short", "normal" or "long".
     pub toast_stay: String,
+    /// Ctrl+Tab shows the tabs as pictures: "recent" (last used first) or "order" (as in the strip). "off": next tab.
+    pub tab_switch: String,
     /// Colour (`#rrggbb`) and picture (one of `AVATARS`) of the main tabs; the other profiles have theirs.
     pub main_color: String,
     pub main_avatar: Option<String>,
     pub hidden: Vec<String>,
+    /// Some of `PINNABLE`, in the order in which they stand.
+    pub pinned: Vec<String>,
 }
 
 impl Default for InterfaceSettings {
@@ -848,9 +903,11 @@ impl Default for InterfaceSettings {
             tab_preview: true,
             toast_place: "top_right".into(),
             toast_stay: "normal".into(),
-            main_color: "#f26b21".into(),
+            tab_switch: "recent".into(),
+            main_color: MAIN_COLOR.into(),
             main_avatar: None,
             hidden: vec![],
+            pinned: vec![],
         }
     }
 }
@@ -865,10 +922,12 @@ pub struct InterfacePatch {
     pub tab_preview: Option<bool>,
     pub toast_place: Option<String>,
     pub toast_stay: Option<String>,
+    pub tab_switch: Option<String>,
     pub main_color: Option<String>,
     /// Empty = none.
     pub main_avatar: Option<String>,
     pub hidden: Option<Vec<String>>,
+    pub pinned: Option<Vec<String>>,
 }
 
 impl InterfaceSettings {
@@ -899,6 +958,7 @@ impl InterfaceSettings {
                 p.toast_stay,
                 &["short", "normal", "long"],
             ),
+            (&mut n.tab_switch, p.tab_switch, &["recent", "order", "off"]),
         ] {
             if let Some(v) = v {
                 if !ok.contains(&v.as_str()) {
@@ -914,6 +974,16 @@ impl InterfaceSettings {
             h.sort();
             h.dedup();
             n.hidden = h;
+        }
+        if let Some(l) = p.pinned {
+            let mut seen = std::collections::HashSet::new();
+            if !l
+                .iter()
+                .all(|x| PINNABLE.contains(&x.as_str()) && seen.insert(x))
+            {
+                return Err("this tool has no button".into());
+            }
+            n.pinned = l;
         }
         if let Some(c) = p.main_color {
             n.main_color = valid_hex(&c).ok_or("Unknown colour")?;
@@ -949,6 +1019,26 @@ fn valid_hex(v: &str) -> Option<String> {
     (hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
 }
 
+/// Settings from before the interceptor had a switch of its own: it stays off if the user had turned off what it was
+/// part of. An update must not open anything (agents use it too).
+fn stored_developer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DeveloperSettings, D::Error> {
+    let mut v = serde_json::Value::deserialize(d)?;
+    if let Some(m) = v.as_object_mut().filter(|m| !m.contains_key("interceptor")) {
+        let on = |k: &str| {
+            m.get(k)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+        };
+        let on = on("request_rules") && on("network_console_panels");
+        m.insert("interceptor".into(), on.into());
+    }
+    serde_json::from_value(v).map_err(serde::de::Error::custom)
+}
+
+fn default_shade() -> String {
+    "dark".into()
+}
+
 fn default_devtools_side() -> String {
     "right".into()
 }
@@ -962,8 +1052,10 @@ impl Default for Settings {
         let (max, min) = PerfMode::Balanced.numbers();
         Self {
             theme: "system".into(),
+            dark_shade: default_shade(),
             tab_mode: "normal".into(),
             devtools_side: default_devtools_side(),
+            devtools_esc: true,
             dns_server: None,
             auto_update: true,
             default_session_mode: "isolated".into(),
@@ -990,6 +1082,8 @@ impl Default for Settings {
             user_agents: Vec::new(),
             site_user_agents: Vec::new(),
             snippets: Vec::new(),
+            api_requests: Vec::new(),
+            api_vars: String::new(),
             agent_rules: AgentRules::default(),
             cache: Default::default(),
             memory_saver: Default::default(),
@@ -1002,6 +1096,7 @@ impl Default for Settings {
 #[serde(deny_unknown_fields)]
 pub struct SettingsPatch {
     pub theme: Option<String>,
+    pub dark_shade: Option<String>,
     pub tab_mode: Option<String>,
     pub default_session_mode: Option<String>,
     pub perf_mode: Option<PerfMode>,
@@ -1014,6 +1109,7 @@ pub struct SettingsPatch {
     pub accent: Option<String>,
     pub glass: Option<bool>,
     pub devtools_side: Option<String>,
+    pub devtools_esc: Option<bool>,
     /// Absent = unchanged; null or "" = clear.
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub dns_server: Option<Option<String>>,
@@ -1038,6 +1134,9 @@ pub struct SettingsPatch {
     pub site_user_agents: Option<Vec<crate::ua::SiteUa>>,
     /// Replaces the whole list.
     pub snippets: Option<Vec<Snippet>>,
+    /// Replaces the whole list.
+    pub api_requests: Option<Vec<Snippet>>,
+    pub api_vars: Option<String>,
     pub agent_rules: Option<AgentRulesPatch>,
     pub cache: Option<CachePatch>,
     pub memory_saver: Option<SaverPatch>,
@@ -1050,6 +1149,14 @@ impl Settings {
             self.developer.clone()
         } else {
             DeveloperSettings::public()
+        }
+    }
+
+    /// The colour of the interface while the main tabs are in front: the logo of the window takes it.
+    pub fn colour(&self) -> &str {
+        match self.accent.as_str() {
+            "default" => &self.interface.main_color,
+            own => own,
         }
     }
 
@@ -1066,11 +1173,20 @@ impl Settings {
             }
             self.theme = t;
         }
+        if let Some(t) = p.dark_shade {
+            if !["grey", "dark", "black"].contains(&t.as_str()) {
+                return Err("invalid dark_shade".into());
+            }
+            self.dark_shade = t;
+        }
         if let Some(t) = p.devtools_side {
             if !["right", "bottom", "left", "window"].contains(&t.as_str()) {
                 return Err("invalid devtools_side".into());
             }
             self.devtools_side = t;
+        }
+        if let Some(v) = p.devtools_esc {
+            self.devtools_esc = v;
         }
         if let Some(t) = p.dns_server {
             let t = t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -1171,6 +1287,9 @@ impl Settings {
             t.per_tab_dns = d.per_tab_dns.unwrap_or(t.per_tab_dns);
             t.page_tools = d.page_tools.unwrap_or(t.page_tools);
             t.request_rules = d.request_rules.unwrap_or(t.request_rules);
+            t.api_client = d.api_client.unwrap_or(t.api_client);
+            t.interceptor = d.interceptor.unwrap_or(t.interceptor);
+            t.json_view = d.json_view.unwrap_or(t.json_view);
             t.agent_control = d.agent_control.unwrap_or(t.agent_control);
             t.debug_port = d.debug_port.unwrap_or(t.debug_port);
         }
@@ -1190,7 +1309,16 @@ impl Settings {
             self.site_user_agents = crate::ua::valid_sites(l)?;
         }
         if let Some(l) = p.snippets {
-            self.snippets = valid_snippets(l)?;
+            self.snippets = valid_snippets(l, "script")?;
+        }
+        if let Some(l) = p.api_requests {
+            self.api_requests = valid_snippets(l, "request")?;
+        }
+        if let Some(v) = p.api_vars {
+            if v.len() > 16 * 1024 {
+                return Err("Variables: at most 16 KB".into());
+            }
+            self.api_vars = v;
         }
         if let Some(r) = p.agent_rules {
             let t = &mut self.agent_rules;
@@ -1290,6 +1418,39 @@ pub fn valid_background(v: &str) -> Option<String> {
 #[cfg(test)]
 mod background_tests {
     use super::valid_background;
+
+    #[test]
+    fn an_update_does_not_open_the_interceptor() {
+        let load = |dev: serde_json::Value| {
+            let mut j = serde_json::to_value(super::Settings::default()).unwrap();
+            j["developer"] = dev;
+            serde_json::from_value::<super::Settings>(j)
+                .unwrap()
+                .developer
+                .interceptor
+        };
+        assert!(load(serde_json::json!({})));
+        assert!(!load(serde_json::json!({ "request_rules": false })));
+        assert!(!load(
+            serde_json::json!({ "network_console_panels": false })
+        ));
+        assert!(load(
+            serde_json::json!({ "request_rules": false, "interceptor": true })
+        ));
+    }
+
+    #[test]
+    fn the_dark_theme_has_three_shades() {
+        let mut s = super::Settings::default();
+        assert_eq!(s.dark_shade, "dark");
+        let shade = |v: &str| super::SettingsPatch {
+            dark_shade: Some(v.into()),
+            ..Default::default()
+        };
+        assert!(s.apply(shade("black")).is_ok());
+        assert!(s.apply(shade("#000")).is_err());
+        assert_eq!(s.dark_shade, "black");
+    }
 
     #[test]
     fn interface_changes_only_to_known_values() {
@@ -1487,6 +1648,9 @@ pub struct State {
     /// Tabs whose DevTools are docked beside the page.
     #[serde(default)]
     pub devtools: Vec<String>,
+    /// The present version of Firefox, for the user agents one can choose (`ua.rs`).
+    #[serde(default)]
+    pub ua_firefox: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1615,7 +1779,8 @@ b"
             name: name.into(),
             code: "x".repeat(len),
         };
-        let ok = valid_snippets(vec![s("a1", " Links ", 5), s("b2", "Links", 0)]).unwrap();
+        let ok =
+            valid_snippets(vec![s("a1", " Links ", 5), s("b2", "Links", 0)], "script").unwrap();
         assert_eq!(ok[0].name, "Links");
         for bad in [
             vec![s("", "n", 1)],
@@ -1627,7 +1792,7 @@ b"
             vec![s("a", "n", 40_000), s("b", "m", 40_000)],
             (0..101).map(|i| s(&format!("i{i}"), "n", 1)).collect(),
         ] {
-            assert!(valid_snippets(bad).is_err());
+            assert!(valid_snippets(bad, "script").is_err());
         }
         // Settings of an older Flux have none, and the switch is off with Developer Mode.
         let old: Settings = serde_json::from_str("{}").unwrap_or_default();

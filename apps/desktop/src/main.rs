@@ -1,9 +1,11 @@
 //! Flux core: window + event loop. All logic lives in the modules below.
 // No console window in release builds (debug keeps it for logs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod api;
 mod app;
 mod assets;
 mod automation;
+mod brand;
 mod browser;
 mod compare;
 mod cookie;
@@ -19,6 +21,7 @@ mod model;
 mod net;
 mod newtab;
 mod notify;
+mod oldname;
 mod pagectl;
 mod perf;
 mod permissions;
@@ -43,7 +46,7 @@ use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
-    window::{Icon, WindowBuilder},
+    window::WindowBuilder,
 };
 
 /// Items this browser adds to a page's right-click menu.
@@ -67,19 +70,6 @@ pub fn mark(what: &str) {
     if what == "chrome UI ready" {
         tracing::info!("bench: startup_chrome_ready {ms:.0}");
     }
-}
-
-/// Largest image of the brand .ico as a window icon.
-fn window_icon() -> Option<Icon> {
-    let bytes = include_bytes!("../../../assets/brand/app-icon.ico");
-    let dir = ico::IconDir::read(std::io::Cursor::new(bytes)).ok()?;
-    let img = dir
-        .entries()
-        .iter()
-        .max_by_key(|e| e.width())?
-        .decode()
-        .ok()?;
-    Icon::from_rgba(img.rgba_data().to_vec(), img.width(), img.height()).ok()
 }
 
 /// How long a busy or locked database is retried before giving up.
@@ -245,6 +235,8 @@ pub enum Ev {
     Downloads,
     /// Profile ids the startup background sweep removed.
     Swept(Vec<String>),
+    /// The present version of Firefox (`ua::fetch_firefox`).
+    UaFirefox(u32),
     /// CDP event from a page view: (tab id, iframe session or "", method, params json).
     Cdp(String, String, String, String),
     /// Completion of an async CDP call (continuation id, result json or error).
@@ -425,7 +417,7 @@ fn is_default_root(root: &std::path::Path) -> bool {
     if is_data_beside_portable(root) {
         return true;
     }
-    // Also the folder this browser does not use at the moment: neither name is ever a test profile.
+    // Neither the folder of today nor the one of the former name (`oldname.rs`) is ever a test profile.
     let local = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
     ["FluxBrowser", "Dotlane"]
         .iter()
@@ -441,23 +433,48 @@ fn main() {
     }
     START.get_or_init(Instant::now);
     // FLUX_DATA_DIR relocates everything (WebView2 profiles, sqlite, logs, screenshots).
-    let root = std::env::var_os("FLUX_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(default_root);
+    let find_root = || match std::env::var_os("FLUX_DATA_DIR") {
+        Some(d) => flux_mcp::settle(d.into()),
+        None => default_root(),
+    };
+    let mut root = find_root();
     // Before anything writes to the data root (the log included).
     let quiet = headless_asked();
-    let guarded = match single::acquire(&root, quiet) {
+    let mut guarded = match single::acquire(&root, quiet) {
         single::Start::AlreadyRunning => return,
         single::Start::Run { guarded } => guarded,
     };
+    if flux_mcp::new_name(&root).is_some() {
+        // Another Flux may have moved the data while this one waited for the lock.
+        let now = match find_root() {
+            r if r == root && guarded => {
+                single::moves_from(&root);
+                oldname::move_folder(&root)
+            }
+            r => r,
+        };
+        if now != root {
+            // The new name has a lock of its own.
+            let _ = std::fs::remove_dir(&root); // empty, if it is there at all
+            root = now;
+            guarded = match single::acquire(&root, quiet) {
+                single::Start::AlreadyRunning => return,
+                single::Start::Run { guarded } => guarded,
+            };
+        }
+    }
     init_logging(&root);
     update::wait_for_setup();
     if is_default_root(&root) {
         // WebView2 reads extra engine switches from here, and one of them opens an unprotected debugging port
         // on every page and session. Never in the user's own profile.
-        std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+        // SAFETY: always sound on Windows, where the system guards the environment.
+        unsafe { std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") };
     }
-    if !guarded {
+    if guarded {
+        procs::end_left(&root, Duration::from_secs(8));
+        oldname::move_database(&root);
+    } else {
         tracing::warn!("another instance may still be using this data folder; starting anyway");
     }
     notify::set_app_id();
@@ -475,8 +492,6 @@ fn headless_asked() -> bool {
 }
 
 fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    // Unpacked beside the database work: the window needs it a little later.
-    let icon = std::thread::spawn(window_icon);
     let data_dir = root.join("WebView2");
     std::fs::create_dir_all(&data_dir)?;
     let (mut store, browser, recovered) = open_store(&root).inspect_err(|m| error_box(m))?;
@@ -492,6 +507,9 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             browser.settings.agent_rules = serde_json::from_str(&j)?;
         }
     }
+    // Unpacked and coloured beside the rest: the window needs it a little later.
+    let colour = browser.settings.colour().to_string();
+    let icon = std::thread::spawn(move || brand::window(&colour));
     let rect: Option<store::WindowRect> = store
         .kv_get("window")
         .ok()
@@ -592,6 +610,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     app.sync_agents();
+    app.brand_files(Duration::from_secs(8));
     mark("app ready, event loop starting");
 
     let tick = Duration::from_secs(5);
@@ -633,11 +652,15 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     let (update, relaunch) = (a.update.pending(), a.update.relaunch);
                     let seal = a.last_seal();
                     drop(app.take());
-                    let left = platform::wait_exit(&pids, Duration::from_secs(5));
+                    // On a busy computer that takes more than five seconds. A new Flux waits longer than this (single.rs).
+                    let left = platform::wait_exit(&pids, Duration::from_secs(10));
                     tracing::info!(
                         "shutdown took {:?} ({left} browser process(es) still alive)",
                         t.elapsed()
                     );
+                    if left > 0 {
+                        procs::note_left(&root, &pids);
+                    }
                     if let Some(s) = seal {
                         s.run();
                     }

@@ -22,6 +22,8 @@ export const ui = $state({
   menu: null as null | { x: number; y: number; items: MenuItem[]; opener: HTMLElement | null },
   dialog: null as null | DialogSpec,
   switcher: false,
+  /** Ctrl+Tab is held: the tabs to choose from and the chosen one (flip.ts). */
+  flip: null as null | { ids: string[]; at: number; shown: boolean },
   /** Bookmarks and history panel: which tab is open, or null when closed. */
   library: null as null | "bookmarks" | "history",
   find: false,

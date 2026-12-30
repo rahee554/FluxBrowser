@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cubicInOut, quintOut } from "svelte/easing";
-  import { dev, feat, look, shows, acct, calm } from "./edition";
+  import { dev, feat, look, pinned, shows, acct, calm } from "./edition";
   import { uaName } from "./uas";
   import { dnsName } from "./dns";
   import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf } from "./store.svelte";
@@ -124,6 +124,9 @@
   const winAct = (action: "minimize" | "toggle_maximize" | "close") => send({ cmd: "window", action });
   const stripMenu = (e: MouseEvent) => { if (empty(e)) { e.preventDefault(); openMenu(barMenu(), e.clientX, e.clientY); } };
   const addMenu = (e: MouseEvent) => { e.preventDefault(); menuAt(e.currentTarget as HTMLElement, newTabModeItems()); };
+  let held = false, wait: ReturnType<typeof setTimeout>;
+  const press = (e: PointerEvent) => { const el = e.currentTarget as HTMLElement; held = false; clearTimeout(wait); if (e.button === 0) wait = setTimeout(() => { held = true; menuAt(el, newTabModeItems()); }, 450); };
+  const letGo = () => clearTimeout(wait);
   const maxed = $derived(!!app.s.window?.maximized);
 
   // ---- group label
@@ -132,10 +135,11 @@
   // ---- moving a tab: it follows the pointer, and the others slide aside to make room
   interface Move { id: string; key: string; from: number; w: number; x: number; scroll: number; slots: { l: number; w: number }[]; lo: number; hi: number; min: number; max: number }
   let mv = $state.raw<Move | null>(null);
-  let dx = $state(0), to = $state(0), into = $state<string | null>(null), landing = $state(false);
+  let dx = $state(0), to = $state(0), into = $state<string | null>(null), landing = $state(false); // landing = back to where it was
+  let dropped = $state<string | null>(null);
   let moved = false; // a click follows the release of a dragged tab
   const order = $derived(items.map((x) => (x.kind === "label" ? "g" + x.g.id : x.t.id + (x.g?.id ?? ""))).join());
-  // With the new order from Rust the tabs stand where they were drawn: the offsets end in the same frame.
+  // With the new order from Rust the offsets end, and the tabs glide on from where they were drawn (above).
   const on = $derived(mv && mv.key === order ? mv : null);
   function offset(i: number): string | undefined {
     if (!on) return undefined;
@@ -164,10 +168,11 @@
       if (box.scrollWidth > box.clientWidth) box.scrollLeft += x < b.left + 28 ? -9 : x > b.right - 28 ? 9 : 0;
       const l = m.slots[m.from].l;
       dx = Math.max(m.min, Math.min(m.max, l + x - m.x + box.scrollLeft - m.scroll)) - l;
-      const mid = l + dx + m.w / 2;
+      // A neighbour makes room as soon as the tab covers half of it, and a hand that shakes there does not send it to and fro.
+      const mid = (k: number) => m!.slots[k].l + m!.slots[k].w / 2, was = to;
       let n = m.from;
-      while (n < m.hi && mid > m.slots[n + 1].l + m.slots[n + 1].w / 2) n++;
-      while (n > m.lo && mid < m.slots[n - 1].l + m.slots[n - 1].w / 2) n--;
+      while (n < m.hi && l + dx + m.w > mid(n + 1) + (n + 1 <= was ? -6 : 6)) n++;
+      while (n > m.lo && l + dx < mid(n - 1) + (n - 1 >= was ? 6 : -6)) n--;
       to = n;
       into = t.pinned ? t.group_id : groupAt(m, n, slotOf(m, n));
       raf = requestAnimationFrame(follow);
@@ -194,7 +199,7 @@
       el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", stop);
       window.removeEventListener("keydown", esc, true);
     };
-    const stop = () => { quiet(); if (m && mv === m) { landing = true; dx = 0; to = m.from; setTimeout(() => { if (mv === m) mv = null; }, 180); } };
+    const stop = () => { quiet(); if (m && mv === m) { landing = true; dx = 0; to = m.from; setTimeout(() => { if (mv === m) mv = null; }, 230); } };
     const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape" && m) { ev.preventDefault(); ev.stopPropagation(); stop(); } };
     const up = () => {
       quiet();
@@ -202,15 +207,12 @@
       if (mv !== m || m.key !== order) { if (mv === m) mv = null; return; }
       const done = m, at = to, g = into;
       if (at === done.from && g === t.group_id) return stop();
-      landing = true; // glides into its place, then the order changes
-      dx = slotOf(done, at) - done.slots[done.from].l;
-      setTimeout(() => {
-        if (mv !== done) return;
-        const next = items.filter((_, k) => k !== done.from)[at], rest = app.s.tabs.filter((y) => y.id !== done.id);
-        const before = !next ? -1 : rest.findIndex((y) => (next.kind === "tab" ? y.id === next.t.id : y.group_id === next.g.id));
-        send({ cmd: "move_tab", id: done.id, index: before < 0 ? rest.length : before, group_id: g });
-        setTimeout(() => { if (mv === done) mv = null; }, 400);
-      }, 170);
+      const next = items.filter((_, k) => k !== done.from)[at], rest = app.s.tabs.filter((y) => y.id !== done.id);
+      const before = !next ? -1 : rest.findIndex((y) => (next.kind === "tab" ? y.id === next.t.id : y.group_id === next.g.id));
+      dropped = done.id;
+      send({ cmd: "move_tab", id: done.id, index: before < 0 ? rest.length : before, group_id: g });
+      setTimeout(() => { if (dropped === done.id) dropped = null; }, 340);
+      setTimeout(() => { if (mv === done) mv = null; }, 400);
     };
     el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", stop);
     window.addEventListener("keydown", esc, true);
@@ -298,7 +300,7 @@
     known = new Set(ids);
   });
   $effect(() => { if (tabs.length) setTimeout(() => (live = true), 400); });
-  function grow(node: HTMLElement, _: unknown, { direction }: { direction?: "in" | "out" | "both" } = {}) {
+  function grow(node: HTMLElement, _?: unknown, { direction }: { direction?: "in" | "out" | "both" } = {}) {
     if (!live || calm()) return { duration: 0 };
     const w = node.getBoundingClientRect().width;
     return {
@@ -307,6 +309,30 @@
       css: (t: number) => `flex:0 0 ${w * t}px;min-width:0;width:${w * t}px;overflow:hidden;opacity:${Math.min(1, t * 1.6)};transform:translateY(${(1 - t) * 6}px)`,
     };
   }
+  // ---- a new order
+  // A dropped tab is already on its way; one that is moved by a command starts from rest.
+  const GLIDE = "cubic-bezier(0.25, 0.8, 0.25, 1)", START = "cubic-bezier(0.4, 0.05, 0.15, 1)";
+  // However the order changes (dropped, by key, from a menu, pinned), every tab glides from where it is drawn to its place.
+  const slides = new WeakMap<Element, Animation>();
+  let shownIds = "";
+  let was: { ids: string; at: Map<Element, number> } | null = null;
+  const idSet = () => tabs.map((t) => t.id).sort().join();
+  $effect.pre(() => {
+    void order;
+    was = scroller && live && !calm() ? { ids: shownIds, at: new Map([...scroller.children].map((c) => [c, c.getBoundingClientRect().left])) } : null;
+  });
+  $effect(() => {
+    void order;
+    const old = was, ids = idSet();
+    was = null; shownIds = ids;
+    if (!old || !scroller || old.ids !== ids) return; // opened and closed tabs have their own animation (`grow`)
+    const all = [...scroller.children].filter((c) => old.at.has(c));
+    for (const c of all) slides.get(c)?.cancel();
+    const by = all.map((c) => old.at.get(c)! - c.getBoundingClientRect().left);
+    all.forEach((c, i) => {
+      if (Math.abs(by[i]) > 0.5) slides.set(c, c.animate([{ transform: `translateX(${by[i]}px)` }, { transform: "none" }], { duration: 300, easing: dropped ? GLIDE : START }));
+    });
+  });
   const stateLabel = (s: string) => ({ loading: "Loading", suspended: "Asleep", frozen: "Paused", idle: "Asleep", unloaded: "Not loaded yet", crashed: "Stopped working", error: "Stopped working" } as Record<string, string>)[s] ?? "";
   // One short line under the title: the site, then only what is unusual about the tab.
   const detail = (t: Tab) => t.locked ? `${sessionOf(app.s, t.session_id)?.name ?? "Secret profile"}: enter the PIN to see it` : [agentSays(t.id), isChromePage(t.url) ? "" : hostOf(t.url), sessionOf(app.s, t.session_id)?.temporary ? "Private" : dev.on ? sessionOf(app.s, t.session_id)?.name : "", groupOf(app.s, t.group_id)?.name, dev.on && t.user_agent ? uaName(t.user_agent, app.s.settings.user_agents) : "", dev.on && dnsOf(t) ? `DNS: ${dnsName(dnsOf(t))}` : "", t.muted ? "Muted" : t.audible ? "Playing sound" : "", stateLabel(t.state), t.keep_awake ? "Stays active" : "", guest(t) ? `From ${guest(t)!.name}` : ""].filter(Boolean).join(" · ");
@@ -340,7 +366,7 @@
         <div
           in:grow out:grow
           class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
-          class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:url-target={urlTab === t.id}
+          class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:dropped={dropped === t.id && !held} class:url-target={urlTab === t.id}
           class:drop-before={drop?.id === t.id && !drop.after} class:drop-after={drop?.id === t.id && drop.after}
           style="--gc:{grp?.color ?? 'transparent'}" style:transform={offset(i)}
           role="tab" data-id={t.id} tabindex={t.id === app.s.active_tab_id ? 0 : -1} aria-selected={t.id === app.s.active_tab_id}
@@ -382,9 +408,11 @@
     {/each}
   </div>
   <div class="add">
-    <button class="icon-btn" aria-label="New tab" title={withHint("New tab", "new_tab")} onclick={() => newTab()} oncontextmenu={feat("isolated_accounts") ? addMenu : undefined}
+    <!-- Right-click, or keep it pressed, for the other kinds of tab. -->
+    <button class="icon-btn" aria-label="New tab" title="{withHint("New tab", "new_tab")}. Right-click for {feat("isolated_accounts") ? "an isolated or" : "a"} private tab" onclick={() => { if (held) held = false; else newTab(); }} oncontextmenu={addMenu}
+      onpointerdown={press} onpointerup={letGo} onpointerleave={letGo}
       class:url-target={urlEnd === "plus"} ondragover={(e) => urlOverEnd(e, "plus")} ondrop={(e) => urlDropEnd(e, "plus")}><Icon name="plus" /></button>
-    {#if feat("isolated_accounts")}
+    {#if pinned("isolated_tab")}
     <button class="icon-btn" aria-label="New isolated tab" title="New isolated tab: its own cookies and sign-ins" onclick={() => send({ cmd: "new_tab", mode: "isolated" })} oncontextmenu={addMenu}
       class:url-target={urlEnd === "ring"} ondragover={(e) => urlOverEnd(e, "ring")} ondrop={(e) => urlDropEnd(e, "ring")}><Icon name="plus-session" /></button>
     {/if}
@@ -449,9 +477,9 @@
   .tab.thin .in { justify-content: center; padding: 0; }
   .tab:hover .in { background: color-mix(in srgb, var(--surface) 55%, transparent); }
   .tab.active { z-index: 2; }
-  .tab.active { --pill: light-dark(var(--surface), var(--surface-3)); }
+  .tab.active { --pill: light-dark(var(--surface), var(--d-surface-3)); }
   .tab.active .in { background: var(--pill); box-shadow: 0 0 0 0.5px light-dark(#0f101a14, #ffffff14), 0 1px 3px light-dark(#0f101a1f, #00000059); }
-  :global(:root[data-glass]) .tab.active .in { box-shadow: var(--edge), 0 1px 4px light-dark(#0f101a1f, #00000059); }
+  :global(:root[data-glass]) .tab.active:not(.selected) .in { background: light-dark(#ffffffe0, #ffffff1a); box-shadow: var(--edge), inset 0 0 0 1px light-dark(#ffffff80, #ffffff0f), 0 1px 3px light-dark(#0f101a24, #00000066); }
   .tab.selected .in { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .tab.active.selected .in { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
   .fav { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
@@ -462,14 +490,16 @@
   .flag { position: absolute; right: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 1.5px var(--bg); }
   .tone { position: absolute; right: -7px; top: -6px; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; color: var(--text); background: var(--surface-3); }
   .flag.emu { background: var(--accent); }
-  .sep { position: absolute; right: 0; top: 50%; height: 14px; margin-top: -8px; width: 1px; background: var(--border-strong); pointer-events: none; }
+  .sep { position: absolute; right: 0; top: 50%; height: 14px; margin-top: -8px; width: 1px; background: var(--border-strong); pointer-events: none; transition: opacity var(--dur); }
   .tab.active .sep, .tab:hover .sep, .tab:has(+ .tab:hover) .sep, .tab:has(+ .tab.active) .sep, .tab.pinned .sep, .tab.last .sep, .scroller > :last-child .sep { opacity: 0; }
   .title { flex: 1; font-size: 12.5px; color: var(--text-muted); text-overflow: clip; mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); transition: color var(--dur) var(--ease-out); }
   .tab.active .title { color: var(--text); }
   /* Moving a tab. */
-  .scroller.moving > * { transition: transform 200ms var(--ease-out); will-change: transform; }
-  .scroller.moving > .lift { transition: none; z-index: 4; }
-  .scroller.moving > .lift.landing { transition: transform 170ms var(--ease-out); }
+  /* Stronger than the width transition above, which would otherwise be the only one. */
+  .scroller.moving > .tab.tab, .scroller.moving > .glabel { transition: transform 280ms cubic-bezier(0.25, 0.8, 0.25, 1); will-change: transform; }
+  .scroller.moving > .tab.tab.lift { transition: none; z-index: 4; }
+  .scroller.moving > .tab.tab.lift.landing { transition: transform 220ms cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .tab.dropped { z-index: 4; }
   .tab.lift .in { background: light-dark(#ffffff, #3b3d47); box-shadow: 0 0 0 0.5px light-dark(#0f101a1f, #ffffff2e), 0 4px 14px light-dark(#0f101a33, #00000080); }
   .scroller.moving .sep, .scroller.moving .x { opacity: 0 !important; }
   .ic { display: grid; flex: none; width: 16px; place-items: center; color: var(--text-muted); }

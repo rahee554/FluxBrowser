@@ -1,0 +1,67 @@
+<script lang="ts">
+  import { app, groupOf, sessionOf, tabTitle } from "./store.svelte";
+  import { ui } from "./ui.svelte";
+  import { cutout, modal } from "./ipc.svelte";
+  import { flipDone, flipOff, flipTo } from "./flip";
+  import { shotOf } from "./shots.svelte";
+  import { feat } from "./edition";
+  import type { Tab } from "./types";
+  import Icon from "./Icon.svelte";
+
+  // Ctrl+Tab held down: the tabs as pictures, like Alt+Tab in Windows. Letting go of Ctrl goes to the chosen one (flip.ts).
+  const f = $derived(ui.flip);
+  const tabs = $derived((f?.ids ?? []).map((id) => app.s.tabs.find((t) => t.id === id)).filter((t): t is Tab => !!t));
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  let grid = $state<HTMLElement>();
+  $effect(() => { void f?.at; grid?.children[f?.at ?? 0]?.scrollIntoView({ block: "nearest" }); });
+
+  function key(e: KeyboardEvent) {
+    if (!f) return;
+    const row = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 1;
+    const by = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: row, ArrowUp: -row }[e.key];
+    if (by) { flipTo(Math.max(0, Math.min(tabs.length - 1, f.at + by))); e.preventDefault(); e.stopPropagation(); }
+    else if (e.key === "Enter" || e.key === " ") { flipDone(); e.preventDefault(); }
+    else if (e.key === "Escape") { flipOff(); e.stopPropagation(); }
+  }
+</script>
+
+{#if f?.shown && tabs.length}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="scrim" onpointerdown={(e) => e.target === e.currentTarget && flipOff()}>
+    <div class="box popup" use:cutout={tabs.length} use:modal={"[aria-selected=true]"} role="dialog" aria-modal="true" aria-label="Switch to a tab" tabindex="-1" onkeydown={key}>
+      <div class="grid" bind:this={grid} role="listbox" aria-label="Tabs" style:--n={Math.min(tabs.length, tabs.length <= 4 ? 4 : 5)}>
+        {#each tabs as t, i (t.id)}
+          {@const pic = shotOf(t)}
+          {@const mark = groupOf(app.s, t.group_id)?.color ?? (feat("isolated_accounts") ? sessionOf(app.s, t.session_id)?.color : null)}
+          <button role="option" aria-selected={i === f.at} tabindex={i === f.at ? 0 : -1} title={t.locked ? "Locked" : tabTitle(t)} onclick={() => { flipTo(i); flipDone(); }}>
+            <span class="pic">
+              {#if pic}<img src={pic} alt="" draggable="false" />
+              {:else if t.locked}<Icon name="lock" size={26} />
+              {:else if t.favicon}<img class="ico" src={t.favicon} alt="" draggable="false" />
+              {:else}<Icon name="globe" size={26} />{/if}
+            </span>
+            <span class="ln">{#if t.favicon && pic}<img src={t.favicon} alt="" width="14" height="14" />{/if}<span class="truncate">{t.locked ? "Locked" : tabTitle(t)}</span>{#if mark}<i style:background={mark}></i>{/if}</span>
+          </button>
+        {/each}
+      </div>
+      <p class="truncate">{tabs[f.at] && !tabs[f.at].locked ? host(tabs[f.at].url) || "Flux" : ""}</p>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .scrim { z-index: 110; place-items: center; }
+  .box { max-width: calc(100vw - 48px); max-height: calc(100vh - 96px); display: flex; flex-direction: column; border-radius: calc(var(--radius) + 6px); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, 196px); width: min(calc(var(--n) * 204px + 16px), calc(100vw - 50px)); gap: 8px; padding: 12px 12px 4px; overflow: auto; }
+  button { display: grid; gap: 7px; min-width: 0; padding: 6px 6px 7px; border-radius: calc(var(--radius) + 2px); text-align: left; color: var(--text-muted); }
+  button:hover { background: var(--surface-2); color: var(--text); }
+  button[aria-selected="true"] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+  button:focus-visible:not([aria-selected="true"]) { box-shadow: none; }
+  .pic { display: grid; place-items: center; height: 104px; overflow: hidden; border-radius: var(--radius); background: var(--surface-2); color: var(--text-faint); }
+  .pic img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .pic .ico { width: 32px; height: 32px; }
+  .ln { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 0 2px; }
+  .ln img { border-radius: 3px; flex: none; }
+  .ln i { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; }
+  p { margin: 0; padding: 6px 18px 11px; font-size: 12px; color: var(--text-muted); text-align: center; min-height: 34px; }
+</style>

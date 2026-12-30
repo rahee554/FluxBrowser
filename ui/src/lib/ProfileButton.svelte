@@ -8,7 +8,7 @@
   const p = $derived(here());
 </script>
 
-{#if p}<button class="icon-btn who" style:--c={p.color ?? "var(--dot-neutral)"} aria-haspopup="menu" aria-label="Profile: {p.name}" title={p.name} onclick={(e) => menuAt(e.currentTarget, profileMenu())}>
+{#if p}<button id="profile-menu" class="icon-btn who" style:--c={p.color ?? "var(--dot-neutral)"} aria-haspopup="menu" aria-label="Profile: {p.name}" title={p.name} onclick={(e) => menuAt(e.currentTarget, profileMenu())}>
   <Avatar name={p.name} color={p.color} avatar={p.space?.avatar} size={22} /></button>{/if}
 
 <style>

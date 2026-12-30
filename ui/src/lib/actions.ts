@@ -265,11 +265,13 @@ export function anyMenu(first: MenuItem[] = []): MenuItem[] {
 
 export function newTabModeItems(): MenuItem[] {
   const act = app.s.tabs.find((t) => t.id === app.s.active_tab_id);
+  const isolated = feat("isolated_accounts");
   return [
-    { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "shared", session_id: act.session_id }) },
+    { label: "New tab", icon: "plus", hint: hint("new_tab"), run: () => newTab() },
+    ...(!isolated ? [] : [
     { label: "New isolated tab", icon: "plus-session", run: () => send({ cmd: "new_tab", mode: "isolated" }) },
-    { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary && !isLocked(s)).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) },
-    { sep: true },
+    { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "shared", session_id: act.session_id }) },
+    { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary && !isLocked(s)).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) }] as MenuItem[]),
     { label: "New private tab", icon: "private", hint: hint("new_temp"), run: () => send({ cmd: "new_tab", mode: "temporary" }) },
   ];
 }

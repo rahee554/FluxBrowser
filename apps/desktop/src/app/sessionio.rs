@@ -988,11 +988,13 @@ impl App {
             if let Some(h) = helper {
                 // With no tab to restore the blank tab stays: closing it would drop the session cookies.
                 if let Some(u) = urls.next() {
-                    if let Ok(u) = app.b.navigate(&h, &u, now_ms()) {
-                        if let Some(v) = app.views.get(&h) {
-                            let _ = v.load_url(&u);
-                        }
+                    if let Ok(u) = app.b.navigate(&h, &u, now_ms())
+                        && let Some(v) = app.views.get(&h)
+                    {
+                        let _ = v.load_url(&u);
                     }
+                } else if let Some(t) = app.b.tabs.iter_mut().find(|t| t.id == h) {
+                    t.url = crate::browser::BLANK.into(); // and gets a place in the tab strip
                 }
             }
             for u in urls {

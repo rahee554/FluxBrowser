@@ -91,14 +91,13 @@ pub fn set_app_id() {
 }
 
 /// Toasts of an unpackaged app show the name and icon registered for its id (per user).
-fn register(icon: &std::path::Path) {
+fn register((icon, colour): &(std::path::PathBuf, String)) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let (name, ico) = (
-            "Flux Browser",
-            include_bytes!("../../../assets/brand/app-icon.ico"),
-        );
-        let _ = std::fs::write(icon, ico);
+        let name = "Flux Browser";
+        if let Ok(ico) = crate::brand::file(colour) {
+            let _ = std::fs::write(icon, ico);
+        }
         let key = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{AUMID}"));
         let set = |value: PCWSTR, data: &str| {
             let wide: Vec<u16> = data.encode_utf16().chain([0]).collect();
@@ -139,14 +138,19 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// Title, body, and the site it comes from (as Chrome shows it).
-fn toast_xml(title: &str, body: &str, origin: &str) -> String {
+fn toast_xml(title: &str, body: &str, origin: &str, silent: bool) -> String {
     let site = origin.split_once("://").map_or(origin, |x| x.1);
     format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
-         <text placement=\"attribution\">{}</text></binding></visual></toast>",
+         <text placement=\"attribution\">{}</text></binding></visual>{}</toast>",
         xml_escape(title),
         xml_escape(body),
-        xml_escape(site.trim_end_matches('/'))
+        xml_escape(site.trim_end_matches('/')),
+        if silent {
+            "<audio silent=\"true\"/>"
+        } else {
+            ""
+        }
     )
 }
 
@@ -163,7 +167,7 @@ fn text(f: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> String {
 pub fn hook(
     view: &WebView,
     (tab, session, profile): (&str, &str, bool),
-    icon: std::path::PathBuf,
+    icon: (std::path::PathBuf, String),
     proxy: EventLoopProxy<Ev>,
 ) {
     let portable = crate::portable_root().is_some();
@@ -192,14 +196,19 @@ pub fn hook(
         let (origin, web) = unsafe { (text(|s| args.SenderOrigin(s)), args.Notification()?) };
         // SAFETY: as above.
         let (title, body) = unsafe { (text(|s| web.Title(s)), text(|s| web.Body(s))) };
+        // The page asked for one without a sound.
+        let mut silent = windows_core::BOOL(0);
+        // SAFETY: as above.
+        unsafe { web.IsSilent(&mut silent)? };
+        let silent = silent.as_bool();
         let discreet = show_as == Show::Discreet;
         // WebView2 ignores the reports of a notification that was not taken over first.
         // SAFETY: as above.
         unsafe { args.SetHandled(true)? };
         let xml = if discreet {
-            toast_xml("Flux", "New notification. Unlock to see it.", "")
+            toast_xml("Flux", "New notification. Unlock to see it.", "", silent)
         } else {
-            toast_xml(&title, &body, &origin)
+            toast_xml(&title, &body, &origin, silent)
         };
         show((&tab, &session), &origin, &xml, web, &proxy).or_else(|e| {
             tracing::warn!("toast not shown: {e}");
@@ -365,7 +374,9 @@ mod tests {
 
     #[test]
     fn toast_text_cannot_inject_markup() {
-        let x = super::toast_xml("<a b=\"1\">&'", "x\u{0}y", "https://a.com/");
+        let x = super::toast_xml("<a b=\"1\">&'", "x\u{0}y", "https://a.com/", false);
+        assert!(!x.contains("<audio"));
+        assert!(super::toast_xml("a", "b", "", true).ends_with("<audio silent=\"true\"/></toast>"));
         assert!(x.contains("&lt;a b=&quot;1&quot;&gt;&amp;&apos;"));
         assert!(x.contains("<text>xy</text>") && x.contains(">a.com</text>"));
     }

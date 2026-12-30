@@ -284,14 +284,14 @@ impl Api {
     fn connect(dir: &Path, pid: u32) -> Api {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json")) {
-                if let Ok(v) = serde_json::from_str::<Value>(&j) {
-                    let addr = format!("127.0.0.1:{}", v["port"]);
-                    if v["pid"] == pid {
-                        if let Ok(s) = TcpStream::connect(&addr) {
-                            return Api::on(s, addr, v["token"].as_str().unwrap().into());
-                        }
-                    }
+            if let Ok(j) = std::fs::read_to_string(dir.join("automation.json"))
+                && let Ok(v) = serde_json::from_str::<Value>(&j)
+            {
+                let addr = format!("127.0.0.1:{}", v["port"]);
+                if v["pid"] == pid
+                    && let Ok(s) = TcpStream::connect(&addr)
+                {
+                    return Api::on(s, addr, v["token"].as_str().unwrap().into());
                 }
             }
             assert!(Instant::now() < end, "automation.json never appeared");
