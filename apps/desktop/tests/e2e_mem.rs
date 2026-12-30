@@ -329,7 +329,10 @@ fn memory_management() {
             .count()
             >= ids.len()
     });
-    sleep(Duration::from_secs(5));
+    // A window in the background is measured only every six seconds (`procs::period`), so wait for fresh numbers.
+    wait_for("the pages' processes are gone", 30, || {
+        tabs(&api.rows()) + ids.len() == awake
+    });
     // Taking the pictures of the tabs needs graphics memory for some seconds.
     wait_for("less memory", 30, || total_mb(&api.rows()) < before);
     let rows = api.rows();

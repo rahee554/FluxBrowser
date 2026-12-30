@@ -36,7 +36,7 @@
 <div class="phead"><div class="wrap"><h1>Privacy and your data</h1><p class="lead">What the browser keeps, where it keeps it, what it sends on its own, and where its protection stops.</p><nav class="toc" aria-label="On this page"><ul><li><a href="#where">Where data is</a></li><li><a href="#kept">What is kept</a></li><li><a href="#requests">Requests</a></li><li><a href="#blocked">Blocking</a></li><li><a href="#limits">Limits</a></li><li><a href="#site">This website</a></li></ul></nav></div></div>
 <section class="wrap doc first" id="where" aria-labelledby="h-where"><h2 id="h-where">Where your data is</h2><div>
 <p>In one folder of your Windows account. Paste <code>%LOCALAPPDATA%\FluxBrowser</code> into File Explorer to open it. On most computers that is <code>C:\Users\you\AppData\Local\FluxBrowser</code>.</p>
-<div class="table" tabindex="0" role="region" aria-label="Data folder contents"><table class=""><thead><tr><th scope="col">In the folder</th><th scope="col">What it holds</th></tr></thead><tbody><tr><th scope="row"><code>flux.db</code></th><td>Open tabs, groups, settings, history and bookmarks</td></tr><tr><th scope="row"><code>WebView2\</code></th><td>Cookies, site data and the engine&rsquo;s cache, separate for each session</td></tr><tr><th scope="row"><code>extensions\</code></th><td>Extensions you add from the store or a file</td></tr><tr><th scope="row"><code>shield\</code></th><td>Downloaded blocking lists</td></tr><tr><th scope="row"><code>logs\</code></th><td>Log files. Passwords, cookies and tokens are not written to them.</td></tr></tbody></table></div>
+<div class="table" tabindex="0" role="region" aria-label="Data folder contents"><table class=""><thead><tr><th scope="col">In the folder</th><th scope="col">What it holds</th></tr></thead><tbody><tr><th scope="row"><code>flux.db</code></th><td>Open tabs, groups, settings, history, bookmarks and saved passwords</td></tr><tr><th scope="row"><code>WebView2\</code></th><td>Cookies, site data and the engine&rsquo;s cache, separate for each session</td></tr><tr><th scope="row"><code>extensions\</code></th><td>Extensions you add from the store or a file</td></tr><tr><th scope="row"><code>shield\</code></th><td>Downloaded blocking lists</td></tr><tr><th scope="row"><code>logs\</code></th><td>Log files. Passwords, cookies and tokens are not written to them.</td></tr></tbody></table></div>
 <p>Flux does not upload this folder. It has no account and no sync service.</p>
 </div></section>
 
@@ -45,7 +45,9 @@
 <li>History and bookmarks are saved without the query part or fragment of each address.</li>
 <li>When a tab is put to sleep, its scroll position and what you typed into forms are saved so they can come back. Password fields, file fields and fields that turn autocomplete off are left out.</li>
 <li>Private tabs are not written to Flux&rsquo;s database. Their cookies and site data are deleted when you close them. They do not hide you from websites, your network or your employer.</li>
-<li>Saving passwords and filling in forms is off unless you turn it on.</li>
+<li>A password is saved only when you say so, and filled in only after your click. Passwords are encrypted with a key that Windows keeps for your account. Filling in addresses and other forms is off unless you turn it on.</li>
+<li>Addresses, titles, history, bookmarks and settings in <code>flux.db</code> are encrypted with the same kind of key. In the portable copy they are not, because it moves between computers.</li>
+<li>Cookies are encrypted by the engine. Other files that websites keep, such as their local storage, are not, as in Edge and Chrome. While the secret profile is locked, its whole folder is encrypted.</li>
 <li><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Delete</kbd> opens Clear browsing data.</li>
 </ul>
 </div></section>
@@ -56,6 +58,7 @@
 <li>Blocking lists are downloaded from their publishers on first run and then every 24 hours. These downloads do not go through the proxy set in Flux.</li>
 <li>Extensions are downloaded from Google&rsquo;s extension servers, which are also asked about updates for the ones you have.</li>
 <li>GitHub is asked for a new version of Flux when it starts and every 6 hours. Nothing about you is sent, but GitHub sees your IP address. You can turn this off in Settings, About.</li>
+<li>With Developer Mode and automatic updates on, Mozilla is asked once a week which Firefox is the latest, for the list of user agents. Nothing about you is sent, but Mozilla sees your IP address.</li>
 <li>Searches go to the search address in Settings (Google by default).</li>
 </ul>
 <p>The WebView2 engine is made by Microsoft and updated by Windows. Flux does not control everything it does. Microsoft&rsquo;s privacy terms and your Windows settings apply to it.</p>

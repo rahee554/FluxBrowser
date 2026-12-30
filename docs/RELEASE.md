@@ -75,6 +75,9 @@ Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 
   has the former name. A secret profile stays locked, refuses a wrong password and opens with the right one.
 - With every processor core busy, the engine can need more than ten seconds to end. A restart then waited for it for ever. Flux now notes what is left
   when it closes (`engine.left`) and the next start waits up to eight seconds, then ends it (`procs.rs` `note_left`, `end_left`).
+- Real-app tests need their data (`TEMP`) on an SSD. On a busy hard disk the UI was ready after 8 to 9 seconds, on the SSD after 0.5 to 0.8, with the
+  same `flux.exe`. Leave the test windows alone: a click on a tab in one of them wakes tabs that the memory test has put to sleep.
+- `e2e_mem` read old numbers when its window was in the background, because processes are then measured only every six seconds. It now waits for new ones.
 - Not done: installing on a clean computer, Esc in DevTools, holding the real Ctrl key, the icon in the taskbar.
 
 ## Checks for 0.2.0 (2026-12-30)
