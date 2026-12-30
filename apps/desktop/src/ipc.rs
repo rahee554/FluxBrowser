@@ -595,6 +595,14 @@ pub enum Cmd {
         focus: bool,
     },
     ExtClosePopup {},
+    /// Where the UI has room for the side panel of an extension (logical px of the window).
+    ExtPanelArea {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    ExtPanelClose {},
     ExtOptions {
         id: String,
     },

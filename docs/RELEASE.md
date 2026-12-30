@@ -59,6 +59,15 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.2.7 (2026-12-31)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
+- The real Claude extension 1.0.126 in a test copy, signed in with the owner's consent: it signs in, chats, opened a site in its tab, keeps one panel
+  for each tab, works in a tab behind another, and its shortcut opens and closes the panel. Only signing in showed that Claude refuses a panel
+  whose messages carry a tab: test an extension with its account, not only its first page.
+- The extension was installed by a build without that repair and worked after the start with the new one.
+- Not done: shortcuts with a real keyboard (the command was handed over inside Flux), installing on a clean computer.
+
 ## Checks for 0.2.6 (2026-12-30)
 
 | | Size |

@@ -563,6 +563,7 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
             Err(format!("{name} over automation needs a path"))
         }
         "permission_answer" => Err("only the user can answer a site's question".into()),
+        "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
             Err("only the user can allow a site something".into())

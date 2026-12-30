@@ -27,6 +27,7 @@ mod agentcmd;
 mod askcmd;
 mod cdp;
 mod extcmd;
+mod extpanel;
 mod extwin;
 pub mod guard;
 pub mod intercept;
@@ -231,6 +232,12 @@ fn backdrop(win: &Window, glass: bool, shade: &str) -> (u8, u8, u8, u8) {
     } else {
         crate::webviews::bg(win.theme() == tao::window::Theme::Dark, shade)
     }
+}
+
+/// Room that the UI keeps for a native view (x, y, w, h); `None` = there is none.
+fn area(r: [f64; 4]) -> Option<[f64; 4]> {
+    let ok = |v: &f64| v.is_finite() && (0.0..=20_000.0).contains(v);
+    (r.iter().all(ok) && r[2] >= 1.0 && r[3] >= 1.0).then_some(r)
 }
 
 impl App {
@@ -503,6 +510,14 @@ impl App {
         self.fill_state(&mut st, true);
         // Only agents get this one.
         self.b.without_secret(&mut st);
+        if self
+            .b
+            .active_tab_id
+            .as_deref()
+            .is_some_and(|t| self.is_secret(t))
+        {
+            st.ext_panel = None;
+        }
         self.guard_hide(&mut st);
         st
     }
@@ -664,6 +679,7 @@ impl App {
     fn finish_inner(&mut self, persist: bool, shown: Option<Instant>) {
         // Before their profile is let go of.
         self.ext_windows_check();
+        self.ext_panels_check();
         let dead: Vec<String> = std::mem::take(&mut self.b.deleted_profiles);
         self.flush_due = None;
         self.full_due = false;
@@ -2578,6 +2594,7 @@ impl App {
             | Cmd::ExtPopupWarm {}
             | Cmd::ExtPopup { .. }
             | Cmd::ExtClosePopup {}
+            | Cmd::ExtPanelClose {}
             | Cmd::ExtOptions { .. }) => self.ext_cmd(&c),
             c @ Cmd::ExtLoadUnpacked { .. } => self.ext_cmd(&c),
             c @ (Cmd::NetCapture { .. }
@@ -2637,10 +2654,13 @@ impl App {
                 return;
             }
             Cmd::DevtoolsArea { x, y, w, h } => {
-                let ok = |v: f64| v.is_finite() && (0.0..=20_000.0).contains(&v);
-                let fits = [x, y, w, h].into_iter().all(ok) && w >= 1.0 && h >= 1.0;
-                self.views.dock_area = fits.then_some([x, y, w, h]);
+                self.views.dock_area = area([x, y, w, h]);
                 self.views.place_docks(None);
+                return;
+            }
+            Cmd::ExtPanelArea { x, y, w, h } => {
+                self.views.panel_area = area([x, y, w, h]);
+                self.views.place_panels();
                 return;
             }
             Cmd::PermissionAnswer { id, answer } => {

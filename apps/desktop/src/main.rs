@@ -184,12 +184,28 @@ pub struct Ask {
     pub change: Option<bool>,
     /// A new one that leaves the keyboard where it is (`focused: false`).
     pub quiet: bool,
+    /// No window at all: the side panel of the extension.
+    pub panel: Option<Panel>,
+}
+
+/// What an extension wants of its side panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    /// Beside the tab in front.
+    Tab,
+    /// Beside every tab of the account.
+    All,
+    /// Close the one of the tab in front, not one that belongs to all tabs.
+    CloseTab,
+    Close,
 }
 
 impl Ask {
     /// About a window that is there: nothing new opens, so it does not count against the limit.
     pub fn changes(a: &Option<Self>) -> bool {
-        a.is_some_and(|a| a.change.is_some())
+        a.is_some_and(|a| {
+            a.change.is_some() || matches!(a.panel, Some(Panel::Close | Panel::CloseTab))
+        })
     }
 
     /// `None`: no size, so a tab will do.
@@ -201,6 +217,7 @@ impl Ask {
             at: f.position.map(|p| (p.x, p.y)),
             change: None,
             quiet: false,
+            panel: None,
         })
     }
 }

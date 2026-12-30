@@ -211,7 +211,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   history: { id: string; url: string; title: string; at: number }[];
   site_zoom: Record<string, number>;  // host -> zoom, only zoomed hosts
   shield_stats: object; shield_sites_disabled: string[];
-  extensions: object[]; ext_prompt: object | null;  // see "Chrome extensions"
+  extensions: object[]; ext_prompt: object | null; ext_panel: string | null;  // see "Chrome extensions"
   background_rev: number; glass_on: boolean;
   ua_firefox?: number;     // present Firefox version, for the user agents one can choose (docs/NETWORK.md, User agent precedence)
   update: { current: string; copy: "installed" | "portable" | "source"; // "source" is never updated
@@ -509,6 +509,7 @@ or list ids are rejected. Changing the enabled lists triggers a background rebui
 //                                 compat: "full"|"partial"|"limited", reasons: string[], native_messaging }
 // State.ext_prompt: ExtPrompt | null  review of a package waiting for confirmation
 //                                 { key, name, version, source, update, icon, permissions, hosts, compat, reasons, native_messaging }
+// State.ext_panel: string | null    id of the extension whose side panel belongs beside the tab in front
 type ExtCmd =
   | { cmd: "ext_install_store"; input: string }              // Web Store link or 32-letter id; downloads, verifies, sets ext_prompt
   | { cmd: "ext_install_file"; path: string | null }         // .crx/.zip; null = file dialog
@@ -522,6 +523,8 @@ type ExtCmd =
   | { cmd: "ext_popup_warm" }                                // pointer rests on an extension button: prepare an empty hidden view (no extension code runs); dropped after 10 s
   | { cmd: "ext_popup"; id: string; x: number; y: number; focus?: boolean }   // x = right edge, y = bottom of the toolbar button (logical px); same id again closes. With has_click it delivers the click instead
   | { cmd: "ext_close_popup" }
+  | { cmd: "ext_panel_area"; x: number; y: number; w: number; h: number }     // room for that side panel, window logical px; w or h < 1 = none. Refused over automation
+  | { cmd: "ext_panel_close" }                               // the panel on screen; its extension cannot bring it back by itself for 30 s
   | { cmd: "ext_options"; id: string };                      // options page in a new tab of the active account
 ```
 Failures arrive as `toast` messages. Popups are native views without IPC. A popup is loaded out of sight and shown once,

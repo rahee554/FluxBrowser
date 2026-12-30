@@ -89,8 +89,8 @@ Computed from the manifest at install time and shown in the UI (badge + reasons)
 | Level | Triggers |
 |---|---|
 | Full | Nothing below. May still carry a note: toolbar counts not shown, notification clicks untested, DevTools panels need Developer Mode. |
-| Partial | `activeTab` with no host access, toolbar button without a popup, `tabGroups`, `oauth2`, `chrome_url_overrides`, `omnibox`, `commands`, `nativeMessaging`, `bookmarks`, `sessions`, `downloads`, `tabCapture`. |
-| Limited | `userScripts`, side panel, nothing runnable. |
+| Partial | `activeTab` with no host access, toolbar button without a popup, `tabGroups` and `commands` without the worker wrapper, `oauth2`, `chrome_url_overrides`, `omnibox`, `nativeMessaging`, `bookmarks`, `sessions`, `downloads`, `tabCapture`. |
+| Limited | `userScripts`, a side panel without the worker wrapper, nothing runnable. |
 
 ## What works and what does not (2026-12-25)
 
@@ -114,16 +114,29 @@ extension system every Flux view is one tab in its own window of type `popup`.
 | Toolbar badge, per-tab icon | Flux draws the toolbar and does not show them. |
 | `activeTab` without host access | Nothing grants it. |
 | Google-account sign-in (`identity.getAuthToken`) | Refused by the engine. |
-| Tab groups; `windows.*` as normal windows | Every native window is a `popup`. For MV3 installs with the worker wrapper, `windows.*` reports `normal`; real tab groups are still not available. |
-| Side panel, omnibox keywords, new-tab override | No Flux UI is wired to them. |
+| Tab groups; `windows.*` as normal windows | Every native window is a `popup`. For MV3 installs with the worker wrapper, `windows.*` reports `normal`; tab groups work only inside the extension that makes them and are not shown in the tab bar (OD-038). |
+| Omnibox keywords, new-tab override | No Flux UI is wired to them. |
 | `tabs.duplicate` from an extension page or popup (stray window) | Only the worker wrapper replaces it. |
 | Bookmarks and history APIs | They work on the WebView2 profile's data, not Flux's. |
 
-Unverified: native-messaging round trip, keyboard shortcuts, anything behind a sign-in.
+Unverified: native-messaging round trip, anything behind a sign-in.
 
 Popups ask for "the active tab" and would find themselves, so `POPUP_JS` (`ext/mod.rs`, popups only, no native
 bridge) answers with the page the user was on, and turns `openOptionsPage` into a tab. The measurements above predate
 this shim; it has not been re-measured.
+
+## Side panels, groups and shortcuts (OD-038)
+
+`ext/base.rs` runs first in the wrapped worker and in each page of an extension outside the tabs. WebView2 keeps the options of a side
+panel (`setOptions`, `setPanelBehavior`) but opens none, so `sidePanel.open` asks Flux with the end of an address, `#flux-window=,,,,N`:
+3 = beside the tab in front, 4 = beside all tabs of the account, 5 = close the one of that tab, 6 = close whichever is there. As for a
+window (OD-036), a worker needs its key and a page must be one of the extension. `app/extpanel.rs` opens the page in a native view without
+IPC; `ExtPanel.svelte` keeps the room for it. The page holds a Web Lock named after its view, so that `runtime.getContexts` can call it
+`SIDE_PANEL` and `tabs.query` leaves it out. It also opens a port `flux-panel` before its first message, so that the others get a sender
+without a tab, as in Chrome.
+
+Shortcuts: `ext/keys.rs` holds the keys of the extensions that run in the tab in front. A key goes to the worker the way a press of the
+toolbar button does.
 
 ## UI
 

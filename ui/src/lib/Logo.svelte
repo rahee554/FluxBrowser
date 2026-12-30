@@ -22,7 +22,7 @@
   </svg>
 {/snippet}
 {#if word}
-  <span class="lock" role="img" aria-label="FLUX Browser">{@render mark()}<svg viewBox="0 -73 709 73" height={size * 0.42} aria-hidden="true"><path d={FLUX}/><path d={BROWSER} opacity=".74"/></svg></span>
+  <span class="lock" class:play role="img" aria-label="FLUX Browser">{@render mark()}<svg viewBox="0 -73 709 73" height={size * 0.42} aria-hidden="true"><path d={FLUX}/><path d={BROWSER} opacity=".74"/></svg></span>
 {:else}{@render mark()}{/if}
 
 <script lang="ts" module>
@@ -38,13 +38,17 @@
   .mark { overflow: visible; flex: none; }
   .lock { display: inline-flex; align-items: center; gap: 12px; color: var(--text); }
   .lock > svg:last-child { fill: currentColor; overflow: visible; }
-  /* The bands flow in one after the other, the globe closes, the cursor arrives. */
-  .play .band { animation: flow 560ms cubic-bezier(0.22, 1.3, 0.36, 1) backwards; }
-  .play .band:nth-of-type(3) { animation-delay: 80ms; }
-  .play .band:nth-of-type(4) { animation-delay: 160ms; }
-  .play .rest { animation: show 400ms 380ms ease-out backwards; }
-  .play .cur { animation: point 420ms 420ms cubic-bezier(0.22, 1.3, 0.36, 1) backwards; }
-  @keyframes flow { from { opacity: 0; transform: translateX(-90px); } 45% { opacity: 1; } }
+  /* About a second: the bands sweep in one after the other, the globe closes behind them, the cursor lands, the name follows.
+     Long enough to be seen, with a soft stop and no overshoot; only transform and opacity, so that the compositor can run it by itself. */
+  .play .band, .play .cur { transform-box: fill-box; transform-origin: center; }
+  .play .band { animation: flow 680ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  .play .band:nth-of-type(3) { animation-delay: 110ms; }
+  .play .band:nth-of-type(4) { animation-delay: 220ms; }
+  .play .rest { animation: show 520ms 300ms ease-out backwards; }
+  .play .cur { animation: land 560ms 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  .lock.play > svg:last-child { animation: name 640ms 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  @keyframes flow { from { opacity: 0; transform: translateX(-84px); } }
+  @keyframes land { from { opacity: 0; transform: translate(54px, 54px) scale(0.7); } }
+  @keyframes name { from { opacity: 0; transform: translateX(-18px); } }
   @keyframes show { from { opacity: 0; } }
-  @keyframes point { from { opacity: 0; transform: translate(60px, 60px); } }
 </style>

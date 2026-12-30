@@ -171,7 +171,7 @@ fn when_ctrl_is_up(proxy: &EventLoopProxy<Ev>) {
 
 /// Browser shortcuts for one view. The chrome and the pages share this, so a key does the same thing
 /// wherever the focus is. A key handled here never reaches the document.
-fn hook_keys(
+pub fn hook_keys(
     controller: &ICoreWebView2Controller,
     proxy: EventLoopProxy<Ev>,
     chrome: bool,
@@ -209,7 +209,27 @@ fn hook_keys(
                     }
                     return Ok(());
                 }
-                if let Some(a) = map_shortcut(vk, ctrl, shift, alt) {
+                let own = map_shortcut(vk, ctrl, shift, alt);
+                // An extension may have a key that Flux does not use, and Ctrl+E, which is Ctrl+K once more.
+                let free = own.is_none() || (own == Some("focus_search") && vk == 0x45);
+                let key = crate::ext::keys::Key {
+                    vk,
+                    ctrl,
+                    shift,
+                    alt,
+                };
+                if let Some((id, name)) = free.then(|| crate::ext::keys::find(key)).flatten() {
+                    args.SetHandled(true)?;
+                    let mut s = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    args.PhysicalKeyStatus(&mut s)?;
+                    // Held down it counts once.
+                    if !s.WasKeyDown.as_bool() {
+                        let ev = crate::ext::ExtEv::Command(id, name, own);
+                        let _ = proxy.send_event(Ev::Ext(ev));
+                    }
+                    return Ok(());
+                }
+                if let Some(a) = own {
                     args.SetHandled(true)?;
                     let _ = proxy.send_event(Ev::Shortcut(a));
                     if a.starts_with("flip_") {
@@ -412,6 +432,7 @@ fn asked_size(a: &ICoreWebView2NewWindowRequestedEventArgs) -> Option<crate::Ask
         height: Some(h.into()),
         change: None,
         quiet: false,
+        panel: None,
         // A place left of the first screen is a negative number in the same 32 bits.
         at: placed
             .as_bool()
@@ -797,18 +818,35 @@ pub fn cut_holes(view: &WebView, holes: &[[i32; 5]]) {
     }
 }
 
+/// A view of `size` with round corners of radius `r`, and `holes` (all in physical px).
+pub fn cut_card(view: &WebView, size: [i32; 2], r: i32, holes: &[[i32; 5]]) {
+    let mut hwnd = HWND::default();
+    // SAFETY: as in `cut_holes`.
+    let ok = unsafe { view.controller().ParentWindow(&mut hwnd).is_ok() };
+    if ok && !hwnd.is_invalid() {
+        cut(hwnd, Some((size, r)), holes);
+    }
+}
+
 /// The same for any window of this thread.
 pub fn cut_window(hwnd: HWND, holes: &[[i32; 5]]) {
+    cut(hwnd, None, holes);
+}
+
+fn cut(hwnd: HWND, card: Option<([i32; 2], i32)>, holes: &[[i32; 5]]) {
     // SAFETY: a stale `hwnd` makes SetWindowRgn fail. Every region made here is owned by this function: the hole
     // regions are deleted after use, and `full` is handed to the system by a successful SetWindowRgn (and deleted
     // by us when that fails).
     unsafe {
-        if holes.is_empty() {
+        if holes.is_empty() && card.is_none() {
             SetWindowRgn(hwnd, None, true);
             return;
         }
         // Larger than any window: Windows clips the region to the window itself.
-        let full = CreateRectRgn(0, 0, 32_000, 32_000);
+        let full = match card {
+            Some(([w, h], r)) => CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2),
+            None => CreateRectRgn(0, 0, 32_000, 32_000),
+        };
         for &[x, y, w, h, r] in holes {
             // The right and bottom edges of a rounded region are exclusive by one more pixel.
             let hole = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, r * 2, r * 2);

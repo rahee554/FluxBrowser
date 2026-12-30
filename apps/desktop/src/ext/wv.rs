@@ -281,6 +281,10 @@ pub fn hook_popup(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_
     let c = view.controller();
     let mut token = 0i64;
     let p = proxy.clone();
+    crate::platform::hook_ext_pages(&view.webview(), move |url, size| {
+        let _ = p.send_event(Ev::Ext(ExtEv::OwnPage(n, url, size)));
+    });
+    let p = proxy.clone();
     let blur = move || {
         let _ = p.send_event(Ev::Ext(ExtEv::PopupBlur(n)));
     };
@@ -323,18 +327,40 @@ pub fn hook_popup(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_
     Ok(())
 }
 
-/// `window.close()`, or the extension closing the window or its tab: the view would stay, empty.
-pub fn hook_window(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_core::Result<()> {
+/// A side panel: closed by its page like a window, but the keys are those of the main window.
+/// Gives back whether it has the keyboard, for as long as it lives.
+pub fn hook_panel(
+    view: &WebView,
+    n: u64,
+    proxy: EventLoopProxy<Ev>,
+) -> windows_core::Result<Rc<std::cell::Cell<bool>>> {
+    let c = view.controller();
+    crate::platform::hook_keys(&c, proxy.clone(), false)?;
+    hook_own(view, n, proxy)?;
+    let has = Rc::new(std::cell::Cell::new(false));
+    let (on, off) = (has.clone(), has.clone());
     let mut token = 0i64;
-    let p = proxy.clone();
-    crate::platform::hook_ext_pages(&view.webview(), move |url, size| {
-        let _ = p.send_event(Ev::Ext(ExtEv::OwnPage(n, url, size)));
-    });
-    let p = proxy.clone();
-    let h = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-        let _ = p.send_event(Ev::Ext(ExtEv::WindowClose(n)));
+    let got = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        on.set(true);
         Ok(())
     }));
+    let lost = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        off.set(false);
+        Ok(())
+    }));
+    // SAFETY: the live controller of `view` on the UI thread, where both handlers run too; it keeps its own references
+    // to them, and `token` is local.
+    unsafe {
+        c.add_GotFocus(&got, &mut token)?;
+        c.add_LostFocus(&lost, &mut token)?;
+    }
+    Ok(has)
+}
+
+/// A window of its own.
+pub fn hook_window(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    let mut token = 0i64;
+    hook_own(view, n, proxy.clone())?;
     let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(a) = args else { return Ok(()) };
         let (mut k, mut vk) = (COREWEBVIEW2_KEY_EVENT_KIND(0), 0u32);
@@ -352,13 +378,27 @@ pub fn hook_window(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows
         }
         Ok(())
     }));
-    // SAFETY: the live controller and core view of `view` on the UI thread; they keep their own references to the
-    // handlers, and `token` is local.
+    // SAFETY: the live controller of `view` on the UI thread; it keeps its own reference to the handler, and `token` is
+    // local.
     unsafe {
         view.controller()
-            .add_AcceleratorKeyPressed(&keys, &mut token)?;
-        view.webview().add_WindowCloseRequested(&h, &mut token)
+            .add_AcceleratorKeyPressed(&keys, &mut token)
     }
+}
+
+/// `window.close()`, or the extension closing the window or its tab: the view would stay, empty.
+fn hook_own(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    let mut token = 0i64;
+    let p = proxy.clone();
+    crate::platform::hook_ext_pages(&view.webview(), move |url, size| {
+        let _ = p.send_event(Ev::Ext(ExtEv::OwnPage(n, url, size)));
+    });
+    let h = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        let _ = proxy.send_event(Ev::Ext(ExtEv::WindowClose(n)));
+        Ok(())
+    }));
+    // SAFETY: the live core view of `view` on the UI thread; it keeps its own reference to the handler, and `token` is local.
+    unsafe { view.webview().add_WindowCloseRequested(&h, &mut token) }
 }
 
 /// Reports the page behind a popup getting the keyboard (the user clicked it), for as long as this lives.

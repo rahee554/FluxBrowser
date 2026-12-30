@@ -18,6 +18,8 @@ const POP_WAIT: Duration = Duration::from_millis(700);
 const SPARE_KEEP: Duration = Duration::from_secs(10);
 /// A blur caused by pressing the popup's own button closes it; the press itself must not open it again.
 const POP_REOPEN: Duration = Duration::from_millis(400);
+/// How long an extension has to open its panel before Flux says that it needs a page.
+const PANEL_WAIT: Duration = Duration::from_millis(1500);
 /// A popup with a text field ready takes the keyboard this long after it reported its size.
 const POP_TYPING: Duration = Duration::from_millis(250);
 
@@ -102,6 +104,9 @@ pub struct ExtState {
     /// Last content size per extension.
     sizes: HashMap<String, (f64, f64)>,
     icons: HashMap<String, Option<String>>,
+    /// Extension whose button or shortcut was used last, and those whose side panel the user closed.
+    pub(super) pressed: Option<(String, std::time::Instant)>,
+    pub(super) panel_shut: HashMap<String, std::time::Instant>,
     next_check: i64,
 }
 
@@ -145,6 +150,8 @@ impl ExtState {
             blurred: None,
             sizes: HashMap::new(),
             icons: HashMap::new(),
+            pressed: None,
+            panel_shut: HashMap::new(),
             next_check: 0,
         }
     }
@@ -226,6 +233,7 @@ impl App {
                 native_messaging: e.native_messaging,
             })
             .collect();
+        st.ext_panel = self.ext_panel_shown();
         st.ext_prompt = self.xt.pending.as_ref().map(|p| ExtPrompt {
             key: p.token.clone(),
             name: p.ext.name.clone(),
@@ -487,6 +495,7 @@ impl App {
         self.xt.click = None;
         self.xt.windows.clear();
         self.xt.wanted.clear();
+        self.views.panels.clear();
     }
 
     pub(super) fn ext_init(&mut self) {
@@ -823,8 +832,26 @@ impl App {
         };
         let page = e.popup.clone();
         let click = page.is_none() && e.click;
+        if click && self.ext_panel_toggle(id) {
+            return;
+        }
         let page = page.or_else(|| click.then(|| ext::worker::CLICK_PAGE.to_string()));
-        let Some(popup) = page.filter(|_| e.enabled) else {
+        if let Some(page) = page {
+            self.ext_load_popup(id, &page, click, (right, top), focus);
+        }
+    }
+
+    /// `popup`: the page to show, or with `click` the one that only tells the worker something.
+    fn ext_load_popup(
+        &mut self,
+        id: &str,
+        popup: &str,
+        click: bool,
+        (right, top): (f64, f64),
+        focus: bool,
+    ) {
+        let on = |e: &&Ext| e.id == id && e.enabled && !e.removed;
+        let Some(e) = self.xt.list.iter().find(on) else {
             return;
         };
         let Some((profile, env, sid)) = self.ext_popup_home() else {
@@ -844,6 +871,17 @@ impl App {
             self.toast("info", "This extension is switched off for this account");
             return;
         }
+        // A panel is made for a page; most say nothing when there is none.
+        let front = self.b.active_tab_id.as_deref();
+        let bare = click && !front.is_some_and(|t| self.b.shows_page(t));
+        if bare && e.permissions.iter().any(|p| p == "sidePanel") {
+            self.ext_after(PANEL_WAIT, ExtEv::PanelLate(id.to_string()));
+        }
+        self.xt.pressed = Some((id.to_string(), std::time::Instant::now()));
+        // To this extension the tab on screen is where the user is, not the panel of another one.
+        if self.ext_panel_shown().is_some_and(|p| p != id) {
+            self.views.focus_page(self.b.active_tab_id.as_deref());
+        }
         let ready = self
             .xt
             .spare
@@ -859,7 +897,8 @@ impl App {
         if !self.xt.synced.contains(&spare.profile) {
             let profile = spare.profile.clone();
             self.xt.spare = Some(spare);
-            self.xt.later = Some(Later {
+            // A shortcut is not kept for later.
+            self.xt.later = (!popup.contains("#flux-command=")).then(|| Later {
                 profile: profile.clone(),
                 id: id.to_string(),
                 right,
@@ -869,7 +908,13 @@ impl App {
             return self.ext_sync_profile(&profile);
         }
         let origin = format!("chrome-extension://{id}/");
-        let url = format!("{origin}{popup}");
+        // On a new tab, in Settings and on a sleeping tab the extension is not told of the page that was in front before.
+        let none = match (bare, popup.contains('#')) {
+            (false, _) => "",
+            (true, true) => "&none",
+            (true, false) => "#&none",
+        };
+        let url = format!("{origin}{popup}{none}");
         *spare.origin.borrow_mut() = origin;
         let known = self.xt.sizes.get(id).copied();
         let _ = spare
@@ -942,6 +987,30 @@ impl App {
         wv::measure_popup(&p.view, POP_MAX, p.size, move |s| {
             let _ = px.send_event(Ev::Ext(ExtEv::PopupSize(n, s)));
         });
+    }
+
+    /// A keyboard shortcut of an extension. Where it does not run, the key does what it does in Flux.
+    fn ext_command(&mut self, id: &str, name: &str, own: Option<&'static str>) {
+        let runs = self
+            .ext_popup_home()
+            .is_some_and(|(_, _, sid)| self.ext_may_run(id, &sid));
+        if !runs {
+            if let Some(a) = own {
+                let _ = self.proxy.send_event(Ev::Shortcut(a));
+            }
+            return;
+        }
+        let at = (self.views.size.0 - 12.0, self.views.layout.top + 2.0);
+        if name.starts_with("_execute_") {
+            return self.ext_open_popup(id, at.0, at.1, true);
+        }
+        let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        let page = format!(
+            "{}#flux-command={}",
+            ext::worker::CLICK_PAGE,
+            name.replace('+', "%20")
+        );
+        self.ext_load_popup(id, &page, true, at, false);
     }
 
     fn ext_open_options(&mut self, id: &str) {
@@ -1086,8 +1155,29 @@ impl App {
                 self.xt.click.take_if(|s| s.n == n);
             }
             ExtEv::WindowClose(n) => self.ext_window_close(n),
+            ExtEv::Command(id, name, own) => self.ext_command(&id, &name, own),
+            ExtEv::PanelLate(id) => {
+                let front = self.b.active_tab_id.as_deref();
+                let page = front.is_some_and(|t| self.b.shows_page(t));
+                let name = self.xt.list.iter().find(|e| e.id == id).map(|e| &e.name);
+                if let (false, None, Some(name)) = (page, self.views.panel_on, name) {
+                    let say = format!("{name} opens beside a web page. Go to one first.");
+                    self.toast("info", &say);
+                }
+            }
             ExtEv::OwnPage(n, url, size) => {
                 let (page, ask) = ext::worker::split_ask(&url);
+                let from = self.xt.popup.as_ref().filter(|p| p.n == n);
+                if let Some(p) = from {
+                    // Of a popup only this counts here; what it opens otherwise comes as `OpenTab`.
+                    let own = super::extwin::ext_of(page) == p.ext_id;
+                    let (id, sid) = (p.ext_id.clone(), p.session_id.clone());
+                    if own && ask.is_some_and(|a| a.panel.is_some()) && self.may_ask(&sid, &ask) {
+                        self.xt.pressed = Some((id, std::time::Instant::now()));
+                        self.ext_open_for(&sid, page, true, ask);
+                    }
+                    return;
+                }
                 self.ext_window_asks(n, page, ask.or(size), true);
             }
             ExtEv::OpenTab(n, url, size) => {
@@ -1131,6 +1221,17 @@ impl App {
                     return;
                 };
                 if worker && self.ext_quiet(&profile) {
+                    return;
+                }
+                if size.is_some_and(|a| a.panel.is_some()) {
+                    // From its worker, known by the key. From the popup itself: `OwnPage`, which a frame in it cannot send.
+                    let of = self.xt.popup.as_ref().map(|p| p.session_id.clone());
+                    let own = ext::worker::own_page(&url, |id| self.xt.page_key(id));
+                    if let (Some(sid), Some((_, page))) = (of, own)
+                        && self.may_ask(&sid, &size)
+                    {
+                        self.ext_open_for(&sid, &page, true, size);
+                    }
                     return;
                 }
                 let Some(p) = self.xt.popup.take() else {
@@ -1233,6 +1334,7 @@ impl App {
             Cmd::ExtPopupWarm {} => self.ext_warm_popup(),
             Cmd::ExtPopup { id, x, y, focus } => self.ext_open_popup(id, *x, *y, *focus),
             Cmd::ExtClosePopup {} => self.xt.popup = None,
+            Cmd::ExtPanelClose {} => self.ext_panel_close(),
             Cmd::ExtOptions { id } => self.ext_open_options(id),
             _ => {}
         }

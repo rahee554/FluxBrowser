@@ -5,6 +5,7 @@
 //! action popup + options page), checks it in two accounts, per-account and global disable, the popup view,
 //! the options tab and removal.
 //! `update_keeps_data_and_windows_are_windows`: two versions of a made-up package, and a window of its own.
+//! `a_side_panel_stays_beside_its_tab`: a made-up package with a side panel and tab groups.
 //! `store_ubo_lite_and_dark_reader` needs internet (Chrome Web Store); it only reports what works.
 use serde_json::{json, Value};
 use std::{
@@ -316,14 +317,20 @@ await chrome.windows.remove(t[0].windowId)})()});"#;
     let js = r#"if(location.search)fetch('http://127.0.0.1:8799/?size='+innerWidth+'x'+innerHeight+'&at='+encodeURIComponent(location.search+location.hash));
 else chrome.runtime.sendMessage('open')"#;
     let path = dir.join(format!("package-{version}.zip"));
-    let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-    for (name, text) in [
-        ("manifest.json", manifest.to_string().as_str()),
+    let manifest = manifest.to_string();
+    let files = [
+        ("manifest.json", manifest.as_str()),
         ("sw.js", sw),
         ("w.html", page),
         ("w.js", js),
-    ] {
-        z.start_file(name, zip::write::SimpleFileOptions::default())
+    ];
+    pack(path, &files)
+}
+
+fn pack(path: PathBuf, files: &[(&str, &str)]) -> PathBuf {
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, text) in files {
+        z.start_file(*name, zip::write::SimpleFileOptions::default())
             .unwrap();
         z.write_all(text.as_bytes()).unwrap();
     }
@@ -373,6 +380,84 @@ fn update_keeps_data_and_windows_are_windows() {
         tabs,
         "a tab opened"
     );
+}
+
+/// The button of an extension with a side panel opens it beside the tab in front, and only there; the button closes it
+/// again. The extension sees a panel, not a tab, and can put tabs in groups.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn a_side_panel_stays_beside_its_tab() {
+    let beacons = beacon_server();
+    let (_g, mut api, dir) = start("panel");
+    let url = format!("{FIX}/index.html");
+    let one = api.call(json!({"cmd":"new_tab","url":url,"mode":"shared"}));
+    assert!(one["ok"] == true, "{one}");
+    let one = api.state()["active_tab_id"].as_str().unwrap().to_string();
+    let heard = |what: &str| beacons.lock().unwrap().iter().any(|l| l.contains(what));
+    let manifest = json!({"manifest_version":3,"name":"Flux Panel Test","version":"1.0","permissions":["sidePanel","tabs","tabGroups","storage"],
+        "host_permissions":["http://127.0.0.1/*"],"action":{},"background":{"service_worker":"sw.js"}}).to_string();
+    let sw = r#"const say=q=>fetch('http://127.0.0.1:8799/?'+q).catch(()=>{});say('up');
+chrome.action.onClicked.addListener(async t=>{await say('on='+encodeURIComponent(t.url));
+await chrome.sidePanel.setOptions({tabId:t.id,path:'p.html?tab='+t.id,enabled:true});
+await chrome.sidePanel.open({tabId:t.id}).catch(e=>say('error='+encodeURIComponent(e.message)));
+const c=await chrome.runtime.getContexts({contextTypes:['SIDE_PANEL']});
+const own=(await chrome.tabs.query({})).filter(t=>(t.url||'').startsWith(chrome.runtime.getURL('')));await say('contexts='+c.length+'&astab='+own.length);
+const g=await chrome.tabs.group({tabIds:t.id});await chrome.tabGroups.update(g,{title:'T',color:'red'});
+const has=(await chrome.tabs.query({groupId:g})).length,[x]=await chrome.tabGroups.query({title:'T'});await chrome.tabs.ungroup(t.id);
+const left=(await chrome.tabGroups.query({})).length;await say('group='+has+x.color+left)});
+chrome.runtime.onMessage.addListener((m,s,r)=>{r({tab:!!s.tab,own:s.url.startsWith(chrome.runtime.getURL(''))});return true});
+chrome.runtime.onConnect.addListener(p=>{p.postMessage({tab:!!p.sender.tab,name:p.name})});"#;
+    let page = "<!doctype html><title>Panel</title><script src=p.js></script>";
+    let js = r#"addEventListener('load',async()=>{const t=await chrome.tabs.getCurrent();setTimeout(()=>fetch('http://127.0.0.1:8799/?panel='+(t?'tab':'none')+'&wide='+(innerWidth>250&&innerHeight>250)+'&seen='+document.visibilityState),1500);
+const m=await chrome.runtime.sendMessage('x'),p=chrome.runtime.connect({name:'own'});p.onMessage.addListener(c=>fetch('http://127.0.0.1:8799/?sent='+m.tab+m.own+'&port='+c.name+c.tab))})"#;
+    let files = [
+        ("manifest.json", manifest.as_str()),
+        ("sw.js", sw),
+        ("p.html", page),
+        ("p.js", js),
+    ];
+    let file = pack(dir.join("panel.zip"), &files);
+    api.call(json!({"cmd":"ext_install_file","path":file.to_str().unwrap()}));
+    let id = confirm(&mut api, "Flux Panel", 20);
+    wait_for("its worker", 30, || heard("?up"));
+    api.call(json!({"cmd":"activate_tab","id":one}));
+    let button = json!({"cmd":"ext_popup","id":id,"x":900,"y":90});
+    api.call(button.clone());
+    wait_for("the panel", 20, || api.state()["ext_panel"] == id.as_str());
+    wait_for("the page in front", 5, || {
+        heard("on=http%3A%2F%2F127.0.0.1%3A8788")
+    });
+    wait_for("its page, on screen and at its size", 10, || {
+        heard("panel=none&wide=true&seen=visible")
+    });
+    wait_for("a panel is no tab", 10, || heard("contexts=1&astab=0"));
+    // Claude refuses messages of its panel that seem to come from a tab.
+    wait_for("its messages come from no tab", 10, || {
+        heard("sent=falsetrue&port=ownfalse")
+    });
+    wait_for("a group", 10, || heard("group=1red0"));
+    assert!(!heard("error="), "{:?}", beacons.lock().unwrap());
+
+    api.call(json!({"cmd":"new_tab","url":url,"mode":"shared"}));
+    wait_for("not beside another tab", 5, || {
+        api.state()["ext_panel"].is_null()
+    });
+    api.call(json!({"cmd":"activate_tab","id":one}));
+    wait_for("back with its tab", 5, || {
+        api.state()["ext_panel"] == id.as_str()
+    });
+    api.call(button.clone());
+    wait_for("the button closes it", 5, || {
+        api.state()["ext_panel"].is_null()
+    });
+    api.call(button);
+    wait_for("and opens it", 20, || {
+        api.state()["ext_panel"] == id.as_str()
+    });
+    api.call(json!({"cmd":"ext_set_enabled","id":id,"enabled":false}));
+    wait_for("it ends with its extension", 10, || {
+        api.state()["ext_panel"].is_null()
+    });
 }
 
 #[test]

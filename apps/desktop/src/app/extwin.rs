@@ -192,6 +192,14 @@ impl App {
 
     pub(super) fn ext_window_close(&mut self, n: u64) {
         self.xt.windows.retain(|w| w.n != n);
+        if let Some(i) = self.views.panels.iter().position(|p| p.n == n) {
+            let p = self.views.panels.remove(i);
+            self.finish();
+            // Nothing the user types elsewhere may land in the page.
+            if p.has_keys.get() {
+                self.views.focus_page(self.b.active_tab_id.as_deref());
+            }
+        }
     }
 
     /// The limit for new pages, and a wider one for changes to a window that is there.
@@ -237,8 +245,12 @@ impl App {
         size: Option<crate::Ask>,
         own_page: bool,
     ) -> Option<()> {
-        let w = self.xt.windows.iter().find(|w| w.n == n)?;
-        let (sid, id, profile) = (w.session.clone(), w.ext_id.clone(), w.profile.clone());
+        // The side panels are asked the same way.
+        let win = self.xt.windows.iter().find(|w| w.n == n);
+        let win = win.map(|w| (&w.session, &w.ext_id, &w.profile));
+        let panel = self.views.panels.iter().find(|p| p.n == n);
+        let of = win.or(panel.map(|p| (&p.session, &p.ext_id, &p.profile)));
+        let (sid, id, profile) = of.map(|(s, i, p)| (s.clone(), i.clone(), p.clone()))?;
         let (clean, worker) = crate::ext::worker::from_worker(url);
         // Reported twice: by the view, and once more when its own document asks (`hook_window`). Only that one counts.
         let bare = clean.starts_with("chrome-extension://") && !worker;
@@ -271,6 +283,12 @@ impl App {
     ) {
         let web = url.starts_with("http");
         if !allowed_nav(url) || !(web || own) {
+            return;
+        }
+        if let Some(what) = size.and_then(|s| s.panel) {
+            if own {
+                self.ext_panel_ask(sid, url, what);
+            }
             return;
         }
         if own && crate::Ask::changes(&size) {

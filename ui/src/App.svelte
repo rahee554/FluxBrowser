@@ -47,7 +47,7 @@
     profiles: () => import("./lib/ProfilesDialog.svelte"), profileEdit: () => import("./lib/ProfileDialog.svelte"), pin: () => import("./lib/PinDialog.svelte"), login: () => import("./lib/LoginDialog.svelte"),
     agentAsk: () => import("./lib/AgentAsk.svelte"),
     sidebar: () => import("./lib/Sidebar.svelte"), device: () => import("./lib/DeviceBar.svelte"), dock: () => import("./lib/DevDock.svelte"),
-    devtools: () => import("./lib/Devtools.svelte") as unknown as ReturnType<Load>,
+    devtools: () => import("./lib/Devtools.svelte") as unknown as ReturnType<Load>, extPanel: () => import("./lib/ExtPanel.svelte"),
   };
   let got = $state.raw<Record<string, Component>>({});
   let missed = $state.raw<Record<string, boolean>>({}); // chunks that failed to load
@@ -70,6 +70,7 @@
     agentAsk: !!ui.agentAsk,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
     devtools: feat("devtools_shortcut") && !!active && !!app.s.devtools?.includes(active.id) && dtSide !== "window",
+    extPanel: !!app.s.ext_panel && !full,
   });
   $effect(() => { for (const k in want) if (want[k]) need(k); });
   // DevTools in a window of their own: say once where else they can be.
@@ -272,6 +273,7 @@
     </div>
     {#if dtSide === "right"}{@render devtools("right")}{/if}
     {#if want.dock && got.dock && dock.pos === "right"}{@render devDock()}{/if}
+    {@render panel("extPanel")}
   </div>
 </div>
 

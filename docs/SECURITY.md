@@ -30,6 +30,10 @@ Status: most rules below are enforced in code and covered by tests. Items marked
   and installed only after a permission review. Their pages, popups and windows get no IPC and run inside the account's profile.
   A window without an address bar opens only for a page of the extension itself. A package without a signature never gets the data
   of a signed one with the same id (OD-036).
+- **Side panels** of extensions (OD-038) follow the rules of their windows: own pages only, no IPC, asked for with the secret key or from a
+  frame of the same extension. None beside a private tab or behind a lock. Without a press of the user a panel gets no keyboard and
+  covers no other one. Agents cannot place a panel and do not learn of one beside a tab of the secret profile.
+- **Shortcuts** of extensions never take the keys for editing text (also Ctrl with Insert, Delete, Home, End and the arrows), and only work where the extension runs.
   See [EXTENSIONS.md](EXTENSIONS.md).
 - **Favicons** are filtered before they reach the UI.
 - **Session isolation.** Each session is its own WebView2 profile. Cookies, storage, and cache do not cross

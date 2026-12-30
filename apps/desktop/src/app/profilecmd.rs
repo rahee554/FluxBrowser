@@ -278,9 +278,12 @@ impl App {
         // These name no tab, and work in the one in front or on what a number stands for.
         let front = self.b.active_tab_id.as_deref();
         let other = match &r.kind {
-            Kind::Cmd(Cmd::ExtOptions { .. } | Cmd::ExtPopup { .. } | Cmd::ExtPopupWarm { .. }) => {
-                front.is_some_and(|t| self.is_secret(t))
-            }
+            Kind::Cmd(
+                Cmd::ExtOptions { .. }
+                | Cmd::ExtPopup { .. }
+                | Cmd::ExtPopupWarm { .. }
+                | Cmd::ExtPanelClose {},
+            ) => front.is_some_and(|t| self.is_secret(t)),
             Kind::Cmd(Cmd::DownloadAction { id, .. }) => crate::downloads::of(*id)
                 .is_some_and(|(t, private)| self.not_for_agents(&t, private)),
             Kind::Cmd(Cmd::EndProcess { pid }) => {

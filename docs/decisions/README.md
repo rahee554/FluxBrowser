@@ -45,6 +45,7 @@ section 5 are carried here with their old numbers.
 | [OD-035](OD-035-isolated-tabs-in-normal-use.md) | Isolated tabs without Developer Mode: a switch in Settings, off by default. Open: which other tools | Owner chat 2026-12-30 (quoted in the record) | R30-17 | APPROVED 2026-12-30 (owner chat) for isolated tabs only |
 | [OD-036](OD-036-extension-windows-and-data.md) | Extension popups stay open during a file window; extensions get small windows of their own; an update keeps the data of an extension; release 0.2.6 | Owner chat 2026-12-30 (quoted in the record) | R30-22..24 | APPROVED 2026-12-30 (owner chat) |
 | [OD-037](OD-037-split-view.md) | Split view: several tabs at once, and tiles that show a cut-out of a live page. Plan for 0.3, answers Q11 | Owner asked for a plan, chat 2026-12-30 (quoted in the record) | SPLIT-1..7 | PROPOSED: three questions open |
+| [OD-038](OD-038-extension-side-panels.md) | Side panels of extensions beside the page, tab groups and keyboard shortcuts for extensions; release 0.2.7 | Owner chat 2026-12-30 and 2026-12-31 (quoted in the record) | R31-1..3, EXT-11, EXT-12, part of EXT-14 | APPROVED 2026-12-31 (owner chat) |
 
 ## Doc conflicts (fix the lower-authority doc)
 

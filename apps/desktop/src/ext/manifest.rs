@@ -27,6 +27,8 @@ pub struct Manifest {
     pub raw: Value,
     /// Our wrapper delivers toolbar clicks to its worker (set after parsing).
     pub click: bool,
+    /// That wrapper holds a key of its own, so its panel, groups and shortcuts work (set after parsing).
+    pub keyed: bool,
 }
 
 fn strs(v: Option<&Value>) -> Vec<String> {
@@ -154,10 +156,32 @@ pub fn parse(txt: &str, dir: &Path) -> Result<Manifest, String> {
         icon,
         raw,
         click: false,
+        keyed: false,
     })
 }
 
+/// Goes up when `compat` or `commands` would say something else about the same extension.
+pub const RULES: u8 = 1;
+
 impl Manifest {
+    /// Name and suggested key of each shortcut. As many as Chrome takes.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        let all = self.raw["commands"].as_object();
+        let key = |v: &Value| {
+            let k = &v["suggested_key"];
+            let k = k["windows"]
+                .as_str()
+                .or(k["default"].as_str())
+                .or(k.as_str());
+            k.map(String::from)
+        };
+        all.into_iter()
+            .flatten()
+            .filter_map(|(name, v)| Some((name.clone(), key(v)?)))
+            .take(4)
+            .collect()
+    }
+
     fn has(&self, p: &str) -> bool {
         self.permissions.iter().any(|x| x == p)
     }
@@ -191,7 +215,7 @@ impl Manifest {
         if self.has("userScripts") {
             note(Compat::Limited, "Userscripts will not run.");
         }
-        if self.has("sidePanel") || has_key("side_panel") {
+        if (self.has("sidePanel") || has_key("side_panel")) && !self.keyed {
             note(Compat::Limited, "Its side panel will not open.");
         }
         if self.popup.is_none()
@@ -223,7 +247,10 @@ impl Manifest {
             );
         }
         for (used, t) in [
-            (self.has("tabGroups"), "Tab groups will not work."),
+            (
+                self.has("tabGroups") && !self.keyed,
+                "Tab groups will not work.",
+            ),
             (
                 has_key("oauth2"),
                 "Signing in with your Google account inside the extension will not work.",
@@ -236,7 +263,10 @@ impl Manifest {
                 has_key("omnibox"),
                 "Typing its keyword in the address bar does nothing.",
             ),
-            (has_key("commands"), "Its keyboard shortcuts may not work."),
+            (
+                has_key("commands") && !self.keyed,
+                "Its keyboard shortcuts may not work.",
+            ),
             (
                 self.native_messaging(),
                 "Connecting to an app on your computer may not work.",
@@ -257,6 +287,12 @@ impl Manifest {
             }
         }
         // Worth knowing, but not enough to lower the level.
+        if self.has("tabGroups") && self.keyed {
+            note(
+                Compat::Full,
+                "The tab groups it makes are not shown in the tab strip.",
+            );
+        }
         if button && has_key("background") {
             note(
                 Compat::Full,

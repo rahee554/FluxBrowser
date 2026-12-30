@@ -317,6 +317,7 @@ impl Browser {
             shield_sites_disabled: vec![],
             extensions: vec![],
             ext_prompt: None,
+            ext_panel: None,
             background_rev: 0,
             glass_on: false,
             agent: None,

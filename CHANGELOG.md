@@ -5,6 +5,25 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-31
+
+Side panels, so that Claude and other extensions that live beside the page work.
+
+### New
+- Extensions can open their side panel. Press the button of the extension, for example Claude: the panel opens beside the page, and you can
+  drag its edge to make it wider. The button, or the cross, closes it. A panel for one tab goes and comes back with that tab.
+- Extensions can put tabs in groups. The groups work for the extension itself; the tab bar does not show them.
+- The keyboard shortcuts that extensions suggest work, for example Ctrl+E for Claude. Flux keeps its own shortcuts. Ctrl+K still searches
+  when an extension has Ctrl+E.
+
+### Changed
+- The Flux logo on a new tab builds itself more smoothly: its bands sweep in one after the other, the cursor lands, the name follows.
+- What Settings says may not work in your extensions is brought up to date.
+
+### Fixed
+- Extensions with a large icon show it, not only their first letter.
+- An extension that you use on a new tab is no longer told about the page you were on before.
+
 ## [0.2.6] - 2026-12-30
 
 Isolated tabs for everyone, and extensions that keep their windows and their data.

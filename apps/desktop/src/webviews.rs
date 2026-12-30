@@ -60,6 +60,17 @@ fn px_holes(holes: &[Hole], l: &Layout, scale: f64) -> Vec<[i32; 5]> {
         .collect()
 }
 
+/// `holes` for a view at `at` (x, y, w, h).
+fn holes_at(holes: &[Hole], at: [f64; 4], scale: f64) -> Vec<[i32; 5]> {
+    let l = Layout {
+        top: at[1],
+        left: at[0],
+        right: 0.0,
+        bottom: 0.0,
+    };
+    px_holes(holes, &l, scale)
+}
+
 struct Entry {
     view: WebView,
     profile: String,
@@ -74,6 +85,28 @@ struct Entry {
     _cdp: Vec<
         webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceiver,
     >,
+}
+
+/// Corner radius of a side panel (logical px).
+const PANEL_ROUND: f64 = 6.0;
+
+/// The side panel of an extension (`app/extpanel.rs`).
+pub struct ExtPanel {
+    pub n: u64,
+    pub ext_id: String,
+    pub session: String,
+    pub profile: String,
+    pub env: Env,
+    /// `None`: beside every tab of the account.
+    pub tab: Option<String>,
+    pub url: String,
+    /// It gets the keyboard as soon as it is on screen, but not later than this.
+    pub focus: Option<std::time::Instant>,
+    /// It has the keyboard now.
+    pub has_keys: std::rc::Rc<std::cell::Cell<bool>>,
+    pub view: WebView,
+    /// Where it is on screen, and what is cut out of it.
+    pub at: Option<([f64; 4], Vec<[i32; 5]>)>,
 }
 
 pub struct Views {
@@ -107,6 +140,10 @@ pub struct Views {
     pub docks: Vec<crate::devdock::DevWin>,
     pub dock_area: Option<[f64; 4]>,
     dock_tab: Option<String>,
+    /// Side panels of extensions, the one that belongs beside the tab in front, and where the UI has room for it.
+    pub panels: Vec<ExtPanel>,
+    pub panel_on: Option<u64>,
+    pub panel_area: Option<[f64; 4]>,
     pub data_dir: PathBuf,
     /// `--disk-cache-size` in MB (fixed at startup).
     cache_mb: u32,
@@ -326,6 +363,9 @@ impl Views {
             size: (1280.0, 800.0),
             docks: vec![],
             dock_area: None,
+            panels: vec![],
+            panel_on: None,
+            panel_area: None,
             dock_tab: None,
             data_dir,
             cache_mb,
@@ -417,6 +457,7 @@ impl Views {
     /// Put the docked DevTools of the visible tab where the UI has room for them, and hide the others.
     /// `active` = the tab on screen, when it may have changed.
     pub fn place_docks(&mut self, active: Option<Option<&str>>) {
+        self.place_panels();
         if self.docks.is_empty() {
             return;
         }
@@ -428,17 +469,55 @@ impl Views {
         let px = |v: f64| (v * scale).round() as i32;
         for d in &mut self.docks {
             let r = area.filter(|_| Some(d.tab.as_str()) == self.dock_tab.as_deref());
-            let holes = r.map_or(vec![], |[x, y, ..]| {
-                let l = Layout {
-                    top: y,
-                    left: x,
-                    right: 0.0,
-                    bottom: 0.0,
-                };
-                px_holes(&self.holes, &l, scale)
-            });
+            let holes = r.map_or(vec![], |r| holes_at(&self.holes, r, scale));
             let r = r.map(|[x, y, w, h]| [px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)]);
             d.place(r, holes, scale);
+        }
+    }
+
+    /// The same for the side panel of an extension.
+    pub fn place_panels(&mut self) {
+        let hide = self.page_full || self.held || self.overlay;
+        let area = self.panel_area.filter(|_| !hide);
+        for p in &mut self.panels {
+            let r = area.filter(|_| self.panel_on == Some(p.n));
+            let want = r.map(|r| (r, holes_at(&self.holes, r, self.scale)));
+            if p.at != want {
+                match &want {
+                    Some((r, holes)) => {
+                        if p.at.as_ref().is_none_or(|a| a.0 != *r) {
+                            let _ = p.view.set_bounds(Rect {
+                                position: LogicalPosition::new(r[0], r[1]).into(),
+                                size: LogicalSize::new(r[2], r[3]).into(),
+                            });
+                        }
+                        let px = |v: f64| (v * self.scale).round() as i32;
+                        let size = [px(r[0] + r[2]) - px(r[0]), px(r[1] + r[3]) - px(r[1])];
+                        platform::cut_card(&p.view, size, px(PANEL_ROUND), holes);
+                        if p.at.is_none() {
+                            let _ = p.view.set_visible(true);
+                        }
+                    }
+                    None => {
+                        let _ = p.view.set_visible(false);
+                    }
+                }
+                p.at = want;
+            }
+            if p.at.is_some()
+                && let Some(until) = p.focus.take()
+                && std::time::Instant::now() < until
+            {
+                let _ = p.view.focus();
+            }
+        }
+    }
+
+    /// The keyboard goes back to the page of `tab`.
+    pub fn focus_page(&self, tab: Option<&str>) {
+        let e = tab.and_then(|t| self.map.get(t));
+        if let Some(e) = e.filter(|e| e.visible && !e.locked) {
+            let _ = e.view.focus();
         }
     }
 
@@ -602,6 +681,7 @@ impl Views {
             // The caller gives it the keyboard, if it is to have it.
             .with_focused(false)
             .with_background_color((255, 255, 255, 255))
+            .with_initialization_script(crate::ext::base::page_js())
             .with_initialization_script(crate::ext::WINDOWS_JS)
             .with_navigation_handler(move |u| {
                 let o = origin.borrow();
@@ -657,6 +737,33 @@ impl Views {
             .ext_view(profile, (env, false), origin, n)?
             .with_url(crate::browser::BLANK)
             .build(win)?;
+        platform::no_messages(&view);
+        Ok(view)
+    }
+
+    /// The side panel of extension `id`: hidden and empty until it has its place.
+    pub fn build_panel(
+        &mut self,
+        win: &Window,
+        profile: &str,
+        env: &Env,
+        id: &str,
+        n: u64,
+    ) -> wry::Result<WebView> {
+        let origin = format!("chrome-extension://{id}/");
+        let origin = std::rc::Rc::new(std::cell::RefCell::new(origin));
+        let [_, _, w, h] = self.panel_area.unwrap_or([0.0, 0.0, 380.0, 700.0]);
+        let view = self
+            .ext_view(profile, (env, false), origin, n)?
+            .with_url(crate::browser::BLANK)
+            .with_bounds(Rect {
+                position: LogicalPosition::new(-4000.0, 0.0).into(),
+                size: LogicalSize::new(w, h).into(),
+            })
+            .with_visible(false)
+            .with_initialization_script(crate::ext::base::PANEL_JS)
+            .with_initialization_script(crate::ext::POPUP_JS)
+            .build_as_child(win)?;
         platform::no_messages(&view);
         Ok(view)
     }

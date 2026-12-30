@@ -1,6 +1,8 @@
 //! Chrome extension support (docs/EXTENSIONS.md): CRX3 verification, unpack, manifest analysis, registry,
 //! Web Store download/update check. WebView2 calls live in `wv`; App wiring in `app/extcmd.rs`.
+pub mod base;
 pub mod crx;
+pub mod keys;
 pub mod manifest;
 pub mod worker;
 pub mod wv;
@@ -43,6 +45,10 @@ pub enum ExtEv {
     OpenTab(u64, String, Option<crate::Ask>),
     /// The page in window `.0` closed itself, or the extension closed it.
     WindowClose(u64),
+    /// The shortcut `.1` of extension `.0`, and what Flux does with that key where the extension does not run.
+    Command(String, String, Option<&'static str>),
+    /// Some time after its button was pressed where no page is.
+    PanelLate(String),
     /// The document of window `.0` itself, not a frame in it, asks for a page of its extension.
     OwnPage(u64, String, Option<crate::Ask>),
 }
@@ -69,6 +75,12 @@ pub struct Ext {
     #[serde(default)]
     pub page_key: String,
     pub options: Option<String>,
+    /// Name and suggested key of its shortcuts (`keys`).
+    #[serde(default)]
+    pub commands: Vec<(String, String)>,
+    /// `manifest::RULES` that `compat`, `reasons` and `commands` were made with.
+    #[serde(default)]
+    pub rules: u8,
     pub enabled: bool,
     #[serde(default)]
     pub pinned: bool,
@@ -271,9 +283,9 @@ draw()})"#;
 /// otherwise). `openOptionsPage` would open a window Flux does not manage;
 /// a normal link becomes a tab.
 pub const POPUP_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs;if(!T||location.protocol!=='chrome-extension:'||window!==top)return;
-if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>{r.active.postMessage('flux-click')});return}
+if(location.pathname==='/manifest.json'){const h=location.hash,m=/^#flux-command=([^&]+)/.exec(h);navigator.serviceWorker.ready.then(r=>{r.active.postMessage([m?'flux-command':'flux-click',m?decodeURIComponent(m[1]):'',h.endsWith('&none')])});return}
 const q=T.query.bind(T),me=T.getCurrent.bind(T)().catch(()=>null),set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
-const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
+const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&t.url!=='about:blank'&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
 const find=async o=>{o={...o};const m=await me,cur=o.currentWindow||o.lastFocusedWindow||o.windowId===-2||(m&&o.windowId===m.windowId);
 if(!cur&&!o.active&&!o.windowType)return q(o);
 if(cur)delete o.windowId;for(const k of['currentWindow','lastFocusedWindow','windowType'])delete o[k];
@@ -388,6 +400,8 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         click: m.click,
         page_key: String::new(),
         options: m.options.clone(),
+        commands: m.commands(),
+        rules: manifest::RULES,
         enabled: true,
         pinned: true,
         off_sessions: vec![],
@@ -432,6 +446,7 @@ pub fn prepare_package(
             _ => None,
         };
         m.click = wrapped.as_ref().is_some_and(|w| w.click);
+        m.keyed = wrapped.as_ref().is_some_and(|w| w.keyed);
         if let Some(c) = &signed {
             // Pin the id: WebView2 derives it from "key" (or the folder path when absent).
             use base64::Engine;
@@ -519,7 +534,18 @@ pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
             v.clear();
         }
     }
-    moved || renewed
+    // What Flux can do for it may be more than when it was installed.
+    let mut judged = false;
+    if e.rules != manifest::RULES
+        && let Ok(mut m) = manifest::read(Path::new(&e.dir))
+    {
+        (m.click, m.keyed) = (e.click, !e.page_key.is_empty());
+        (e.compat, e.reasons) = m.compat();
+        e.commands = m.commands();
+        e.rules = manifest::RULES;
+        judged = true;
+    }
+    moved || renewed || judged
 }
 
 fn plain_path(p: &Path) -> String {
@@ -579,6 +605,56 @@ pub fn prune_versions(data_root: &Path, e: &Ext) {
     }
 }
 
+/// Bytes of an icon as it is, and of one that is worth making smaller.
+const ICON_MAX: u64 = 64 * 1024;
+const BIG_ICON: u64 = 2 * 1024 * 1024;
+
+/// A picture of at most 64 x 64, each pixel the mean of those it stands for.
+fn small_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    const TO: usize = 64;
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
+    let mut r = d.read_info().ok()?;
+    let (w, h) = (r.info().width as usize, r.info().height as usize);
+    if w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return None;
+    }
+    let mut px = vec![0; r.output_buffer_size()?];
+    let f = r.next_frame(&mut px).ok()?;
+    let n = f.color_type.samples();
+    let k = w.max(h).div_ceil(TO).max(1);
+    let (ow, oh) = (w.div_ceil(k), h.div_ceil(k));
+    let mut out = Vec::with_capacity(ow * oh * 4);
+    for oy in 0..oh {
+        for ox in 0..ow {
+            // Colour counts by how much of it is seen.
+            let (mut sum, mut count) = ([0u32; 4], 0);
+            for y in oy * k..((oy + 1) * k).min(h) {
+                for x in ox * k..((ox + 1) * k).min(w) {
+                    let p = px.get(y * f.line_size + x * n..)?.get(..n)?;
+                    let a = u32::from(p[n - 1]);
+                    let rgb = if n < 3 { [p[0]; 3] } else { [p[0], p[1], p[2]] };
+                    for (s, c) in sum.iter_mut().zip(rgb) {
+                        *s += u32::from(c) * a;
+                    }
+                    sum[3] += a;
+                    count += 1;
+                }
+            }
+            let a = sum[3].max(1);
+            out.extend(sum[..3].iter().map(|s| (s / a) as u8));
+            out.push((sum[3] / count) as u8);
+        }
+    }
+    let mut file = vec![];
+    let mut e = png::Encoder::new(&mut file, ow as u32, oh as u32);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().ok()?.write_image_data(&out).ok()?;
+    Some(file)
+}
+
 /// PNG/JPEG/SVG/GIF/WebP of a manifest icon as a data URI (<= 64 KB), for the chrome UI.
 pub fn icon_uri(e: &Ext) -> Option<String> {
     icon_uri_at(e, None)
@@ -597,10 +673,13 @@ pub fn icon_uri_at(e: &Ext, base: Option<&Path>) -> Option<String> {
         "webp" => "image/webp",
         _ => return None,
     };
-    if std::fs::metadata(&p).ok()?.len() > 64 * 1024 {
-        return None;
-    }
-    let b = std::fs::read(p).ok()?;
+    // The icons travel with every state: a large one is made small first.
+    let size = std::fs::metadata(&p).ok()?.len();
+    let b = match size {
+        0..=ICON_MAX => std::fs::read(p).ok()?,
+        ..=BIG_ICON if mime == "image/png" => small_png(&std::fs::read(p).ok()?)?,
+        _ => return None,
+    };
     Some(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(b)
@@ -609,6 +688,86 @@ pub fn icon_uri_at(e: &Ext, base: Option<&Path>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_large_icon_is_made_small() {
+        let file = |w: u32, h: u32, color, px: &[u8]| {
+            let mut out = vec![];
+            let mut e = png::Encoder::new(&mut out, w, h);
+            e.set_color(color);
+            let data = px.repeat((w * h) as usize);
+            e.write_header().unwrap().write_image_data(&data).unwrap();
+            out
+        };
+        let read = |b: &[u8]| {
+            let mut r = png::Decoder::new(std::io::Cursor::new(b))
+                .read_info()
+                .unwrap();
+            let mut px = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut px).unwrap();
+            let i = r.info();
+            (
+                i.width,
+                i.height,
+                px[..4].to_vec(),
+                px[px.len() - 4..].to_vec(),
+            )
+        };
+        use png::ColorType::{GrayscaleAlpha, Rgb, Rgba};
+        let one = |v: [u8; 4]| (v.to_vec(), v.to_vec());
+        for (w, h, color, px, to, want) in [
+            (
+                800,
+                801,
+                Rgba,
+                &[200u8, 100, 50, 255][..],
+                (62, 62),
+                [200, 100, 50, 255],
+            ),
+            (65, 3, Rgb, &[1, 2, 3], (33, 2), [1, 2, 3, 255]),
+            (
+                128,
+                128,
+                GrayscaleAlpha,
+                &[90, 128],
+                (64, 64),
+                [90, 90, 90, 128],
+            ),
+        ] {
+            let small = read(&super::small_png(&file(w, h, color, px)).unwrap());
+            assert_eq!((small.0, small.1), to);
+            assert_eq!((small.2, small.3), one(want));
+        }
+        assert!(super::small_png(b"no picture").is_none());
+        assert!(super::small_png(&file(2100, 1, Rgb, &[0, 0, 0])).is_none());
+    }
+
+    #[test]
+    fn an_installed_extension_is_judged_again_once() {
+        let root = std::env::temp_dir().join(format!("flux-judge-{}", std::process::id()));
+        let id = "a".repeat(32);
+        let dir = super::root(&root).join(&id).join("1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = r#"{"manifest_version":3,"name":"A","version":"1","action":{},"permissions":["sidePanel"],
+            "background":{"service_worker":"flux-worker.js"},"commands":{"go":{"suggested_key":{"default":"Ctrl+E"}},"x":{}}}"#;
+        std::fs::write(dir.join("manifest.json"), m).unwrap();
+        let ext = |key: &str| {
+            let v = serde_json::json!({"id":id,"name":"A","version":"1","mv":3,"source":"store","enabled":true,"click":true,
+                "dir":dir.to_string_lossy(),"compat":"limited","reasons":["Its side panel will not open."],"page_key":key});
+            serde_json::from_value::<Ext>(v).unwrap()
+        };
+        let mut e = ext("k");
+        assert!(settle(&root, &mut e), "stored before there were rules");
+        assert_eq!(e.compat, Compat::Full);
+        assert!(e.click && !e.reasons.iter().any(|r| r.contains("side panel")));
+        assert_eq!(e.commands, [("go".to_string(), "Ctrl+E".to_string())]);
+        assert!(!settle(&root, &mut e));
+        // Without a key its panel cannot open.
+        let mut e = ext("");
+        settle(&root, &mut e);
+        assert_eq!(e.compat, Compat::Limited);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn only_the_same_publisher_goes_on_with_saved_data() {
         let id = "a".repeat(32);

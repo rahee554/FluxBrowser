@@ -1648,6 +1648,9 @@ pub struct State {
     pub extensions: Vec<crate::ext::ExtView>,
     #[serde(default)]
     pub ext_prompt: Option<crate::ext::ExtPrompt>,
+    /// The extension whose side panel belongs beside the tab in front.
+    #[serde(default)]
+    pub ext_panel: Option<String>,
     /// Version of the user's start page picture, served at `/background/<rev>`; 0 = none.
     #[serde(default)]
     pub background_rev: u64,

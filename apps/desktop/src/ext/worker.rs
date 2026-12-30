@@ -3,6 +3,8 @@
 //! wrapper makes `tabs`/`windows` queries answer the way a one-window browser would and delivers our toolbar
 //! click to `action.onClicked`. It runs with the extension's own rights only and has no channel to Rust.
 //!
+//! An empty page is the view that Flux keeps ready for the next popup, never a tab.
+//!
 //! Flux opens the tab that `tabs.create` asks for, so WebView2 answers with no tab: the wrapper finds it.
 //!
 //! Opening its own pages (welcome, setup): WebView2 names the *website* in front as the opener of a tab that a
@@ -22,7 +24,7 @@ const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,wri
 const cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
 const man=R.getManifest(),A=c.action,home=R.getURL(''),own=[home+'manifest.json'];
 if(man.action&&man.action.default_popup)own.push(R.getURL(man.action.default_popup).split('#')[0]);
-const page=t=>!own.includes((t.url||t.pendingUrl||'').split('#')[0]);
+const page=t=>t.url!=='about:blank'&&!own.includes((t.url||t.pendingUrl||'').split('#')[0]);
 const q=T.query.bind(T);
 const find=async o=>{o={...o};if(o.windowType==='normal')delete o.windowType;if(o.windowId===-2){delete o.windowId;o.lastFocusedWindow=true}
 if(!o.active||o.windowType||o.windowId!=null)return(await q(o)).filter(page);
@@ -50,11 +52,15 @@ const mw=W.create.bind(W),mine=u=>{try{return new URL(u,home).href.startsWith(ho
 set(W,'create',(o,f)=>{const u=[].concat((o&&o.url)||[]);if(!u.length||!u.every(mine))return cb(mw(o),f);
 const pop=o.type==='popup'||o.type==='panel',go=pop?x=>raw({url:x.url+ask(o)+(o.focused===false?',2':'')}):undefined;
 return cb(Promise.all(u.map(x=>open({url:x},go))).then(async t=>{const w=await W.get(t[0].windowId,{populate:true});return pop?{...w,type:'popup'}:w}),f)})}
+const none={id:-1,index:0,windowId:-1,active:true,highlighted:true,pinned:false,incognito:false,url:'chrome://newtab/',title:''};
+const run=(L,...a)=>{for(const f of L)try{f(...a)}catch(x){console.error(x)}};
+const told=(what,f)=>self.addEventListener('message',e=>{const[k,n,bare]=Array.isArray(e.data)?e.data:[];if(k!==what||!e.source||e.source.url.split('#')[0]!==home+'manifest.json')return;
+e.stopImmediatePropagation();e.waitUntil((bare?Promise.resolve([]):find({active:true})).then(([t=none])=>f(t,n)).catch(x=>console.error(x)))});
 const E=A&&A.onClicked;if(E&&man.action&&!man.action.default_popup){const L=new Set,add=E.addListener.bind(E),del=E.removeListener.bind(E);
 set(E,'addListener',f=>{L.add(f);add(f)});set(E,'removeListener',f=>{L.delete(f);del(f)});
-self.addEventListener('message',e=>{if(e.data!=='flux-click'||!e.source||e.source.url!==home+'manifest.json')return;
-e.stopImmediatePropagation();const none={id:-1,index:0,windowId:-1,active:true,highlighted:true,pinned:false,incognito:false,url:'chrome://newtab/',title:''};
-e.waitUntil(find({active:true}).then(([t=none])=>{for(const f of L)try{f(t)}catch(x){console.error(x)}}))})}
+told('flux-click',async t=>{const P=c.sidePanel;if(P&&(await P.getPanelBehavior().catch(()=>({}))).openPanelOnActionClick)return P.open(t.id<0?{windowId:-1}:{tabId:t.id});run(L,t)})}
+const C=c.commands&&c.commands.onCommand;if(C){const L=new Set,add=C.addListener.bind(C),del=C.removeListener.bind(C);
+set(C,'addListener',f=>{L.add(f);add(f)});set(C,'removeListener',f=>{L.delete(f);del(f)});told('flux-command',(t,n)=>run(L,n,t))}
 })();
 "#;
 
@@ -71,7 +77,8 @@ pub fn from_worker(url: &str) -> (&str, bool) {
 }
 
 fn shim_js(suffix: &str) -> String {
-    JS.replace("@KEY@", suffix)
+    format!("{}{JS}", super::base::BASE_JS)
+        .replace("@KEY@", suffix)
         .replace("@WEB@", WEB)
         .replace("@ASK@", ASK)
 }
@@ -129,12 +136,20 @@ pub fn split_ask(url: &str) -> (&str, Option<crate::Ask>) {
     let mut next = || n.next().flatten();
     let (width, height, at, last) = (next(), next(), next().zip(next()), next());
     let quiet = last == Some(2.0);
+    let panel = last.and_then(|n| match n as i32 {
+        3 => Some(crate::Panel::Tab),
+        4 => Some(crate::Panel::All),
+        5 => Some(crate::Panel::CloseTab),
+        6 => Some(crate::Panel::Close),
+        _ => None,
+    });
     let ask = crate::Ask {
         width,
         height,
         at,
-        change: last.filter(|_| !quiet).map(|n| n > 0.0),
+        change: last.filter(|n| *n == 0.0 || *n == 1.0).map(|n| n > 0.0),
         quiet,
+        panel,
     };
     (page, Some(ask))
 }
@@ -337,6 +352,18 @@ mod tests {
         let quiet = u("#flux-window=9,9,1,1,2");
         let ask = split_ask(&quiet).1;
         assert!(ask.is_some_and(|a| a.quiet && a.change.is_none()));
+        // A side panel is neither.
+        let panel = u("#flux-window=,,,,3");
+        let ask = split_ask(&panel).1.unwrap();
+        assert!(ask.panel == Some(crate::Panel::Tab) && ask.change.is_none() && !ask.quiet);
+        assert!(!crate::Ask::changes(&Some(ask)));
+        let all = u("#flux-window=,,,,4");
+        assert!(split_ask(&all).1.unwrap().panel == Some(crate::Panel::All));
+        for (n, what) in [(5, crate::Panel::CloseTab), (6, crate::Panel::Close)] {
+            let shut = u(&format!("#flux-window=,,,,{n}"));
+            let ask = split_ask(&shut).1;
+            assert!(ask.unwrap().panel == Some(what) && crate::Ask::changes(&ask));
+        }
         // A website keeps its own address.
         let web = "https://site.example/#flux-window=1,1";
         assert!(split_ask(web).0 == web && split_ask(web).1.is_none());

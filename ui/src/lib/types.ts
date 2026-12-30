@@ -188,6 +188,8 @@ export type Range = "last_hour" | "last_day" | "all";
 export interface State {
   extensions?: ExtInfo[];
   ext_prompt?: ExtPrompt | null;
+  /** The extension whose side panel belongs beside the tab in front. */
+  ext_panel?: string | null;
   shield_stats?: { total_blocked: number; per_tab: Record<string, number> };
   shield_sites_disabled?: string[];
   bookmarks?: Bookmark[];
@@ -302,6 +304,8 @@ export type Cmd =
   | { cmd: "ext_update" }
   | { cmd: "ext_popup_warm" }
   | { cmd: "ext_popup"; id: string; x: number; y: number; focus?: boolean }
+  | { cmd: "ext_panel_area"; x: number; y: number; w: number; h: number }
+  | { cmd: "ext_panel_close" }
   | { cmd: "ext_close_popup" }
   | { cmd: "ext_options"; id: string }
   | { cmd: "cookie_delete"; session_id: string; name: string; domain: string; path: string }

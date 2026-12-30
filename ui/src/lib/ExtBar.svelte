@@ -23,6 +23,7 @@
   const leave = () => clearTimeout(rest);
   function press(e: ExtInfo, ev: PointerEvent) { if (ev.button === 0 && e.has_popup) run(e, ev.currentTarget as Element); }
   function run(e: ExtInfo, el: Element, focus = false) {
+    clearTimeout(rest); // used now: a view made ready after this press would be in the way
     if (off(e) || !tab) return;
     if (e.has_popup || e.has_click) { const r = el.getBoundingClientRect(); if (e.has_popup) openId = e.id; send({ cmd: "ext_popup", id: e.id, x: Math.round(r.right), y: Math.round(r.bottom + 2), focus }); }
     else if (e.has_options) send({ cmd: "ext_options", id: e.id });

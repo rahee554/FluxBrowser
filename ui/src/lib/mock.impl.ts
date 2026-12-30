@@ -383,7 +383,7 @@ export function mockHandle(c: Cmd): void {
     case "cookies_import": say("Imported 12 cookies (0 failed)"); return;
     case "devtools": case "devtools_close": st.devtools = c.cmd === "devtools" && !st.devtools?.includes(c.id) ? [c.id] : []; break;
     case "tab_mem": { const t = find(c.id); if (t) window.__flux?.receive({ type: "tab_mem", id: c.id, mb: Math.round(memOf(t)), tabs: t.session_id === "s2" ? 3 : 1 }); return; }
-    case "permission_answer": case "devtools_area": case "tab_shot": console.debug("[mock ipc]", c); return;
+    case "permission_answer": case "devtools_area": case "ext_panel_area": case "tab_shot": console.debug("[mock ipc]", c); return;
     case "tab_sleep": for (const i of c.ids) { const t = find(i); if (t) { t.keep_awake = c.minutes === 0; t.sleep_after = c.minutes || null; } } break;
     case "screenshot": say("Screenshot saved (mock)"); break;
     case "find": window.__flux?.receive({ type: "find_result", id: c.id, index: c.text ? 1 : 0, count: c.text ? 7 : 0 }); return;
