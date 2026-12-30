@@ -3,6 +3,35 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.2.6] - 2026-12-30
+
+Isolated tabs for everyone, and extensions that keep their windows and their data.
+
+### New
+- Isolated tabs work without Developer Mode. Switch them on in Settings, General, then hold Ctrl and click the New tab button. An
+  isolated tab has its own cookies and sign-ins, so you can use one site with several accounts. Other new tabs stay as they are.
+- Isolated tabs are easy to tell apart: a ring in the colour of their session on the tab, on the new tab page and in the toolbar.
+- Put a colour behind the icon of a tab when the icon is too dark or too light to see. Right-click the tab, Icon background.
+
+### Changed
+- The secret profile unlocks as soon as you enter the right PIN. Its pages follow once their files are decrypted, which is also faster.
+- In the list of extensions the pin is at the right, and the bin shows when you point at a row. Turning an extension off is in its
+  right-click menu and in Settings.
+- Flux no longer looks for data from before 0.2.5 under an earlier name. If you still have 0.1.0 or 0.2.0, install 0.2.5 first and start it
+  once: that keeps your tabs and sign-ins.
+
+### Fixed
+- The window of an extension stays open while you choose a file, or while another program is in front.
+- Extensions can open small windows of their own, as in Chrome, for example to unlock a password manager. Before, they opened as a tab.
+- An update of an extension keeps its settings and its sign-in. Until now they were lost.
+- The pictures and titles of the Ctrl+Tab window no longer lie on top of each other.
+- After Ctrl+Shift+L you can type the PIN at once.
+- Unlocking again right after locking no longer waits until all files are encrypted.
+- With Developer Mode off, a new tab always opens among your normal sign-ins, also when an isolated or a private tab is in front.
+- With Liquid glass, the coloured dot on the icon of a tab no longer has an outline.
+
 ## [0.2.5] - 2026-12-30
 
 Extensions that open as they should, DevTools inside the window, an API client, and a quick way between tabs.
@@ -31,7 +60,7 @@ Extensions that open as they should, DevTools inside the window, an API client, 
 - When you drag a tab, the others glide to their new place.
 - The browsers in the user agent list are the ones of today. Chrome and Edge follow the engine. With Developer Mode and automatic
   updates on, Flux asks Mozilla once a week which Firefox is the latest.
-- Flux keeps its data in `%LOCALAPPDATA%\FluxBrowser`. If yours is still in a folder with the former name, `Dotlane`, Flux moves it at the
+- Flux keeps its data in `%LOCALAPPDATA%\FluxBrowser`. If yours is still in the folder of an earlier version, Flux moves it at the
   first start. Your tabs, sign-ins and extensions stay.
 
 ### Fixed
@@ -172,7 +201,7 @@ The first version.
   without a window, temporary browsers and ready-made scripts.
 
 ### New name
-- The browser was called DotLane. The program is now `flux.exe`, its variables start with `FLUX_`, and its data folder is `%LOCALAPPDATA%\FluxBrowser`. A profile from before stays in use where it is.
+- The browser is called Flux. The program is now `flux.exe`, its variables start with `FLUX_`, and its data folder is `%LOCALAPPDATA%\FluxBrowser`. A profile from before stays in use where it is.
 
 ### Known limits
 - Windows 10 and 11, 64-bit only. Not code-signed.
@@ -180,8 +209,6 @@ The first version.
 - Clicking a Windows notification is not yet confirmed to open the site in every case.
 
 ## Development notes before 0.1.0
-
-The browser was called DotLane then.
 
 Added (2026-12-25, UI-4):
 - Liquid glass look (Settings, Appearance; on by default, Windows 11 22H2 or later). Menus and messages over a page have smooth corners.

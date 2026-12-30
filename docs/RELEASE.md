@@ -31,7 +31,7 @@ One build for everyone (OD-021):
 | Stage | `dist\stage`: `flux.exe` (copied from the release `flux.exe`), `ui\dist\`, icon |
 | Installer | `dist\FluxBrowserSetup-<version>.exe` |
 | Portable | `dist\FluxBrowser-<version>-portable-x64.zip`: the stage plus `portable.txt`, in a `Flux Browser` folder |
-| Data dir (kept on uninstall unless asked) | `%LOCALAPPDATA%\FluxBrowser` (see the rename note under Installer behaviour) |
+| Data dir (kept on uninstall unless asked) | `%LOCALAPPDATA%\FluxBrowser` |
 
 The version comes from `apps/desktop/Cargo.toml`. fixture-server is not shipped. The MCP server is not a separate
 file: it is `flux.exe --mcp` (source build: `flux.exe --mcp`), and it needs Developer Mode and AI Agent Control on.
@@ -45,9 +45,6 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 - WebView2 runtime check (registry, machine and user). If missing, it asks, then downloads Microsoft's Evergreen bootstrapper and installs it for this user. A silent setup does not ask.
 - Uninstall removes the program. User data (`%LOCALAPPDATA%\FluxBrowser`: tabs, sessions, cookies) is kept unless the user answers Yes to the prompt; a silent uninstall always keeps it.
 - Silent/custom dir: `FluxBrowserSetup-<ver>.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=C:\path`; uninstall with `unins000.exe /VERYSILENT`.
-- Rename note: the program was called DotLane before. At the first start the data folder `%LOCALAPPDATA%\Dotlane` is
-  renamed to `FluxBrowser` and `dotlane.db` to `flux.db` (`apps/desktop/src/oldname.rs`, OD-034). The installer does not move it.
-  If something is in the way, the data stays where it is and the next start tries again.
 - Not signed. Windows SmartScreen will warn until the installer is code-signed (not set up).
 
 ## Publishing
@@ -61,6 +58,19 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 ## Smoke test used for 0.1.0
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
+
+## Checks for 0.2.6 (2026-12-30)
+
+| | Size |
+|---|---|
+| `FluxBrowserSetup-0.2.6.exe` | 7.9 MB (0.2.5: 7.9) |
+| `FluxBrowser-0.2.6-portable-x64.zip` | 8.2 MB (0.2.5: 8.1) |
+| `flux.exe` | 19.7 MB (0.2.5: 19.5) |
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all eleven real-app suites (`--ignored`).
+- An extension installed with 0.2.0 was opened with 0.2.5 and then with 0.2.6, once with the data folder moved by 0.2.5 and once not: its saved
+  data is there, its worker starts, and it opens a small window. This test found a wrapper that 0.2.6 did not know at first.
+- Not done: installing on a clean computer, the real Bitwarden, and the shortcuts of extensions with real keys.
 
 ## Checks for 0.2.5 (2026-12-30)
 

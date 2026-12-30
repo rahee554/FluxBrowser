@@ -27,6 +27,7 @@ mod agentcmd;
 mod askcmd;
 mod cdp;
 mod extcmd;
+mod extwin;
 pub mod guard;
 pub mod intercept;
 pub mod logincmd;
@@ -381,9 +382,7 @@ impl App {
                 app.b.activate(&id, now);
             }
             _ if app.b.tabs.is_empty() => {
-                let _ = app
-                    .b
-                    .new_tab(None, Some(SessionMode::Isolated), None, None, now);
+                let _ = app.b.new_tab(None, None, None, None, now);
             }
             _ => {}
         }
@@ -663,6 +662,8 @@ impl App {
     /// `shown`: start of a tab switch; logs `bench: tab_activate` once the native view is shown (before the
     /// state push to the chrome).
     fn finish_inner(&mut self, persist: bool, shown: Option<Instant>) {
+        // Before their profile is let go of.
+        self.ext_windows_check();
         let dead: Vec<String> = std::mem::take(&mut self.b.deleted_profiles);
         self.flush_due = None;
         self.full_due = false;
@@ -684,8 +685,10 @@ impl App {
         let b = &self.b;
         // Accounts are in it too, see `ExtEv::OpenTab`.
         let account = |p: &str| b.sessions.iter().any(|s| s.profile == p);
-        self.popups
-            .retain(|id, _| b.tab(id).is_some() || account(id));
+        self.popups.retain(|id, _| {
+            let id = id.strip_prefix(extwin::CHANGE).unwrap_or(id);
+            b.tab(id).is_some() || account(id)
+        });
         if self.views.page_full && !self.full_tab_active() {
             self.leave_page_full();
         }
@@ -1243,22 +1246,26 @@ impl App {
                 }
                 self.finish();
             }
-            Ev::ExtPage(t, url) => {
-                if !self.b.tab_locked(&t) && self.may_open(&t) {
-                    self.ext_open_page(&t, &url);
+            Ev::ExtPage(t, url, size) => {
+                let (url, ask) = crate::ext::worker::split_ask(&url);
+                let size = ask.or(size);
+                if !self.b.tab_locked(&t) && self.may_ask(&t, &size) {
+                    self.ext_open_page(&t, url, size);
                     self.finish();
                 }
             }
             // Without a key only a page of that extension may open it, see `hook_ext_pages`. Said in the log
             // only, so that a site cannot raise messages.
-            Ev::NewWindow(_, url)
+            Ev::NewWindow(_, url, _)
                 if url.starts_with("chrome-extension://")
                     && !crate::ext::worker::from_worker(&url).1 =>
             {
                 tracing::debug!("extension page asked for without a key");
             }
-            Ev::NewWindow(t, url) => {
-                let (clean, worker) = crate::ext::worker::from_worker(&url);
+            Ev::NewWindow(t, url, size) => {
+                let (url, ask) = crate::ext::worker::split_ask(&url);
+                let size = ask.or(size);
+                let (clean, worker) = crate::ext::worker::from_worker(url);
                 let url = clean.to_string();
                 if self.b.tab(&t).is_none() || self.b.tab_locked(&t) {
                     return;
@@ -1269,12 +1276,12 @@ impl App {
                     );
                     return;
                 }
-                let ok = self.may_open(&t);
+                let ok = self.may_ask(&t, &size);
                 if url.starts_with("chrome-extension://") {
                     // Only with the key of that extension; anything else may come from a website.
                     let key = |id: &str| self.xt.page_key(id);
                     match crate::ext::worker::own_page(&url, key).filter(|_| ok) {
-                        Some((_, page)) => self.ext_open_page(&t, &page),
+                        Some((_, page)) => self.ext_open_page(&t, &page, size),
                         None => tracing::info!("extension page not opened: wrong key or too many"),
                     }
                 } else if !ok {
@@ -1567,6 +1574,8 @@ impl App {
             }
             // The same key asks for the PIN while it is locked.
             "lock_profile" if self.b.secret().is_some_and(Session::locked) => {
+                // The keyboard leaves the page, so that the PIN can be typed at once.
+                let _ = self.chrome.focus();
                 return self.send(&Msg::Shortcut {
                     action: "unlock_profile",
                 });
@@ -2335,6 +2344,10 @@ impl App {
             }
             Cmd::PinTabs { ids, pinned } => self.b.pin_tabs(&ids, pinned),
             Cmd::IconTabs { ids, icon_only } => self.b.icon_tabs(&ids, icon_only),
+            Cmd::TabIconBackground { ids, color } => {
+                let r = self.b.icon_background(&ids, color.as_deref());
+                self.report(r);
+            }
             Cmd::RenameTab { id, title } => self.b.rename_tab(&id, title),
             Cmd::AssignGroup { ids, group_id } => {
                 let r = self.b.assign_group(&ids, group_id.as_deref());
@@ -2755,6 +2768,7 @@ impl App {
         if self.b.session(&sid).is_some_and(Session::locked) {
             // Only that there was something; what it was waits behind the lock.
             crate::notify::close(n);
+            let _ = self.chrome.focus();
             return self.send(&Msg::Shortcut {
                 action: "unlock_profile",
             });

@@ -91,6 +91,8 @@ pub struct Views {
     pub layout: Layout,
     /// Legacy `overlay` command: hides the active page view.
     pub overlay: bool,
+    /// The folder of the secret profile is being decrypted: no page of it is made before it is there.
+    pub opening: bool,
     /// Pages stay hidden until the interface has said where they go: no bare page in an empty window at the start.
     pub held: bool,
     /// Where the chrome draws over the page (menus, panels, toasts): cut out of the page window, so the page
@@ -316,6 +318,7 @@ impl Views {
                 bottom: 0.0,
             },
             overlay: false,
+            opening: false,
             held: true,
             holes: vec![],
             page_full: false,
@@ -346,6 +349,9 @@ impl Views {
         }
         if *env == Env::default() || self.pctx.contains_key(env) {
             return Ok(());
+        }
+        if env.own.is_some() && self.opening {
+            return Err("the secret profile is being opened");
         }
         if let Some(id) = &env.own
             && crate::vault::closed(&self.data_dir.join(own_dir(id)))
@@ -530,8 +536,9 @@ impl Views {
                 let _ = p3.send_event(Ev::BlockedNav(t5.clone(), u));
                 false
             })
-            .with_new_window_req_handler(move |u, _| {
-                let _ = p4.send_event(Ev::NewWindow(t3.clone(), u));
+            .with_new_window_req_handler(move |u, f| {
+                let size = crate::Ask::of(&f);
+                let _ = p4.send_event(Ev::NewWindow(t3.clone(), u, size));
                 NewWindowResponse::Deny
             })
             .build_as_child(win)?;
@@ -570,56 +577,88 @@ impl Views {
             .build_as_child(win)
     }
 
-    /// Extension popup: a small child view in the same environment + profile as the account's tabs, so it
-    /// talks to that account's extension instance. It starts empty at `rect` (out of sight), without focus.
-    /// Navigation is pinned to `origin` (`chrome-extension://<id>/`; empty = nothing but a blank page); no IPC.
-    pub fn build_popup(
+    /// What every view of an extension outside the tabs has in common: the environment + profile of the account's tabs,
+    /// so it talks to that account's extension instance; navigation pinned to `origin` (`chrome-extension://<id>/`;
+    /// empty = nothing but a blank page); no IPC.
+    fn ext_view(
         &mut self,
-        win: &Window,
         profile: &str,
         (env, private): (&Env, bool),
         origin: std::rc::Rc<std::cell::RefCell<String>>,
-        rect: Rect,
         n: u64,
-    ) -> wry::Result<WebView> {
+    ) -> wry::Result<WebViewBuilder<'_>> {
+        use crate::ext::ExtEv::OpenTab;
         self.env_ready(env)
             .map_err(|e| wry::Error::Io(std::io::Error::other(e)))?;
         let args = self.page_args(env);
-        let ctx = self.pctx.get_mut(env).unwrap_or(&mut self.ctx);
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
-        WebViewBuilder::new_with_web_context(ctx)
+        let ctx = self.pctx.get_mut(env).unwrap_or(&mut self.ctx);
+        Ok(WebViewBuilder::new_with_web_context(ctx)
             .with_additional_browser_args(args)
             .with_browser_extensions_enabled(true)
             .with_incognito(private)
             .with_profile_name(profile.to_string())
-            .with_url(crate::browser::BLANK)
-            .with_bounds(rect)
-            .with_focused(false)
-            .with_initialization_script(crate::ext::POPUP_JS)
             .with_devtools(false)
+            // The caller gives it the keyboard, if it is to have it.
+            .with_focused(false)
             .with_background_color((255, 255, 255, 255))
+            .with_initialization_script(crate::ext::WINDOWS_JS)
             .with_navigation_handler(move |u| {
                 let o = origin.borrow();
                 if u == crate::browser::BLANK || (!o.is_empty() && u.starts_with(o.as_str())) {
                     return true;
                 }
-                // A link out of the popup opens as a tab of the same account.
-                let _ = p1.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(n, u)));
+                // A link out of it opens as a tab of the same account.
+                let _ = p1.send_event(Ev::Ext(OpenTab(n, u, None)));
                 false
             })
-            .with_new_window_req_handler(move |u, _| {
-                let _ = p2.send_event(Ev::Ext(crate::ext::ExtEv::OpenTab(n, u)));
+            .with_new_window_req_handler(move |u, f| {
+                let size = crate::Ask::of(&f);
+                let _ = p2.send_event(Ev::Ext(OpenTab(n, u, size)));
                 NewWindowResponse::Deny
-            })
-            .with_on_page_load_handler({
-                let p = self.proxy.clone();
-                move |ev, url| {
-                    if matches!(ev, wry::PageLoadEvent::Finished) && url != crate::browser::BLANK {
-                        let _ = p.send_event(Ev::Ext(crate::ext::ExtEv::PopupLoaded(n)));
-                    }
+            }))
+    }
+
+    /// Extension popup: a small child view. It starts empty at `rect` (out of sight), without focus.
+    pub fn build_popup(
+        &mut self,
+        win: &Window,
+        profile: &str,
+        env: (&Env, bool),
+        origin: std::rc::Rc<std::cell::RefCell<String>>,
+        rect: Rect,
+        n: u64,
+    ) -> wry::Result<WebView> {
+        let p = self.proxy.clone();
+        self.ext_view(profile, env, origin, n)?
+            .with_url(crate::browser::BLANK)
+            .with_bounds(rect)
+            .with_initialization_script(crate::ext::POPUP_JS)
+            .with_on_page_load_handler(move |ev, url| {
+                if matches!(ev, wry::PageLoadEvent::Finished) && url != crate::browser::BLANK {
+                    let _ = p.send_event(Ev::Ext(crate::ext::ExtEv::PopupLoaded(n)));
                 }
             })
             .build_as_child(win)
+    }
+
+    /// For an extension that asked for a window of its own; it fills `win`. Empty at first: a page that is loaded while the
+    /// view is built can start before the view has its size.
+    pub fn build_ext_window(
+        &mut self,
+        win: &Window,
+        profile: &str,
+        env: &Env,
+        origin: String,
+        n: u64,
+    ) -> wry::Result<WebView> {
+        let origin = std::rc::Rc::new(std::cell::RefCell::new(origin));
+        let view = self
+            .ext_view(profile, (env, false), origin, n)?
+            .with_url(crate::browser::BLANK)
+            .build(win)?;
+        platform::no_messages(&view);
+        Ok(view)
     }
 
     /// Nothing of the secret profile `session` runs any more: let go of its folder, so that it can be encrypted.
@@ -685,6 +724,10 @@ impl Views {
             let sess = b.session(&t.session_id);
             let private = sess.is_some_and(|s| s.temporary);
             let env = sess.map_or_else(Env::default, |s| Env::of(s, &b.settings.effective()));
+            // Made as soon as its folder is there, see `VaultDone::Opened`.
+            if env.own.is_some() && self.opening {
+                continue;
+            }
             if let Err(why) = self.env_ready(&env) {
                 let msg = format!("Tab not loaded: {why}");
                 tracing::error!("{msg}");

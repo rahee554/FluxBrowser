@@ -511,6 +511,7 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         for (k, set) in [
             ("developer_mode", s.developer_mode.is_some()),
             ("developer", s.developer.is_some()),
+            ("isolated_tabs", s.isolated_tabs.is_some()),
             // Where every site's address comes from.
             ("dns_server", s.dns_server.is_some()),
             // The user runs these later, perhaps in a page the agent may not touch.
@@ -1339,6 +1340,7 @@ mod tests {
         for (k, v) in [
             ("developer_mode", json!(false)),
             ("developer", json!({"cookie_tools": true})),
+            ("isolated_tabs", json!(true)),
             ("dns_server", json!("https://dns.google/dns-query")),
             ("auto_update", json!(false)),
             ("snippets", json!([])),

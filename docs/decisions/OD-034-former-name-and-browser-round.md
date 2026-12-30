@@ -11,6 +11,10 @@ Owner chat, 2026-12-30, quoted in part:
 - "when agent was accessing i see the tabs flicikering why"
 - "keep updating the changelog and site changelog and site with features as well"
 
+**Later on 2026-12-30** the owner had the rest removed as well: "nobody we disnt share with anyone so i guess you should remove dotlane name and
+buildand release it". Since 0.2.6 no code moves or opens data under the former name, so items 1 and 2 below describe 0.2.5 only. Old data is not
+deleted. 0.2.5 still moves it.
+
 ## Decided
 
 | # | Item | What it means | Where it lives |

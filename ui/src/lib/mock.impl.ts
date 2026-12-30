@@ -290,6 +290,7 @@ export function mockHandle(c: Cmd): void {
     case "reload_tabs": break;
     case "icon_tabs": for (const i of c.ids) { const t = find(i); if (t) t.icon_only = c.icon_only; } break;
     case "pin_tabs": for (const i of c.ids) { const t = find(i); if (t) t.pinned = c.pinned; } break;
+    case "tab_icon_background": for (const i of c.ids) { const t = find(i); if (t) t.icon_background = c.color; } break;
     case "rename_tab": { const t = find(c.id); if (t) t.custom_title = c.title; break; }
     case "assign_group": for (const i of c.ids) { const t = find(i); if (t) t.group_id = c.group_id; } break;
     case "create_group": {

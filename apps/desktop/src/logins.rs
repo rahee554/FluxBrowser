@@ -1085,7 +1085,7 @@ mod tests {
         let s = Store::open(&db, false).unwrap();
         s.kv_set("snap:x", "kept").unwrap();
         s.conn
-            .execute_batch("DROP TABLE logins; PRAGMA user_version=10")
+            .execute_batch("ALTER TABLE tabs DROP COLUMN icon_background; DROP TABLE logins; PRAGMA user_version=10")
             .unwrap();
         drop(s);
         let s = Store::open(&db, false).unwrap();

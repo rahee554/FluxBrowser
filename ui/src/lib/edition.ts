@@ -9,8 +9,8 @@ export const dev = {
     return !!app.s.settings.developer_mode;
   },
 };
-/** Is one Developer Mode feature switched on? While Developer Mode is off only WebView2's own DevTools work (Inspect, F12), as in Chrome. */
-export const feat = (k: keyof DeveloperSettings): boolean => dev.on ? !!app.s.settings.developer?.[k] : k === "devtools_shortcut";
+/** Is one Developer Mode feature switched on? While Developer Mode is off only WebView2's own DevTools work (Inspect, F12), as in Chrome, and isolated tabs when they are switched on for normal use. */
+export const feat = (k: keyof DeveloperSettings): boolean => (k === "isolated_accounts" && !!app.s.settings.isolated_tabs) || (dev.on ? !!app.s.settings.developer?.[k] : k === "devtools_shortcut");
 
 /** Every Developer Mode feature, each with its own switch. The Dev panel and Settings > Developer read this list. */
 export const FEATURES: { key: keyof DeveloperSettings; label: string; note: string }[] = [
@@ -56,12 +56,12 @@ export const TOOLS: { id: PinnedTool; label: string; icon: string; key: keyof De
 ];
 const inDock = (id: PinnedTool) => id !== "isolated_tab" && id !== "devtools";
 /** Can this tool be used now? */
-export const usable = (t: (typeof TOOLS)[number]): boolean => dev.on && feat(t.key) && (!inDock(t.id) || feat("dock"));
+export const usable = (t: (typeof TOOLS)[number]): boolean => (dev.on || t.id === "isolated_tab") && feat(t.key) && (!inDock(t.id) || feat("dock"));
 export const pinned = (id: PinnedTool): boolean => !!app.s.settings.interface?.pinned?.includes(id) && TOOLS.some((t) => t.id === id && usable(t));
 
 /** Where DevTools open: value, name, icon. */
 export const DT_SIDES: [DevtoolsSide, string, string][] = [["right", "Right", "dockr"], ["bottom", "Bottom", "dock"], ["left", "Left", "sidebar"], ["window", "Own window", "popout"]];
 
-/** The one word for a separate set of cookies, storage and sign-ins. Only Developer Mode shows it. */
+/** The one word for a separate set of cookies, storage and sign-ins. */
 export const acct = "session";
 export const Acct = "Session";

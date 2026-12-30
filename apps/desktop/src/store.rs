@@ -178,6 +178,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE tabs ADD COLUMN icon_only INTEGER NOT NULL DEFAULT 0;",
     // v11: saved passwords (logins.rs); `meta` and `secret` are always sealed, also in a portable copy
     "CREATE TABLE logins(id TEXT PRIMARY KEY, scope TEXT NOT NULL, meta TEXT NOT NULL, secret TEXT NOT NULL);",
+    // a colour behind the icon of a tab
+    "ALTER TABLE tabs ADD COLUMN icon_background TEXT;",
 ];
 
 /// Brings the history table in line with `new` (newest first), touching only rows that came or went.
@@ -428,6 +430,7 @@ impl Store {
                     t.last_active_at,
                     &t.emulation,
                     t.icon_only,
+                    &t.icon_background,
                 )
             })
             .collect();
@@ -552,7 +555,7 @@ impl Store {
             clear("tabs")?;
             for (i, t) in tabs.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO tabs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO tabs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     params![
                         t.id,
                         t.workspace_id,
@@ -569,7 +572,8 @@ impl Store {
                             .as_ref()
                             .and_then(|e| serde_json::to_string(e).ok())
                             .map(|j| seal(key, "tabs.emulation", &t.id, &j)),
-                        t.icon_only
+                        t.icon_only,
+                        t.icon_background
                     ],
                 )?;
             }
@@ -673,7 +677,7 @@ impl Store {
         // Unreadable per-tab emulation is dropped by the next save: keep the originals.
         let mut bad_emulation = String::new();
         let tabs = c
-            .prepare("SELECT id,workspace_id,group_id,session_id,url,title,custom_title,favicon,pinned,last_active_at,emulation,icon_only FROM tabs ORDER BY pos")?
+            .prepare("SELECT id,workspace_id,group_id,session_id,url,title,custom_title,favicon,pinned,last_active_at,emulation,icon_only,icon_background FROM tabs ORDER BY pos")?
             .query_map([], |r| {
                 let id: String = r.get(0)?;
                 let emulation = opt("tabs.emulation", &id, r.get(10)?);
@@ -688,6 +692,7 @@ impl Store {
                     session_id: r.get(3)?,
                     pinned: r.get(8)?,
                     icon_only: r.get(11)?,
+                    icon_background: r.get(12)?,
                     last_active_at: r.get(9)?,
                     state: TabState::Unloaded,
                     keep_awake: false,
@@ -1174,6 +1179,9 @@ mod tests {
         b.rename_tab(&t1, Some("mine".into()));
         b.pin_tabs(std::slice::from_ref(&t1), true);
         b.tabs.iter_mut().find(|t| t.id == t1).unwrap().icon_only = true;
+        let one = std::slice::from_ref(&t1);
+        assert!(b.icon_background(one, Some("white")).is_err());
+        b.icon_background(one, Some("#ffffff")).unwrap();
         b.close_tabs(&[t2], 3);
         b.settings.search_url = "https://x.test/?q=%s".into();
         b.settings.proxy = Some("http://127.0.0.1:3128".into());
@@ -1194,6 +1202,7 @@ mod tests {
         assert_eq!(l.tabs.len(), 1);
         assert_eq!(l.tabs[0].custom_title.as_deref(), Some("mine"));
         assert!(l.tabs[0].pinned && l.tabs[0].icon_only);
+        assert_eq!(l.tabs[0].icon_background.as_deref(), Some("#ffffff"));
         assert_eq!(l.tabs[0].group_id, st.tabs[0].group_id);
         assert_eq!(l.groups, st.groups);
         assert_eq!(l.sessions, st.sessions);
@@ -1572,7 +1581,7 @@ mod encryption_tests {
             s.save(&st).unwrap();
             // Back to the schema of an older release (user_version counts the migrations).
             let mut old = String::from(
-                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space;",
+                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN icon_background; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space;",
             );
             if version == 7 {
                 old += "ALTER TABLE sessions DROP COLUMN dns_server; ALTER TABLE sessions DROP COLUMN home;";

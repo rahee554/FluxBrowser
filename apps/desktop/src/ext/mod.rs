@@ -40,7 +40,11 @@ pub enum ExtEv {
     SpareDrop(u64),
     /// window.open / target=_blank inside popup `.0`: open in a tab of the same account. Its worker is reported the same
     /// way while the account has no page.
-    OpenTab(u64, String),
+    OpenTab(u64, String, Option<crate::Ask>),
+    /// The page in window `.0` closed itself, or the extension closed it.
+    WindowClose(u64),
+    /// The document of window `.0` itself, not a frame in it, asks for a page of its extension.
+    OwnPage(u64, String, Option<crate::Ask>),
 }
 
 /// One installed extension (persisted as JSON in app_state "extensions").
@@ -267,7 +271,7 @@ draw()})"#;
 /// otherwise). `openOptionsPage` would open a window Flux does not manage;
 /// a normal link becomes a tab.
 pub const POPUP_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs;if(!T||location.protocol!=='chrome-extension:'||window!==top)return;
-if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>{for(const m of['flux-click','dotlane-click'])r.active.postMessage(m)});return}
+if(location.pathname==='/manifest.json'){navigator.serviceWorker.ready.then(r=>{r.active.postMessage('flux-click')});return}
 const q=T.query.bind(T),me=T.getCurrent.bind(T)().catch(()=>null),set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
 const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
 const find=async o=>{o={...o};const m=await me,cur=o.currentWindow||o.lastFocusedWindow||o.windowId===-2||(m&&o.windowId===m.windowId);
@@ -283,7 +287,17 @@ return cb((async()=>{if(typeof a[0]!=='number'){const t=await active();if(a[0]==
 const cap=T.captureVisibleTab&&T.captureVisibleTab.bind(T);if(cap)set(T,'captureVisibleTab',(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0;
 return cb((async()=>{if(typeof a[0]!=='number'||a[0]===-2){const t=await active();if(a[0]==null||a[0]===-2)a.shift();if(t)a.unshift(t.windowId)}return cap(...a)})(),f)});
 const R=c.runtime,man=R.getManifest(),opt=(man.options_ui&&man.options_ui.page)||man.options_page;
-if(opt)set(R,'openOptionsPage',f=>{window.open(R.getURL(opt));return cb(Promise.resolve(),f)})})()"#;
+if(opt)set(R,'openOptionsPage',f=>{window.open(R.getURL(opt));return cb(Promise.resolve(),f)});})()"#;
+
+/// The same for `chrome.windows`, in a popup and in a window of its own (`worker::ASK`). Closing the tab of a window is
+/// what WebView2 tells us about; a closed window it does not.
+pub const WINDOWS_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs,W=c&&c.windows;if(!T||!W||!W.create||location.protocol!=='chrome-extension:'||window!==top)return;
+const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}},cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
+const mw=W.create.bind(W),up=W.update.bind(W),get=W.get.bind(W),rm=T.remove.bind(T),n=v=>typeof v==='number'?Math.round(v):'',ask=o=>'#flux-window='+[n(o.width),n(o.height),n(o.left),n(o.top)];
+const mine=u=>{try{const x=new URL(u,location.href);return x.origin===location.origin?x.href:0}catch{return 0}},of=i=>get(i,{populate:true}).then(w=>w.tabs||[]);
+set(W,'create',(o,f)=>{const u=[].concat((o&&o.url)||[]),x=u.length===1&&(o.type==='popup'||o.type==='panel')&&mine(u[0]);return cb(mw(x?{...o,url:x+ask(o)+(o.focused===false?',2':'')}:o),f)});
+set(W,'remove',(i,f)=>cb(of(i).then(t=>rm(t.map(t=>t.id))),f));
+set(W,'update',(i,o,f)=>cb(of(i).then(([t])=>{const x=t&&mine(t.url);if(x)mw({url:x+ask(o)+','+(o.focused?1:0)}).catch(()=>{});return up(i,o)}),f))})()"#;
 
 /// A page of the Chrome Web Store.
 pub fn is_store_page(url: &str) -> bool {
@@ -457,7 +471,19 @@ pub fn prepare_package(
     res
 }
 
-/// An installed extension after the data folder moved, or a portable copy did. Before the engine starts. True = something changed.
+/// Its package was signed by the owner of its id: then its folder has the name of the id (`prepare_package`).
+fn signed(e: &Ext) -> bool {
+    let folder = Path::new(&e.dir).parent().and_then(Path::file_name);
+    e.source != "unpacked" && folder.is_some_and(|f| *f == *e.id)
+}
+
+/// Whether `new` may go on with what `old` saved. A package without a signature can claim any id, so it never takes over
+/// the data of one that has one.
+pub fn keeps_data(old: &Ext, new: &Ext) -> bool {
+    signed(new) || !signed(old)
+}
+
+/// An installed extension after the data folder moved, or a portable copy did, or Flux itself was updated. Before the engine starts. True = something changed.
 pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
     if e.source == "unpacked" || e.removed {
         return false;
@@ -483,9 +509,17 @@ pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
     if moved {
         // Every account gets it from where it is now; it is not new there (`greeted`).
         e.greeted |= !e.applied.is_empty();
-        e.applied.clear();
+        e.applied.retain(|_, v| v == wv::AFRESH);
     }
-    moved
+    let renewed = worker::refresh(Path::new(&e.dir), &e.page_key);
+    if renewed {
+        // No version: every account gets it once more, over the one it has, and keeps what that has saved.
+        e.greeted |= !e.applied.is_empty();
+        for v in e.applied.values_mut().filter(|v| *v != wv::AFRESH) {
+            v.clear();
+        }
+    }
+    moved || renewed
 }
 
 fn plain_path(p: &Path) -> String {
@@ -576,6 +610,23 @@ pub fn icon_uri_at(e: &Ext, base: Option<&Path>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_the_same_publisher_goes_on_with_saved_data() {
+        let id = "a".repeat(32);
+        let ext = |folder: &str, source: &str| {
+            let m = serde_json::json!({"id":id,"name":"x","version":"1","mv":3,"source":source,"enabled":true,
+                "dir":format!(r"C:\d\extensions\{folder}\1"),"compat":"full","reasons":[]});
+            serde_json::from_value::<Ext>(m).unwrap()
+        };
+        let (store, crx) = (ext(&id, "store"), ext(&id, "file"));
+        let (zip, folder) = (ext("local-1", "file"), ext(&id, "unpacked"));
+        assert!(keeps_data(&store, &store) && keeps_data(&crx, &store) && keeps_data(&store, &crx));
+        assert!(
+            !keeps_data(&store, &zip) && !keeps_data(&crx, &zip) && !keeps_data(&store, &folder)
+        );
+        assert!(keeps_data(&zip, &zip) && keeps_data(&zip, &store) && keeps_data(&folder, &folder));
+    }
+
+    #[test]
     fn startup_removes_only_staging() {
         let d = std::env::temp_dir().join(format!("dl-staging-{}", crate::model::new_id()));
         let (staged, kept) = (
@@ -602,7 +653,7 @@ mod tests {
                 "compat":"full","reasons":[],"permissions":[],"hosts":[],"native_messaging":false}))
             .unwrap()
         };
-        let old = |id: &str| super::root(&l.join("Dotlane")).join(id).join("1.0");
+        let old = |id: &str| super::root(&l.join("Moved")).join(id).join("1.0");
         let mut e = ext("store", old("abc"), "abc".into());
         assert!(super::settle(&new, &mut e));
         assert_eq!(std::path::Path::new(&e.dir), own("abc"));

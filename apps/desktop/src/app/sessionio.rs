@@ -140,8 +140,8 @@ pub(super) fn kdf(pass: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8
 }
 
 /// Header fields are authenticated too, so they cannot be altered without detection.
-fn aad(name: &str, m: u32, t: u32, p: u32) -> Vec<u8> {
-    format!("{name}-session/{VERSION};argon2id;m={m};t={t};p={p};xchacha20poly1305").into_bytes()
+fn aad(m: u32, t: u32, p: u32) -> Vec<u8> {
+    format!("flux-session/{VERSION};argon2id;m={m};t={t};p={p};xchacha20poly1305").into_bytes()
 }
 
 /// Envelope JSON. `pass = None` writes the payload in plaintext (callers require explicit consent).
@@ -160,7 +160,7 @@ pub fn seal(file: &SessionFile, pass: Option<&str>) -> Result<Value, String> {
             &nonce,
             AeadPayload {
                 msg: &plain,
-                aad: &aad("flux", KDF_M, KDF_T, KDF_P),
+                aad: &aad(KDF_M, KDF_T, KDF_P),
             },
         )
         .map_err(|_| "encryption failed".to_string())?;
@@ -174,14 +174,9 @@ pub fn seal(file: &SessionFile, pass: Option<&str>) -> Result<Value, String> {
 
 /// Parse (and decrypt) an envelope. A wrong passphrase and a modified file are indistinguishable.
 pub fn open(env: &Value, pass: Option<&str>) -> Result<SessionFile, String> {
-    // Files written under the browser's former name open as well.
-    let name = if env["dotlane_session"] == VERSION {
-        "dotlane"
-    } else if env["flux_session"] == VERSION {
-        "flux"
-    } else {
+    if env["flux_session"] != VERSION {
         return Err("not a Flux session file (or an unsupported version)".into());
-    };
+    }
     if env["encrypted"] != true {
         return serde_json::from_value(env["payload"].clone())
             .map_err(|e| format!("corrupt session file: {e}"));
@@ -220,7 +215,7 @@ pub fn open(env: &Value, pass: Option<&str>) -> Result<SessionFile, String> {
             &XNonce::try_from(&nonce[..]).map_err(|_| bad())?,
             AeadPayload {
                 msg: &ct,
-                aad: &aad(name, m, t, p),
+                aad: &aad(m, t, p),
             },
         )
         .map_err(|_| bad())?;
@@ -508,10 +503,6 @@ fn imported_cfg(raw: &str) -> String {
     let n: String = raw.chars().filter(|c| !c.is_control()).take(64).collect();
     let n = n.trim();
     if n.is_empty() { "Imported session" } else { n }.to_string()
-}
-
-fn valid_color(c: &str) -> bool {
-    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // ---------- App wiring ----------
@@ -912,7 +903,11 @@ impl App {
         };
         let now = now_ms();
         let mut notes = vec![];
-        let color = file.session.color.clone().filter(|c| valid_color(c));
+        let color = file
+            .session
+            .color
+            .clone()
+            .filter(|c| crate::model::valid_color(c));
         let ua = file
             .session
             .user_agent
@@ -1138,35 +1133,6 @@ mod tests {
         let f = open(&env, Some("correct horse")).unwrap();
         assert_eq!(f.session.name, "Work");
         assert_eq!(f.tabs, ["https://example.com/a"]);
-    }
-
-    /// A file from before the new name: same format, other key and associated data.
-    #[test]
-    fn a_file_under_the_former_name_opens() {
-        let (f, pass) = (file(), "correct horse");
-        let mut env = seal(&f, Some(pass)).unwrap();
-        let salt = B64.decode(env["kdf"]["salt"].as_str().unwrap()).unwrap();
-        let nonce = B64
-            .decode(env["cipher"]["nonce"].as_str().unwrap())
-            .unwrap();
-        let key = kdf(pass, &salt, KDF_M, KDF_T, KDF_P).unwrap();
-        let ct = XChaCha20Poly1305::new_from_slice(&key)
-            .unwrap()
-            .encrypt(
-                &XNonce::try_from(&nonce[..]).unwrap(),
-                AeadPayload {
-                    msg: &serde_json::to_vec(&f).unwrap(),
-                    aad: format!("dotlane-session/1;argon2id;m={KDF_M};t={KDF_T};p={KDF_P};xchacha20poly1305")
-                        .as_bytes(),
-                },
-            )
-            .unwrap();
-        let o = env.as_object_mut().unwrap();
-        o.insert("ciphertext".into(), json!(B64.encode(ct)));
-        let v = o.remove("flux_session").unwrap();
-        o.insert("dotlane_session".into(), v);
-        assert!(open(&env, Some(pass)).unwrap() == f);
-        assert!(open(&env, Some("wrong horse!!")).is_err());
     }
 
     #[test]

@@ -14,15 +14,6 @@ use std::path::Path;
 
 const ENTRY: &str = "flux-worker.js";
 const SHIM: &str = "flux-compat.js";
-/// The names in extensions installed before the browser was called Flux: the two files and what ends an address. An
-/// extension gets the present ones with its next update. Not before: the engine registers a worker once per version, and
-/// one whose file has another name in the same version never starts.
-const OLD: (&str, &str, &str, &str) = (
-    "dotlane-worker.js",
-    "dotlane-compat.js",
-    "#dotlane-worker",
-    "#dotlane=",
-);
 /// Page of the extension (always present) that `POPUP_JS` turns into a toolbar click.
 pub const CLICK_PAGE: &str = "manifest.json";
 
@@ -30,8 +21,8 @@ const JS: &str = r#"(()=>{const c=self.chrome,T=c&&c.tabs,R=c&&c.runtime;if(!T||
 const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
 const cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
 const man=R.getManifest(),A=c.action,home=R.getURL(''),own=[home+'manifest.json'];
-if(man.action&&man.action.default_popup)own.push(R.getURL(man.action.default_popup).split(/[?#]/)[0]);
-const page=t=>!own.some(u=>(t.url||t.pendingUrl||'').startsWith(u));
+if(man.action&&man.action.default_popup)own.push(R.getURL(man.action.default_popup).split('#')[0]);
+const page=t=>!own.includes((t.url||t.pendingUrl||'').split('#')[0]);
 const q=T.query.bind(T);
 const find=async o=>{o={...o};if(o.windowType==='normal')delete o.windowType;if(o.windowId===-2){delete o.windowId;o.lastFocusedWindow=true}
 if(!o.active||o.windowType||o.windowId!=null)return(await q(o)).filter(page);
@@ -39,9 +30,9 @@ delete o.currentWindow;delete o.lastFocusedWindow;
 const r=(await q({...o,lastFocusedWindow:true})).filter(page);if(r.length)return r.slice(0,1);
 return(await q(o)).filter(page).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0)).slice(0,1)};
 set(T,'query',(o,f)=>cb(find(o||{}),f));
-const raw=T.create.bind(T),mk=async o=>{const had=new Set((await q({})).map(t=>t.id)),r=await raw(o);if(r)return r;
-for(let i=0;i<40;i++){const t=(await q({})).find(t=>!had.has(t.id)&&page(t)&&t.url!=='about:blank');if(t)return t;await new Promise(k=>setTimeout(k,75))}};
-const open=o=>{o={...o};if(o.url)try{const u=new URL(o.url,home).href;if(u.startsWith(home))o.url=u+'@KEY@';else if(/^https?:/.test(u))o.url=u+'@WEB@'}catch{}return mk(o)};
+const raw=T.create.bind(T),mk=async(o,go=raw,is=page)=>{const had=new Set((await q({})).map(t=>t.id)),r=await go(o);if(r)return r;
+for(let i=0;i<40;i++){const t=(await q({})).find(t=>!had.has(t.id)&&is(t)&&t.url!=='about:blank');if(t)return t;await new Promise(k=>setTimeout(k,75))}};
+const open=(o,go)=>{let to;o={...o};if(o.url)try{const u=new URL(o.url,home).href;to=u.split('#')[0];if(u.startsWith(home))o.url=u+'@KEY@';else if(/^https?:/.test(u))o.url=u+'@WEB@'}catch{}return mk(o,go,go&&(t=>(t.pendingUrl||t.url||'').split('#')[0]===to))};
 set(T,'create',(o,f)=>cb(open(o||{}),f));
 set(T,'duplicate',(id,f)=>cb(T.get(id).then(t=>t.url?open({url:t.url}):undefined),f));
 const opt=(man.options_ui&&man.options_ui.page)||man.options_page;
@@ -51,9 +42,14 @@ if(W)for(const k of['get','getAll','getCurrent','getLastFocused']){const g=W[k]&
 const f=typeof a[a.length-1]==='function'?a.pop():0;
 a=a.map(x=>{if(x&&x.windowTypes&&x.windowTypes.includes('normal')){x={...x};delete x.windowTypes}return x});
 return cb(g(...a).then(r=>Array.isArray(r)?r.map(plain):plain(r)),f)})}
-if(W&&W.create){const mw=W.create.bind(W),mine=u=>{try{return new URL(u,home).href.startsWith(home)}catch{return false}};
+if(W&&W.create){const n=v=>typeof v==='number'?Math.round(v):'',ask=o=>'@ASK@'+[n(o.width),n(o.height),n(o.left),n(o.top)],
+of=i=>W.get(i,{populate:true}).then(w=>w.tabs||[]),up=W.update.bind(W);
+set(W,'remove',(i,f)=>cb(of(i).then(t=>T.remove(t.map(t=>t.id))),f));
+set(W,'update',(i,o,f)=>cb(of(i).then(([t])=>{if(t&&(t.url||'').startsWith(home))raw({url:t.url+'@KEY@'+ask(o)+','+(o.focused?1:0)}).catch(()=>{});return up(i,o)}),f));
+const mw=W.create.bind(W),mine=u=>{try{return new URL(u,home).href.startsWith(home)}catch{return false}};
 set(W,'create',(o,f)=>{const u=[].concat((o&&o.url)||[]);if(!u.length||!u.every(mine))return cb(mw(o),f);
-return cb(Promise.all(u.map(x=>open({url:x}))).then(t=>W.get(t[0].windowId,{populate:true})),f)})}
+const pop=o.type==='popup'||o.type==='panel',go=pop?x=>raw({url:x.url+ask(o)+(o.focused===false?',2':'')}):undefined;
+return cb(Promise.all(u.map(x=>open({url:x},go))).then(async t=>{const w=await W.get(t[0].windowId,{populate:true});return pop?{...w,type:'popup'}:w}),f)})}
 const E=A&&A.onClicked;if(E&&man.action&&!man.action.default_popup){const L=new Set,add=E.addListener.bind(E),del=E.removeListener.bind(E);
 set(E,'addListener',f=>{L.add(f);add(f)});set(E,'removeListener',f=>{L.delete(f);del(f)});
 self.addEventListener('message',e=>{if(e.data!=='flux-click'||!e.source||e.source.url!==home+'manifest.json')return;
@@ -68,48 +64,80 @@ const WEB: &str = "#flux-worker";
 
 /// The address without that mark, and whether it had one.
 pub fn from_worker(url: &str) -> (&str, bool) {
-    match url.strip_suffix(WEB).or(url.strip_suffix(OLD.2)) {
+    match url.strip_suffix(WEB) {
         Some(u) => (u, true),
         None => (url, split_key(url).is_some()),
     }
 }
 
 fn shim_js(suffix: &str) -> String {
-    JS.replace("@KEY@", suffix).replace("@WEB@", WEB)
+    JS.replace("@KEY@", suffix)
+        .replace("@WEB@", WEB)
+        .replace("@ASK@", ASK)
 }
 
-/// Bring the wrapper of an extension that was installed by an older Flux up to date, before it is added to another
-/// account. Only our own file is written, and only where it is.
-pub fn refresh(dir: &Path, key: &str) {
+/// Bring the wrapper of an extension that was installed by an older Flux up to date. Only our own file is written, known
+/// by the mark or the key in it, and only where it is: its name may be another one, and has to stay for this version, because the
+/// engine never starts a worker whose file has a new name in the same version. True = it changed: the engine takes it when the extension is added again.
+pub fn refresh(dir: &Path, key: &str) -> bool {
     let raw = std::fs::read(dir.join("manifest.json")).unwrap_or_default();
     let raw: Value = serde_json::from_slice(&raw).unwrap_or_default();
     let worker = raw["background"]["service_worker"].as_str().unwrap_or("");
-    let old = worker.ends_with(OLD.0);
-    let Some(folder) = worker
-        .strip_suffix(if old { OLD.0 } else { ENTRY })
-        .filter(|f| f.is_empty() || super::manifest::safe_rel(f.trim_end_matches('/')).is_some())
+    let Some(shim) = worker
+        .strip_suffix("-worker.js")
+        .and_then(|name| super::manifest::safe_rel(&format!("{name}-compat.js")))
     else {
-        return;
+        return false;
     };
-    let at = dir.join(folder).join(if old { OLD.1 } else { SHIM });
-    let Ok(now) = std::fs::read_to_string(&at) else {
-        return;
-    };
-    let has = |mark: &str| !key.is_empty() && now.contains(&format!("{mark}{key}"));
-    let new = shim_js(&if has(MARK) || has(OLD.3) {
+    let at = dir.join(shim);
+    let now = std::fs::read_to_string(&at).unwrap_or_default();
+    // The key was made for this extension and is written nowhere else in it.
+    let keyed = !key.is_empty() && now.contains(key);
+    if !keyed && !now.contains(WEB) {
+        return false;
+    }
+    let new = shim_js(&if keyed {
         format!("{MARK}{key}")
     } else {
         String::new()
     });
-    if new != now
-        && let Err(e) = std::fs::write(&at, new)
-    {
-        tracing::warn!("extension wrapper not brought up to date: {e}");
+    if new == now {
+        return false;
     }
+    std::fs::write(&at, new)
+        .inspect_err(|e| tracing::warn!("extension wrapper not brought up to date: {e}"))
+        .is_ok()
 }
 
 /// Between the address and the key.
 const MARK: &str = "#flux=";
+
+/// Ends the address of a page that an extension wants in a window of its own: width, height, left and top follow, each
+/// of them may be missing, and a fifth number when it is about the window that shows this page already. WebView2 does not hand on what `windows.create` was given. No secret, like `WEB`: it counts
+/// only once the extension itself is known to ask.
+pub const ASK: &str = "#flux-window=";
+
+/// The address without that mark, and the window it asked for.
+pub fn split_ask(url: &str) -> (&str, Option<crate::Ask>) {
+    let mark = url
+        .starts_with("chrome-extension://")
+        .then(|| url.rsplit_once(ASK));
+    let Some((page, ask)) = mark.flatten() else {
+        return (url, None);
+    };
+    let mut n = ask.split(',').map(|v| v.parse::<i32>().ok().map(f64::from));
+    let mut next = || n.next().flatten();
+    let (width, height, at, last) = (next(), next(), next().zip(next()), next());
+    let quiet = last == Some(2.0);
+    let ask = crate::Ask {
+        width,
+        height,
+        at,
+        change: last.filter(|_| !quiet).map(|n| n > 0.0),
+        quiet,
+    };
+    (page, Some(ask))
+}
 
 /// What `wrap` did.
 #[derive(Debug, PartialEq)]
@@ -120,9 +148,9 @@ pub struct Wrapped {
     pub keyed: bool,
 }
 
-/// Splits off the key that a worker adds to an address, under its present or its former name.
+/// Splits off the key that a worker adds to an address.
 pub fn split_key(url: &str) -> Option<(&str, &str)> {
-    url.rsplit_once(MARK).or(url.rsplit_once(OLD.3))
+    url.rsplit_once(MARK)
 }
 
 /// Extension id and clean address, when `url` is an extension page opened with the right key.
@@ -273,6 +301,48 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_asked_for_at_the_end_of_an_extension_address() {
+        let u = |x: &str| {
+            format!(
+                "chrome-extension://{}/p.html?a=1#/lock#flux=k{x}",
+                "a".repeat(32)
+            )
+        };
+        let of = |x: &str| {
+            let u = u(x);
+            let (page, ask) = split_ask(&u);
+            (
+                page.to_string(),
+                ask.map(|a| (a.width, a.height, a.at, a.change)),
+            )
+        };
+        let plain = u("");
+        assert_eq!(of(""), (plain.clone(), None));
+        assert_eq!(
+            of("#flux-window=380,630,-900,120"),
+            (
+                plain.clone(),
+                Some((Some(380.0), Some(630.0), Some((-900.0, 120.0)), None))
+            )
+        );
+        assert_eq!(
+            of("#flux-window=,,,5,1"),
+            (plain.clone(), Some((None, None, None, Some(true))))
+        );
+        assert_eq!(
+            of("#flux-window=x"),
+            (plain, Some((None, None, None, None)))
+        );
+        // `focused: false` when it is made is not a change of one that is there.
+        let quiet = u("#flux-window=9,9,1,1,2");
+        let ask = split_ask(&quiet).1;
+        assert!(ask.is_some_and(|a| a.quiet && a.change.is_none()));
+        // A website keeps its own address.
+        let web = "https://site.example/#flux-window=1,1";
+        assert!(split_ask(web).0 == web && split_ask(web).1.is_none());
+    }
+
+    #[test]
     fn no_key_where_a_website_can_read_the_wrapper() {
         let d = std::env::temp_dir().join(format!("dl-war-{}", std::process::id()));
         for (n, (res, keyed)) in [
@@ -306,10 +376,6 @@ mod tests {
             from_worker("https://a.b/x#y#flux-worker"),
             ("https://a.b/x#y", true)
         );
-        assert_eq!(
-            from_worker("https://a.b/x#dotlane-worker"),
-            ("https://a.b/x", true)
-        );
         assert_eq!(from_worker("https://a.b/x#y"), ("https://a.b/x#y", false));
         let dir = std::env::temp_dir().join(format!("flux-shim-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bg")).unwrap();
@@ -324,21 +390,22 @@ mod tests {
         refresh(&dir, "k1");
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "theirs");
         manifest("bg/flux-worker.js");
-        std::fs::write(&at, "old #flux=k1").unwrap();
+        // Not ours, though it has the name.
+        assert!(!refresh(&dir, "k1"));
+        std::fs::write(&at, "old #flux-worker #flux=k1").unwrap();
         refresh(&dir, "k1");
         let new = std::fs::read_to_string(&at).unwrap();
         assert!(new.contains("#flux=k1") && new.contains(WEB) && !new.contains('@'));
-        // Installed under the former name: the file keeps its name, its key comes along.
-        manifest("bg/dotlane-worker.js");
-        let was = dir.join("bg/dotlane-compat.js");
-        std::fs::write(&was, "old '#dotlane=k1'").unwrap();
-        refresh(&dir, "k1");
-        let new = std::fs::read_to_string(&was).unwrap();
-        assert!(new.contains("'#flux=k1'") && !new.contains("dotlane"));
+        // Ours under another name: the file keeps it, and its key.
+        manifest("bg/other-worker.js");
+        let was = dir.join("bg/other-compat.js");
+        std::fs::write(&was, "old '#other=k1'").unwrap();
+        assert!(refresh(&dir, "k1"));
+        assert_eq!(std::fs::read_to_string(&was).unwrap(), new);
         manifest("bg/flux-worker.js");
         // Without a key of its own it gets none.
-        std::fs::write(&at, "old").unwrap();
-        refresh(&dir, "k1");
+        std::fs::write(&at, "old #flux-worker").unwrap();
+        assert!(refresh(&dir, "k1"));
         assert!(!std::fs::read_to_string(&at).unwrap().contains("k1"));
         let _ = std::fs::remove_dir_all(&dir);
     }

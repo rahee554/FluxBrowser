@@ -21,7 +21,6 @@ mod model;
 mod net;
 mod newtab;
 mod notify;
-mod oldname;
 mod pagectl;
 mod perf;
 mod permissions;
@@ -174,6 +173,38 @@ fn error_box(text: &str) {
     }
 }
 
+/// A window that a page asked for instead of a tab (logical px, as the page gave them).
+#[derive(Clone, Copy, Debug)]
+pub struct Ask {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    /// On the screen.
+    pub at: Option<(f64, f64)>,
+    /// Not a new one: change the window that shows this page. True = and bring it to the front.
+    pub change: Option<bool>,
+    /// A new one that leaves the keyboard where it is (`focused: false`).
+    pub quiet: bool,
+}
+
+impl Ask {
+    /// About a window that is there: nothing new opens, so it does not count against the limit.
+    pub fn changes(a: &Option<Self>) -> bool {
+        a.is_some_and(|a| a.change.is_some())
+    }
+
+    /// `None`: no size, so a tab will do.
+    pub fn of(f: &wry::NewWindowFeatures) -> Option<Self> {
+        let s = f.size?;
+        Some(Self {
+            width: Some(s.width),
+            height: Some(s.height),
+            at: f.position.map(|p| (p.x, p.y)),
+            change: None,
+            quiet: false,
+        })
+    }
+}
+
 /// Events handed from webview callbacks (UI thread, but outside the loop) back into the loop.
 pub enum Ev {
     Ipc(String),
@@ -204,13 +235,14 @@ pub enum Ev {
     Shot(String, Option<Vec<u8>>),
     /// Site permissions read from the profiles; `None` = something changed, read them again.
     Permissions(Option<Vec<permissions::Item>>),
-    NewWindow(String, String),
+    /// Tab, address, and the size when it asked for a window of its own.
+    NewWindow(String, String, Option<Ask>),
     /// A password was checked, or made into a hash (app/profilecmd.rs).
     Password(Box<app::profilecmd::Checked>),
     /// The folder of the secret profile is encrypted, or deleted.
     Vault(app::profilecmd::VaultDone),
     /// An extension opened one of its own pages (welcome, setup): tab it came from, address.
-    ExtPage(String, String),
+    ExtPage(String, String, Option<Ask>),
     /// Tab, address.
     BlockedNav(String, String),
     /// A tab with an agent at work was kept from going there.
@@ -417,11 +449,9 @@ fn is_default_root(root: &std::path::Path) -> bool {
     if is_data_beside_portable(root) {
         return true;
     }
-    // Neither the folder of today nor the one of the former name (`oldname.rs`) is ever a test profile.
+    // The folder of the installed copy is never a test profile.
     let local = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-    ["FluxBrowser", "Dotlane"]
-        .iter()
-        .map(|n| local.join(n))
+    std::iter::once(flux_mcp::user_root(&local))
         .chain(portable_root())
         .any(|p| real(root) == real(&p))
 }
@@ -433,36 +463,16 @@ fn main() {
     }
     START.get_or_init(Instant::now);
     // FLUX_DATA_DIR relocates everything (WebView2 profiles, sqlite, logs, screenshots).
-    let find_root = || match std::env::var_os("FLUX_DATA_DIR") {
-        Some(d) => flux_mcp::settle(d.into()),
+    let root = match std::env::var_os("FLUX_DATA_DIR") {
+        Some(d) => d.into(),
         None => default_root(),
     };
-    let mut root = find_root();
     // Before anything writes to the data root (the log included).
     let quiet = headless_asked();
-    let mut guarded = match single::acquire(&root, quiet) {
+    let guarded = match single::acquire(&root, quiet) {
         single::Start::AlreadyRunning => return,
         single::Start::Run { guarded } => guarded,
     };
-    if flux_mcp::new_name(&root).is_some() {
-        // Another Flux may have moved the data while this one waited for the lock.
-        let now = match find_root() {
-            r if r == root && guarded => {
-                single::moves_from(&root);
-                oldname::move_folder(&root)
-            }
-            r => r,
-        };
-        if now != root {
-            // The new name has a lock of its own.
-            let _ = std::fs::remove_dir(&root); // empty, if it is there at all
-            root = now;
-            guarded = match single::acquire(&root, quiet) {
-                single::Start::AlreadyRunning => return,
-                single::Start::Run { guarded } => guarded,
-            };
-        }
-    }
     init_logging(&root);
     update::wait_for_setup();
     if is_default_root(&root) {
@@ -473,7 +483,6 @@ fn main() {
     }
     if guarded {
         procs::end_left(&root, Duration::from_secs(8));
-        oldname::move_database(&root);
     } else {
         tracing::warn!("another instance may still be using this data folder; starting anyway");
     }
@@ -616,13 +625,21 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let tick = Duration::from_secs(5);
     let mut next = Instant::now() + tick;
     let mut app = Some(app);
-    el.run(move |event, _, flow| {
+    el.run(move |event, target, flow| {
         let Some(a) = app.as_mut() else {
             *flow = ControlFlow::Exit;
             return;
         };
         *flow = ControlFlow::WaitUntil(a.flush_due().map_or(next, |d| d.min(next)));
         match event {
+            // A small window of an extension: only closing it matters here.
+            Event::WindowEvent {
+                window_id, event, ..
+            } if window_id != a.window().id() => {
+                if matches!(event, WindowEvent::CloseRequested) {
+                    a.ext_window_closed(window_id);
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -641,6 +658,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::MainEventsCleared => {
+                a.ext_windows_open(target);
                 a.flush_if_due();
                 if a.quit {
                     let t = Instant::now();

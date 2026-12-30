@@ -17,7 +17,7 @@ export function onFilePicked(m: Extract<Msg, { type: "file_picked" }>) {
   if (p && p.purpose === m.purpose && m.path) p.cb(m.path);
 }
 
-export const SESSION_FILTER: Filters = [{ name: "Flux session", extensions: ["flux-session", "dotlane-session"] }];
+export const SESSION_FILTER: Filters = [{ name: "Flux session", extensions: ["flux-session"] }];
 export const importSession = () => pickFile("import", SESSION_FILTER, (path) => (ui.sessionIO = { mode: "import", path }));
 
 const cookieFilters = (f: CookieFormat): Filters => [f === "json" ? { name: "Cookies (JSON)", extensions: ["json"] } : { name: "cookies.txt", extensions: ["txt"] }];

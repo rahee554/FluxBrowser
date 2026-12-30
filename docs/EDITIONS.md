@@ -28,7 +28,7 @@ Developer Mode switch may still be planned.
 |---|---|---|---|
 | Tabs, groups, shortcuts | yes | yes | yes |
 | Workspaces | state exists; UI is dev-only today | yes | OD-016, CORE-8 (planned) |
-| Accounts (sessions) | no tab-isolated sessions (product rule). Public account UI is removed in P2-4 | Isolated sessions (one per tab if wanted) | P2-4, P2-5, OD-001, OD-008 (planned) |
+| Accounts (sessions) | Isolated tabs behind their own switch, off by default (`isolated_tabs`, OD-035). Without it every normal tab shares one session | Isolated sessions (one per tab if wanted) | P2-4, P2-5, OD-001, OD-008 (planned) |
 | Private window | yes | yes | P3-5, OD-006 (planned) |
 | F11 fullscreen | yes | yes | P3-3 (built; Esc and key press not yet live-checked) |
 | Shields, smart cache cleaning, memory saver | yes | yes | [PERFORMANCE.md](PERFORMANCE.md), [MEMORY.md](MEMORY.md) |

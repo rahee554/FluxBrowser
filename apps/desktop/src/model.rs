@@ -65,6 +65,9 @@ pub struct Tab {
     /// Drawn as its icon alone. Unlike a pinned tab it stays where it is and closes like any other.
     #[serde(default)]
     pub icon_only: bool,
+    /// Colour behind the icon, `#rrggbb`: some icons are as dark as the tab.
+    #[serde(default)]
+    pub icon_background: Option<String>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     #[serde(default)]
@@ -457,6 +460,9 @@ pub struct Settings {
     /// Esc closes the DevTools (else it shows and hides their console drawer, as in Chrome).
     #[serde(default = "yes")]
     pub devtools_esc: bool,
+    /// Isolated tabs and sessions without Developer Mode (OD-035).
+    #[serde(default)]
+    pub isolated_tabs: bool,
     /// DNS-over-HTTPS server for every page; None = as Windows says. Read at startup (dns.rs).
     #[serde(default)]
     pub dns_server: Option<String>,
@@ -1056,6 +1062,7 @@ impl Default for Settings {
             tab_mode: "normal".into(),
             devtools_side: default_devtools_side(),
             devtools_esc: true,
+            isolated_tabs: false,
             dns_server: None,
             auto_update: true,
             default_session_mode: "isolated".into(),
@@ -1110,6 +1117,7 @@ pub struct SettingsPatch {
     pub glass: Option<bool>,
     pub devtools_side: Option<String>,
     pub devtools_esc: Option<bool>,
+    pub isolated_tabs: Option<bool>,
     /// Absent = unchanged; null or "" = clear.
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub dns_server: Option<Option<String>>,
@@ -1142,14 +1150,21 @@ pub struct SettingsPatch {
     pub memory_saver: Option<SaverPatch>,
 }
 
+pub fn valid_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Settings {
-    /// Developer sub-settings in effect: `public()` unless `developer_mode` is on (enforced in Rust).
+    /// Developer sub-settings in effect: `public()` unless `developer_mode` is on (enforced in Rust). Isolated
+    /// sessions also have a public switch.
     pub fn effective(&self) -> DeveloperSettings {
-        if self.developer_mode {
+        let mut d = if self.developer_mode {
             self.developer.clone()
         } else {
             DeveloperSettings::public()
-        }
+        };
+        d.isolated_accounts |= self.isolated_tabs;
+        d
     }
 
     /// The colour of the interface while the main tabs are in front: the logo of the window takes it.
@@ -1188,6 +1203,9 @@ impl Settings {
         if let Some(v) = p.devtools_esc {
             self.devtools_esc = v;
         }
+        // Switched off in the list of Developer Mode means off, also without it.
+        let off = p.developer.as_ref().and_then(|d| d.isolated_accounts) == Some(false);
+        self.isolated_tabs = p.isolated_tabs.unwrap_or(self.isolated_tabs && !off);
         if let Some(t) = p.dns_server {
             let t = t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
             if t.as_ref().is_some_and(|t| !crate::dns::valid_server(t)) {
@@ -1720,6 +1738,27 @@ mod cache_tests {
         assert!(s.developer_mode && s.effective().cookie_tools && s.effective().dock);
         assert!(s.effective().responsive_toolbar && !s.effective().load_unpacked_extensions);
         assert!(!s.effective().per_tab_ua);
+    }
+
+    #[test]
+    fn isolated_tabs_work_without_developer_mode() {
+        let mut s = Settings::default();
+        let patch = |s: &mut Settings, j: &str| s.apply(serde_json::from_str(j).unwrap()).unwrap();
+        assert!(!s.isolated_tabs, "off by default");
+        patch(&mut s, r#"{"isolated_tabs":true}"#);
+        // This one thing, and nothing else of Developer Mode.
+        let only = DeveloperSettings {
+            isolated_accounts: true,
+            ..DeveloperSettings::public()
+        };
+        assert_eq!(s.effective(), only);
+        patch(
+            &mut s,
+            r#"{"developer_mode":true,"developer":{"cookie_tools":true}}"#,
+        );
+        assert!(s.effective().isolated_accounts);
+        patch(&mut s, r#"{"developer":{"isolated_accounts":false}}"#);
+        assert!(!s.effective().isolated_accounts && !s.isolated_tabs);
     }
 
     #[test]

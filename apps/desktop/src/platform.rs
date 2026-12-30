@@ -111,6 +111,18 @@ pub fn in_front(hwnd: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize == hwnd
 }
 
+/// Whether a dialog that belongs to `hwnd` is open, such as the one that picks a file: Windows disables the owner.
+pub fn has_dialog(hwnd: isize) -> bool {
+    let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
+    // SAFETY: only reads the state of the window; a handle that is no longer valid gives false for both calls.
+    unsafe {
+        use windows::Win32::UI::{
+            Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::IsWindow,
+        };
+        IsWindow(Some(h)).as_bool() && !IsWindowEnabled(h).as_bool()
+    }
+}
+
 /// Time since the last key press or mouse movement anywhere in Windows.
 pub fn idle_time() -> std::time::Duration {
     use windows::Win32::System::SystemInformation::GetTickCount;
@@ -316,7 +328,10 @@ pub fn hook_page(
             })),
             &mut token,
         );
-        hook_ext_pages(&wv, &tab, &proxy);
+        let (p, t) = (proxy.clone(), tab.to_string());
+        hook_ext_pages(&wv, move |url, size| {
+            let _ = p.send_event(Ev::ExtPage(t.clone(), url, size));
+        });
         let _ = hook_fullscreen(&wv, &tab, &proxy);
         let _ = hook_find(&wv, &tab, &proxy);
         if let Err(e) = hook_page_menu(&wv, &tab, &proxy) {
@@ -349,8 +364,7 @@ pub fn hook_page(
 /// A page of an extension opens another page of the same extension. We navigate the new tab ourselves, which
 /// skips Chromium's check that a website cannot open extension pages, so the opener is checked here.
 /// (A worker is reported as the page in front: see `ext::worker`.)
-fn hook_ext_pages(wv: &ICoreWebView2, tab: &str, proxy: &EventLoopProxy<Ev>) {
-    let (p, t) = (proxy.clone(), tab.to_string());
+pub fn hook_ext_pages(wv: &ICoreWebView2, ask: impl Fn(String, Option<crate::Ask>) + 'static) {
     let mut token = 0i64;
     // SAFETY: COM calls on the UI thread with a live `wv`; the closure owns what it uses and `pwstr` frees
     // the strings WebView2 allocates.
@@ -369,13 +383,40 @@ fn hook_ext_pages(wv: &ICoreWebView2, tab: &str, proxy: &EventLoopProxy<Ev>) {
                     .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()?
                     .OriginalSourceFrameInfo()?;
                 if same_extension(&pwstr(|s| from.Source(s)), &url) {
-                    let _ = p.send_event(Ev::ExtPage(t.clone(), url));
+                    let size = asked_size(&a);
+                    ask(url, size);
                 }
                 Ok(())
             })),
             &mut token,
         );
     }
+}
+
+/// The window that was asked for (`None` = a tab will do).
+fn asked_size(a: &ICoreWebView2NewWindowRequestedEventArgs) -> Option<crate::Ask> {
+    let (mut has, mut placed) = (windows_core::BOOL(0), windows_core::BOOL(0));
+    let (mut w, mut h, mut x, mut y) = (0u32, 0u32, 0u32, 0u32);
+    // SAFETY: COM calls on the UI thread with live arguments; the out-parameters are local.
+    unsafe {
+        let f = a.WindowFeatures().ok()?;
+        f.HasSize(&mut has).ok()?;
+        f.HasPosition(&mut placed).ok()?;
+        f.Width(&mut w).ok()?;
+        f.Height(&mut h).ok()?;
+        f.Left(&mut x).ok()?;
+        f.Top(&mut y).ok()?;
+    }
+    has.as_bool().then(|| crate::Ask {
+        width: Some(w.into()),
+        height: Some(h.into()),
+        change: None,
+        quiet: false,
+        // A place left of the first screen is a negative number in the same 32 bits.
+        at: placed
+            .as_bool()
+            .then_some((f64::from(x as i32), f64::from(y as i32))),
+    })
 }
 
 /// Both addresses are pages of one extension.

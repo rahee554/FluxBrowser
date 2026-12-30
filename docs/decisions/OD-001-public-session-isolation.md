@@ -1,6 +1,6 @@
 # OD-001 Per-tab session isolation in the public browser
 
-Status: PROPOSED · Date: 2026-12-05 · Raised by: foundation audit (main session) · Blocks: P2-4, P2-5, P3-5
+Status: DECIDED 2026-12-30, option B, see OD-035 · Date: 2026-12-05 · Raised by: foundation audit (main session) · Blocks: P2-4, P2-5, P3-5
 
 ## Problem
 The 2026-12 master brief calls independent per-tab sessions (multiple accounts on one site) "a major
@@ -27,4 +27,4 @@ A now, B later: finish P2-4 (clean public default), ship private window (P3-5), 
 then decide B with numbers. Do not do C.
 
 ## Owner decision
-(blank)
+Option B, asked for in chat on 2026-12-30: [OD-035](OD-035-isolated-tabs-in-normal-use.md).

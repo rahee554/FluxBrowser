@@ -16,7 +16,8 @@ command is dropped, a warning names only the command, and the UI gets an error t
 ("Page tools" and "Tools for agents and people" below), network_console_panels (`net_capture`, `net_clear`, `net_get`, `net_export_har`, `net_replay`), interceptor
 (`net_intercept`, `net_export`), request_rules (`net_rule_*`), api_client (`api_send`), json_view (JSON pages, no command), cookie_tools, responsive_toolbar (`set_emulation`), per_tab_ua,
 load_unpacked_extensions, isolated_accounts (`update_session.proxy`). While Developer Mode is off,
-`effective()` still has `devtools_shortcut` on (OD-025), so the `devtools*` commands pass in public mode. `set_user_agent` scope `all` is public
+`effective()` still has `devtools_shortcut` on (OD-025), so the `devtools*` commands pass in public mode. It has
+`isolated_accounts` on whenever the public setting `isolated_tabs` is on (OD-035). `set_user_agent` scope `all` is public
 and writes `settings.user_agent`, the same field as `set_settings.user_agent` (validated by `valid_ua`).
 `net_export_har` has a new field `confirm: boolean` (default false), required when `include_secrets` is true.
 `session_export` only includes cookies when `cookie_tools` is on and never exports private sessions. AI Agent Control
@@ -67,6 +68,7 @@ type Cmd =
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
   | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean } // show only the icon; the tab stays where it is
+  | { cmd: "tab_icon_background"; ids: string[]; color: string | null } // "#rrggbb" behind the icon of the site; null = none
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }
@@ -135,7 +137,7 @@ type Msg =
 type TabState = "unloaded" | "loading" | "active" | "background" | "trimmed" | "frozen" | "idle" | "suspended"
   | "crashed" | "error";
 interface Tab { id: string; workspace_id: string; group_id: string | null; session_id: string;
-  url: string; title: string; custom_title: string | null; favicon: string | null;
+  url: string; title: string; custom_title: string | null; favicon: string | null; icon_background?: string | null;
   state: TabState; pinned: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
   zoom?: number | null;          // page zoom of the tab now (1.0 = 100%)
   net_capture: boolean; net_conditions_active: boolean;
@@ -155,9 +157,12 @@ interface Session { id: string; name: string; profile: string; color: string | n
   dns_server?: string | null; home?: string | null; } // made by `set_tab_dns`: its server, and the session its tabs came from
 interface Workspace { id: string; name: string; }
 interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "dark" | "black" /* how dark the dark theme is; default "dark" */; tab_mode: "normal" | "compact" | "dots";
-  default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
+  default_session_mode: "isolated" | "shared"; // where a new tab opens; only counts in Developer Mode
+  perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string;
+  isolated_tabs: boolean;       // isolated tabs and sessions without Developer Mode, off by default (OD-035); a patch with
+                                // developer.isolated_accounts = false turns it off too
   developer_mode: boolean;      // Developer Mode master switch, off by default (OD-019)
   developer: DeveloperSettings; // one switch per feature; all read as off while developer_mode is off
   proxy?: string | null;        // global proxy for the default environment; applied at next start (toast says so)
@@ -343,6 +348,7 @@ type ProfileCmd =
   | { cmd: "profile_disable"; password: string }
   | { cmd: "profile_password"; old: string; new: string };
 type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null }; // to create, update, unlock, disable, password
+// unlock: ok = the PIN was right. Its files are decrypted after that; if this fails, a toast says so and it is locked again.
 ```
 
 `Settings.interface` has `main_color` (`#rrggbb`) and `main_avatar` for the main tabs, `toast_place` (`top_left`, `top`,

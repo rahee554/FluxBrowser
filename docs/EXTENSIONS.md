@@ -29,10 +29,10 @@ Extensions do not run in private tabs: WebView2 starts none in an InPrivate prof
   one-window browser (`popup` windows report as `normal`), and a toolbar click on an extension with no popup reaches
   `action.onClicked`. `tabs.create`, `tabs.duplicate` and `windows.create`
   (own pages) return the tab Flux opened, and the extension can open its own pages (next point). The wrapper has no channel to Rust and does not replace an existing file. Unpacked extensions are left
-  as they are. Only new installs and updates get the wrapper; an installed extension keeps its old files until updated.
-  Extensions installed before the rename (file names `dotlane-worker.js`, `dotlane-compat.js`, marks `#dotlane`) keep those
-  names until their next update; the update replaces them with the new names (OD-034, `ext/worker.rs` tests). Chromium registers a worker once per
-  version, so the new name is not used before the next version (`ext/worker.rs`, `OLD`).
+  as they are. At the start Flux compares the wrapper of each installed extension with its own and renews an old one
+  (`settle`, `refresh`); the extension is then added over itself and keeps its data.
+  It knows its own file by the mark or the key in it, not by its name: Chromium registers a worker once per version, so a file with another name keeps
+  that name until the next version of the extension.
 - **Extension pages as tabs.** A website must not be able to open `chrome-extension://` pages, but WebView2 names the
   website in front as the opener when a *worker* calls `tabs.create`. So:
   - a page of an extension may open pages of the same extension (`platform.rs` `hook_ext_pages`, `same_extension`);
@@ -41,6 +41,12 @@ Extensions do not run in private tabs: WebView2 starts none in an InPrivate prof
   - no key is written when `web_accessible_resources` lets a website read the wrapper (for example `*` or `*.js`): then
     worker-opened pages stay blocked for that extension;
   - at most 3 pages in 5 seconds per tab, and none in an account where the extension is off.
+- **Windows** (`app/extwin.rs`, OD-036). `windows.create` with type `popup` or `panel` opens a window without an address bar, only for pages
+  of the extension itself. WebView2 drops the size that was asked for, so the wrapper and `WINDOWS_JS` write it at the end of the address:
+  `#flux-window=width,height,left,top`, and a fifth number for `windows.update` (1 = to the front, 0 = not) or for a new window that leaves
+  the keyboard alone (2, `focused: false`). Rust takes it off again (`split_ask`). Size 240x160 to 1600x1000, on a screen, 5 at a time.
+- **Updates** go over the installed version (`sync_profile`), because removing an extension deletes `storage.local` and IndexedDB. Only when
+  the new package has no signature and the old one had one is the old one removed first (`keeps_data`).
   Not tested: whether another extension with the `tabs` permission can see the address before Rust removes the key.
 
 ## Install sources
@@ -122,11 +128,12 @@ this shim; it has not been re-measured.
 ## UI
 
 - Toolbar: puzzle button (panel of all extensions + Manage) and one icon per pinned extension, right of the Shields button.
-  Each panel row can pin or unpin, turn on or off, and remove. An extension that is off (globally or for the tab's
+  Each panel row can pin or unpin, and remove. Its right-click menu turns the extension on or off. An extension that is off (globally or for the tab's
   account) has no toolbar icon. Right-click an icon for Options / Unpin.
 - Click an extension with a popup: `chrome-extension://<id>/<popup>` loads out of sight in a spare view and is then shown
   at its measured size (800x600 max), in the **same environment and profile as the active tab**, so it talks to that
-  account's own extension instance. It closes on focus loss, Esc, resize or switching to another account's tab. Extensions
+  account's own extension instance. It closes on a click elsewhere in Flux, Esc, resize or switching to another account's tab. A file window or another program
+  in front leaves it open. Extensions
   without a popup open their options page. Options pages open as a normal tab of the active account (`allowed_nav` accepts
   `chrome-extension://<32 a-p>/...` only).
 - Settings -> Extensions: add by link/id, install from file, (dev) load unpacked, check for updates; per extension: on/off,

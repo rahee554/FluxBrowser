@@ -38,6 +38,8 @@ Source: `ui/src/lib/TabStrip.svelte`, `ui/src/lib/DevButton.svelte`.
     accounts on (Developer Mode).
   - Network conditions active: a `--warn` dot at the top right. Device emulation active: an `--accent` dot. When both are on,
     the network dot shows. Both need Developer Mode.
+  - The gap around a dot is cut out of the icon with a mask. Never paint a ring in the colour of the bar: on glass the bar is
+    see-through, and the ring shows as an outline.
 - **Agent in a tab** (`TabStrip.svelte`, `.held`): the `agent` icon on a plate of `--accent-soft` that breathes three times and then rests, before the title (in place of the icon on small tabs). Muted and still after the user took the tab over. The name of the agent is in the tooltip (`agentSays`).
 - **No movement without end** in the bars, except while something loads: one small pulse keeps the graphics card drawing 60 pictures a second (measured: 140 to 200 ms of work per second).
 - **Dev button.** Only in Developer Mode, in the tab strip. It opens a panel with:
@@ -77,7 +79,7 @@ Ctrl+L, Ctrl+Shift+A, Ctrl+F, Ctrl+B, Ctrl+T, Ctrl+Shift+T, Ctrl+W, Esc.
 Tokens: light `--bg #e9e9ed / --surface #fff`, dark `#121316 / #1f2025`; `--text-faint` AA (#6e707a / #8a8c95); `accent-color` set; thin themed scrollbars.
 Tabs: min width 112 (normal) / 88 (compact); close button absolute, only on hover/focus/active; edge-fade mask on overflow, "+" stays right, focus/active scrolls into view.
 Active tab: `inset 0 2px 0 accent`. Selected: soft fill + inset 1px accent ring; group line z-index above. Focus ring is an outline on `.in`.
-Dots: min 8px, 1px halo; suspended = hollow ring, unloaded = dotted ring, background = 70% solid. Group label in dots mode = 6px group-coloured dot.
+Dots: min 8px, no halo; suspended = hollow ring, unloaded = dotted ring, background = 70% solid. Group label in dots mode = 6px group-coloured dot.
 Tooltip: replaced by the hover card (Round 6).
 Bulk bar: surface-2, 3px accent left border, slides in; selection clears after group/move/pin/reload/suspend/wake/duplicate/close.
 Sidebar: sessions list max 30vh; Settings is sticky at the bottom (max 45vh); empty groups dimmed; temp sessions get a dashed TEMP badge.
@@ -170,7 +172,7 @@ This file describes the design, not the status of each item.
 | Window settings | Corners (square, soft, round), bar height (low, normal, high), tab size, widest tab, motion (full, less), hover card, hide buttons, reset. | `model.rs` `InterfaceSettings`, `Settings.svelte`, `app.css` `data-corners`, `data-density`, `data-motion` |
 | Live wallpapers | Six, react to the pointer. Still when Flux is not in front or with reduced motion. | `live.ts`, `LiveWallpaper.svelte` |
 | Permission question | Until I close this site / always / never. Private tabs have no "always". | `PermissionAsk.svelte` |
-| Extensions panel | Pin, on/off, remove in the row. Off extensions have no toolbar icon. | `ExtBar.svelte` |
+| Extensions panel | Pin at the right end of the row; remove shows left of it on hover or keyboard focus. On/off is in the right-click menu and in Settings. Off extensions have no toolbar icon. | `ExtBar.svelte` |
 | DevTools | Docked right (default), bottom or left, or in a window (`devtools_side`); element picker. Esc closes them when they have the keyboard (`devtools_esc`, on by default). | `Devtools.svelte`, `devdock.rs` |
 | Settings | DNS server (applies after restart); user agents (all tabs, saved, per site or path). | `Dns.svelte`, `UserAgents.svelte` |
 | Interceptor | Dock tab, Developer Mode. Watch or Hold; list of requests; export of the picked ones (OD-034). | `InterceptPanel.svelte`, `RequestsPanel.svelte` |

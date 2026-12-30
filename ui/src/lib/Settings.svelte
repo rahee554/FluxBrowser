@@ -128,6 +128,10 @@
       <section>
         {@render seg("When Flux starts", "Tabs reopen without loading until you click them.", [["restore", "Reopen my tabs"], ["new_tab", "New tab"]], s.startup ?? "restore", (v) => set({ startup: v as "restore" | "new_tab" }))}
       </section>
+      <section><h2>Tabs</h2>
+        {@render sw("Isolated tabs", "An isolated tab has its own cookies and sign-ins, so you can use one site with several accounts. Ctrl+click the New tab button to open one, or right-click it. Other new tabs stay as they are.", feat("isolated_accounts"), (v) => set({ isolated_tabs: v, ...(!v && dev.on ? { developer: { isolated_accounts: false } } : {}) }))}
+        {#if feat("isolated_accounts")}{@render sw("Button for a new isolated tab", "Beside the New tab button.", look().pinned.includes("isolated_tab"), (v) => win({ pinned: [...look().pinned.filter((x) => x !== "isolated_tab"), ...(v ? ["isolated_tab" as const] : [])] }))}{/if}
+      </section>
       <section><h2>Search</h2>
         <div class="set" data-k="google bing duckduckgo chatgpt default">{@render text("Search engine", "Used for words typed in the address bar.")}
           <select class="field w" aria-label="Search engine" value={engine} onchange={(e) => { const v = e.currentTarget.value; custom = v === "custom"; if (!custom) set({ search_url: v }); }}>
@@ -304,13 +308,13 @@
           {/if}
         </section>
         <section><h2>Tools</h2>
-          {#each FEATURES.filter((f) => f.key !== "agent_control" && f.key !== "debug_port") as f (f.key)}{@render sw(f.label, f.note, s.developer[f.key], (v) => set({ developer: { [f.key]: v } }))}
+          {#each FEATURES.filter((f) => f.key !== "agent_control" && f.key !== "debug_port") as f (f.key)}{@render sw(f.label, f.note, feat(f.key), (v) => set({ developer: { [f.key]: v } }))}
             {#if f.key === "devtools_shortcut" && s.developer.devtools_shortcut}{@render seg("DevTools open at", "", DT_SIDES.map(([v, l]) => [v, l]), s.devtools_side ?? "right", (v) => set({ devtools_side: v as DevtoolsSide }))}
               {@render sw("Esc closes DevTools", "While you work in them. Off: Esc opens and closes the console there, as in Chrome.", s.devtools_esc !== false, (v) => set({ devtools_esc: v }))}{/if}{/each}
           <div class="set block" data-k="developer tool button toolbar main bar pin isolated tab api interceptor">{@render text("Buttons in the main bar", "Give a tool a button of its own there. The one for isolated tabs stands beside the New tab button.")}
             <div class="btns">{#each TOOLS.filter(usable) as t (t.id)}{@const on = !!look().pinned.includes(t.id)}<button aria-pressed={on} onclick={() => win({ pinned: on ? look().pinned.filter((x) => x !== t.id) : [...look().pinned, t.id] })}><Icon name={on ? "check" : "plus"} size={13} />{t.label}</button>{/each}</div></div>
         </section>
-        {#if s.developer.isolated_accounts}
+        {#if feat("isolated_accounts")}
           <section><h2>Isolated sessions</h2>
             {@render seg("A new tab opens in", "", [["shared", "The same session"], ["isolated", "A new session"]], s.default_session_mode, (v) => set({ default_session_mode: v as "isolated" | "shared" }))}
           </section>

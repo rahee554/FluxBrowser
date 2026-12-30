@@ -39,11 +39,21 @@ export const agentMark = (id: string | undefined) => (id ? app.s.agent?.tabs?.[i
 export const agentSays = (id: string) => { const m = agentMark(id), n = app.s.agent?.names?.[id] ?? "An agent"; return m === "working" ? `${n} is working in this tab` : m ? `You took this tab over from ${n === "An agent" ? "an agent" : n}` : ""; };
 export const AGENT_NOTE = { working: "An agent is controlling this tab", paused: "You took this tab over from an agent" };
 export const tabTitle = (t: Tab) => t.locked ? "Locked tab" : t.custom_title || (isChromePage(t.url) ? (t.url === "about:settings" ? "Settings" : "New tab") : t.title || t.url);
+const isMain = (x: Session) => !x.temporary && !x.space && !x.home;
+/** The session of an isolated tab; undefined for every other tab. Also when isolated tabs were switched off meanwhile. */
+export const isolatedOf = (t: Tab): Session | undefined => {
+  const own = t.locked ? undefined : sessionOf(app.s, t.session_id);
+  const x = own?.home ? sessionOf(app.s, own.home) : own; // with a DNS server of its own it belongs to the session it came from
+  return x && isMain(x) && x !== app.s.sessions.find(isMain) ? x : undefined;
+};
+/** The colour the user put behind the icon of a tab, a little wider than the icon. */
+export const iconPlate = (t: Tab) => (t.icon_background ? `background:${t.icon_background};box-shadow:0 0 0 2px ${t.icon_background};border-radius:2px` : undefined);
 export const hostOf = (u: string) => { try { return new URL(u).host || u; } catch { return u; } };
 
-/** New tab using the default session mode from settings. */
+/** Where a new tab opens is a choice of Developer Mode. Without it a tab is only isolated when it is asked for. */
+const mode = () => (app.s.settings.developer_mode ? app.s.settings.default_session_mode : "shared");
 export function newTab(url?: string) {
-  send({ cmd: "new_tab", url, mode: app.s.settings.default_session_mode });
+  send({ cmd: "new_tab", url, mode: mode() });
 }
 
 /** Settings opens as a tab, like a web page. An open Settings tab is focused instead of a second one. */
@@ -52,5 +62,5 @@ export function openSettings(sec?: string) {
   const t = visibleTabs(app.s).find((x) => x.url === "about:settings"), a = activeTab(app.s);
   if (t) send({ cmd: "activate_tab", id: t.id });
   else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url: "about:settings" });
-  else send({ cmd: "new_tab", url: "about:settings", mode: app.s.tabs.length ? "shared" : app.s.settings.default_session_mode });
+  else send({ cmd: "new_tab", url: "about:settings", mode: app.s.tabs.length ? "shared" : mode() });
 }

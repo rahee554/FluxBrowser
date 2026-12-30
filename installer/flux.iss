@@ -1,15 +1,13 @@
 ; Flux Browser per-user installer. Build: scripts/build-release.ps1 (passes /DAppVersion and /DStageDir).
 ; Flux runs it silently to update itself (apps/desktop/src/update.rs) with /WAITPID=<process> and /RELAUNCH=1.
 #ifndef AppVersion
-  #define AppVersion "0.2.5"
+  #define AppVersion "0.2.6"
 #endif
 #define AppTitle "Flux Browser"
 ; Never change AppGuid: upgrades find the installed copy by it.
 #define AppGuid "{{6F1B7C52-3D0E-4A5B-9C7A-D07A4E3B0001}"
 #define Exe "flux.exe"
 #define DataDir "FluxBrowser"
-; The name before the rebrand: profiles from that time stay in this folder.
-#define OldName "Dotlane"
 #define OutName "FluxBrowserSetup-" + AppVersion
 #define IconFile "..\assets\brand\app-icon.ico"
 #define Site "https://rahee554.github.io/FluxBrowser/"
@@ -56,10 +54,6 @@ SetupMutex=FluxBrowserSetup
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-
-[InstallDelete]
-Type: files; Name: "{app}\dotlane.exe"
-Type: files; Name: "{userprograms}\{#OldName}.lnk"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -200,6 +194,5 @@ begin
               'Choose No to keep it for a future install.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin
       DelTree(ExpandConstant('{localappdata}\{#DataDir}'), True, True, True);
-      DelTree(ExpandConstant('{localappdata}\{#OldName}'), True, True, True);
     end;
 end;

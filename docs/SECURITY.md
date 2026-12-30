@@ -27,7 +27,9 @@ Status: most rules below are enforced in code and covered by tests. Items marked
   `app.rs:71`, `app.rs:78-88`). Prompts are rate-limited to 1 per 3 s (`app.rs:204`, `ext_limit`). Declining sends nothing.
 - **Popups** open as new tabs in the opener's session, rate-limited per tab.
 - **Extensions** are signature-checked (CRX3, RSA/SHA-256, key must match the id), unzipped with zip-slip and size caps,
-  and installed only after a permission review. Their pages and popups get no IPC and run inside the account's profile.
+  and installed only after a permission review. Their pages, popups and windows get no IPC and run inside the account's profile.
+  A window without an address bar opens only for a page of the extension itself. A package without a signature never gets the data
+  of a signed one with the same id (OD-036).
   See [EXTENSIONS.md](EXTENSIONS.md).
 - **Favicons** are filtered before they reach the UI.
 - **Session isolation.** Each session is its own WebView2 profile. Cookies, storage, and cache do not cross

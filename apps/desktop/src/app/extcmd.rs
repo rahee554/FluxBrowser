@@ -73,21 +73,26 @@ struct Later {
 }
 
 pub struct ExtState {
-    list: Vec<Ext>,
+    pub(super) list: Vec<Ext>,
     pending: Option<Prepared>,
     /// Packages being downloaded, so a second click does not start another.
     fetching: HashSet<String>,
     pub(super) synced: HashSet<String>,
     busy: HashSet<String>,
+    /// Account and extension: installed again while the account was being synced, so what that sync reports is old.
+    redo: HashSet<(String, String)>,
     dirty: HashSet<String>,
     /// Tabs whose page may have loaded before a newly added extension: safe to load again.
     fresh: HashSet<String>,
     popup: Option<Popup>,
+    /// Windows of their own, and those that the event loop still has to build.
+    pub(super) windows: Vec<super::extwin::ExtWin>,
+    pub(super) wanted: Vec<super::extwin::Wanted>,
     spare: Option<Spare>,
     /// Hidden page that delivers a click on a button without a popup.
     click: Option<Spare>,
     /// Counter for popup and spare views, so late events of a closed one are ignored.
-    pop_n: u64,
+    pub(super) pop_n: u64,
     /// A button pressed in an account that has no extensions yet: it opens as soon as they are there.
     later: Option<Later>,
     /// Accounts that just got extensions which the user has had before, and until when their welcome pages stay shut.
@@ -126,9 +131,12 @@ impl ExtState {
             fetching: HashSet::new(),
             synced: HashSet::new(),
             busy: HashSet::new(),
+            redo: HashSet::new(),
             dirty: HashSet::new(),
             fresh: HashSet::new(),
             popup: None,
+            windows: Vec::new(),
+            wanted: Vec::new(),
             spare: None,
             click: None,
             pop_n: 0,
@@ -282,11 +290,6 @@ impl App {
         if known_only(missing.map(|e| e.greeted || !e.applied.is_empty())) {
             let until = std::time::Instant::now() + GREETING;
             self.xt.quiet.insert(profile.to_string(), until);
-            for e in self.xt.list.iter().filter(|e| !e.removed) {
-                if e.source != "unpacked" && e.applied.get(profile) != Some(&e.version) {
-                    ext::worker::refresh(std::path::Path::new(&e.dir), &e.page_key);
-                }
-            }
         }
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let wants = self
@@ -319,6 +322,7 @@ impl App {
         match r {
             Ok(()) => {
                 self.xt.busy.insert(profile.to_string());
+                self.xt.redo.retain(|(p, _)| p != profile);
             }
             Err(e) => {
                 tracing::warn!("extension sync for {profile} failed: {e}");
@@ -406,6 +410,9 @@ impl App {
         self.xt.busy.remove(&profile);
         self.xt.synced.insert(profile.clone());
         for e in &mut self.xt.list {
+            if self.xt.redo.remove(&(profile.clone(), e.id.clone())) {
+                continue;
+            }
             match installed.iter().find(|(id, _)| *id == e.id) {
                 Some((_, v)) => {
                     e.greeted = true;
@@ -478,6 +485,8 @@ impl App {
     pub(super) fn ext_views_lost(&mut self) {
         self.ext_close_popup();
         self.xt.click = None;
+        self.xt.windows.clear();
+        self.xt.wanted.clear();
     }
 
     pub(super) fn ext_init(&mut self) {
@@ -543,11 +552,14 @@ impl App {
                 e.pinned = old.pinned;
                 e.off_sessions = old.off_sessions.clone();
                 // Same version (re-install over the same folder): force profiles to reload it.
+                let keeps = !old.removed && ext::keeps_data(old, &e);
                 e.applied = old
                     .applied
                     .iter()
                     .map(|(p, v)| {
-                        let v = if old.version == e.version {
+                        let v = if !keeps || v == wv::AFRESH {
+                            wv::AFRESH
+                        } else if old.version == e.version {
                             "reinstall"
                         } else {
                             v
@@ -555,6 +567,12 @@ impl App {
                         (p.clone(), v.to_string())
                     })
                     .collect();
+                for p in &self.xt.busy {
+                    // The old one may be going in there right now.
+                    let v = if keeps { "reinstall" } else { wv::AFRESH };
+                    e.applied.entry(p.clone()).or_insert(v.to_string());
+                    self.xt.redo.insert((p.clone(), e.id.clone()));
+                }
                 *old = e.clone();
             }
             None => self.xt.list.push(e.clone()),
@@ -956,33 +974,13 @@ impl App {
     }
 
     /// Open a page of an installed, enabled extension beside `tab`. The caller has checked who asks.
-    pub(super) fn ext_open_page(&mut self, tab: &str, url: &str) {
-        let id = url
-            .strip_prefix("chrome-extension://")
-            .and_then(|u| u.split('/').next())
-            .unwrap_or("");
+    pub(super) fn ext_open_page(&mut self, tab: &str, url: &str, size: Option<crate::Ask>) {
         let Some(sid) = self.b.tab(tab).map(|t| t.session_id.clone()) else {
             return;
         };
-        let on = self
-            .xt
-            .list
-            .iter()
-            .any(|e| e.id == id && e.enabled && !e.removed && !e.off_sessions.contains(&sid));
-        if !on || !allowed_nav(url) {
-            return;
+        if self.ext_may_run(super::extwin::ext_of(url), &sid) {
+            self.ext_open_for(&sid, url, true, size);
         }
-        let r = self.b.new_tab(
-            None,
-            Some(SessionMode::Existing),
-            Some(&sid),
-            None,
-            now_ms(),
-        );
-        if let Ok(new) = &r {
-            self.b.set_url(new, url);
-        }
-        self.report(r);
     }
 
     pub(super) fn ext_event(&mut self, ev: ExtEv) {
@@ -1016,6 +1014,13 @@ impl App {
                 self.xt.popup.take_if(|p| p.n == n);
             }
             ExtEv::PopupBlur(n) => {
+                // Another window came to the front: a file window the popup itself opened, a password prompt, another
+                // program. The popup waits; going on in Flux closes it.
+                use tao::platform::windows::WindowExtWindows;
+                let win = self.win.hwnd();
+                if crate::platform::has_dialog(win) || !crate::platform::in_front(win) {
+                    return;
+                }
                 // Focus still moves for a moment after the press (a closing menu gives it back to the page).
                 if let Some(p) = self
                     .xt
@@ -1080,7 +1085,17 @@ impl App {
                 self.xt.spare.take_if(|s| s.n == n);
                 self.xt.click.take_if(|s| s.n == n);
             }
-            ExtEv::OpenTab(n, url) => {
+            ExtEv::WindowClose(n) => self.ext_window_close(n),
+            ExtEv::OwnPage(n, url, size) => {
+                let (page, ask) = ext::worker::split_ask(&url);
+                self.ext_window_asks(n, page, ask.or(size), true);
+            }
+            ExtEv::OpenTab(n, url, size) => {
+                let (page, ask) = ext::worker::split_ask(&url);
+                let (url, size) = (page.to_string(), ask.or(size));
+                if self.ext_window_asks(n, &url, size, false).is_some() {
+                    return;
+                }
                 let (clean, worker) = ext::worker::from_worker(&url);
                 let url = clean.to_string();
                 // The worker of an account without a page, through the empty view it was added with or clicked in.
@@ -1105,13 +1120,11 @@ impl App {
                     {
                         return;
                     }
-                    let (at, mode) = (web.then_some(url.as_str()), Some(SessionMode::Existing));
-                    let r = self.b.new_tab(at, mode, sid.as_deref(), None, now_ms());
-                    if let (Some(page), Ok(tab)) = (own, &r) {
-                        self.b.set_url(tab, &page);
+                    if let Some(sid) = sid {
+                        let page = own.as_deref().unwrap_or(&url);
+                        self.ext_open_for(&sid, page, own.is_some(), size);
                     }
-                    self.report(r);
-                    return self.finish();
+                    return;
                 }
                 let from = self.xt.popup.as_ref().filter(|p| p.n == n);
                 let Some(profile) = from.map(|p| p.profile.clone()) else {
@@ -1125,23 +1138,9 @@ impl App {
                 };
                 // Its worker's key never belongs in an address.
                 let url = ext::worker::split_key(&url).map_or(url.as_str(), |u| u.0);
-                let web = url.starts_with("http");
                 // Of the extension pages, only the popup's own ones (its settings, its dashboard).
                 let own = url.starts_with(&format!("chrome-extension://{}/", p.ext_id));
-                if allowed_nav(url) && (web || own) {
-                    let r = self.b.new_tab(
-                        web.then_some(url),
-                        Some(SessionMode::Existing),
-                        Some(&p.session_id),
-                        None,
-                        now_ms(),
-                    );
-                    if let (true, Ok(tab)) = (own, &r) {
-                        self.b.set_url(tab, url);
-                    }
-                    self.report(r);
-                    self.finish();
-                }
+                self.ext_open_for(&p.session_id, url, own, size);
             }
         }
     }

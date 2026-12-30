@@ -8,7 +8,7 @@ section 5 are carried here with their old numbers.
 
 | ID | Question | Recommendation (AI, not approved) | Blocks | Status |
 |---|---|---|---|---|
-| [OD-001](OD-001-public-session-isolation.md) | The 2026-12 master brief wants per-tab isolated sessions as a headline feature; CLAUDE.md product rule says public has none | Keep rule; offer isolated "containers" in public only after private window ships and memory per profile is measured | P2-4, P2-5, P3-5 | PROPOSED |
+| [OD-001](OD-001-public-session-isolation.md) | The 2026-12 master brief wants per-tab isolated sessions as a headline feature; CLAUDE.md product rule says public has none | Keep rule; offer isolated "containers" in public only after private window ships and memory per profile is measured | P2-4, P2-5, P3-5 | DECIDED 2026-12-30: option B, see OD-035 |
 | [OD-002](OD-002-platform-scope.md) | macOS/Linux in scope? (brief: yes; CLAUDE.md: Windows only) | Windows-only for v1; keep `browser.rs`/`model.rs` WebView-free so an adapter seam stays cheap | arch work | PROPOSED |
 | [OD-003](OD-003-developer-mode-shape.md) | Developer Mode defaults (old 5.1) and whether `flux-dev` folds into `flux` (old 5.8) | One public binary with runtime Developer Mode; keep `flux-dev` only for automation/MCP | P1-2b, P1-3, P2-x | Shape APPROVED by owner 2026-12-05 (single browser, Settings switch); defaults PROPOSED |
 | [OD-004](OD-004-signing-and-updates.md) | Code signing source, update channels, update host (old 5.6, 5.7) | Sign before any public release; signed manifest + signed installer, stable/beta channels; WebView2 updates stay with Evergreen | release, G-4, G-5 | PROPOSED |
@@ -42,6 +42,9 @@ section 5 are carried here with their old numbers.
 | [OD-032](OD-032-agent-scripts.md) | Scripts for agents: one tool runs a whole test in a hidden helper, each step an ordinary agent command | Owner chat 2026-12-29 (quoted in the record) | SCR-1..4 | APPROVED 2026-12-29 as a feature; security review before release |
 | [OD-033](OD-033-tools-for-agents-and-people.md) | Seven tools for people who build with AI agents | Owner chat 2026-12-30 (quoted in the record) | AIT-1..7 | APPROVED 2026-12-30 (owner chat); means chosen by the implementer |
 | [OD-034](OD-034-former-name-and-browser-round.md) | Former name removed (data moves at first start); API client, JSON view, interceptor export, DevTools Esc, tab switcher, pinned tools, accent and shades, user agents. Open: agent net list/get gating, tracker stand-ins, ENC-3 | Owner chat 2026-12-30 (quoted in the record) | R30-1..15, ENC-3 | APPROVED 2026-12-30 (owner chat) for the Decided list only; Open list not approved |
+| [OD-035](OD-035-isolated-tabs-in-normal-use.md) | Isolated tabs without Developer Mode: a switch in Settings, off by default. Open: which other tools | Owner chat 2026-12-30 (quoted in the record) | R30-17 | APPROVED 2026-12-30 (owner chat) for isolated tabs only |
+| [OD-036](OD-036-extension-windows-and-data.md) | Extension popups stay open during a file window; extensions get small windows of their own; an update keeps the data of an extension; release 0.2.6 | Owner chat 2026-12-30 (quoted in the record) | R30-22..24 | APPROVED 2026-12-30 (owner chat) |
+| [OD-037](OD-037-split-view.md) | Split view: several tabs at once, and tiles that show a cut-out of a live page. Plan for 0.3, answers Q11 | Owner asked for a plan, chat 2026-12-30 (quoted in the record) | SPLIT-1..7 | PROPOSED: three questions open |
 
 ## Doc conflicts (fix the lower-authority doc)
 
@@ -84,5 +87,5 @@ section 5 are carried here with their old numbers.
 | `docs/TAB_MANAGEMENT.md` lists Ctrl+Tab as next tab; the code has the tab switcher (`platform.rs` `flip_next`) | RESOLVED 2026-12-30: rows updated. The section heading still says "(planned)" while the keys are in the code. OPEN: the heading is for the owner to set (no status changed by docs) |
 | `docs/TAB_MANAGEMENT.md` says Ctrl+1..8 and Ctrl+9 = last tab; `platform.rs` maps Ctrl+1..9 through `TABS` | OPEN: not checked against `TABS`. Left as it was |
 | `docs/UI_DESIGN.md` says the dock defaults to bottom; `devtools_side` (the DevTools window side) defaults to right (`model.rs`) | OPEN: may be two different settings. Left as it was |
-| The root `README.md`, `CHANGELOG.md`, `site/` and `installer/flux.iss` still name the former product, and `apps/desktop/src/app/sessionio.rs` still writes the session file key `dotlane_session` (lines 178-179, 1167) | OPEN: outside the docs scope of this round. Session file key change needs its own decision (old session files must still open) |
+| Rows about the former name in `README.md`, `CHANGELOG.md`, `site/`, `installer/flux.iss` and session files | RESOLVED 2026-12-30: the owner had the former name removed everywhere (note in OD-034). Only decision records still quote it |
 | Registry rows R30-1..15 are set from the owner's chat list, not from the dependency order | OPEN: owner ruling needed (same question as the rows above, task-planning step 1) |

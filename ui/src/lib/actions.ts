@@ -3,7 +3,7 @@ import { copyText, send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
 import type { BarButton, ExtInfo, Group, Tab } from "./types";
 import { hint } from "./shortcuts";
-import { isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
+import { here, isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
 import { uaName } from "./uas";
 import { DNS_SERVERS, dnsName, okServer } from "./dns";
@@ -105,15 +105,22 @@ export const targetIds = (t: Tab) => (ui.selection.includes(t.id) ? [...ui.selec
 
 const ASLEEP = ["suspended", "unloaded", "frozen", "idle", "trimmed"];
 
-/** The same page again in a session of its own: no cookies or sign-ins from any other tab. */
-export const openIsolated = (t: Tab) => send({ cmd: "new_tab", mode: "isolated", url: t.url });
+/** A tab in a session of its own: no cookies or sign-ins from any other tab. A profile has one session for all its tabs. */
+export function newIsolated(url?: string) {
+  const open = () => send({ cmd: "new_tab", mode: "isolated", url });
+  if (here()) toast("Isolated tabs open among the main tabs, not in a profile.");
+  else if (feat("isolated_accounts")) open();
+  else toast("Isolated tabs are off.", "info", { label: "Turn on and open", run: () => { send({ cmd: "set_settings", settings: { isolated_tabs: true } }); open(); } });
+}
+/** The same page again in a session of its own. */
+export const openIsolated = (t: Tab) => newIsolated(t.url);
 
 /** The Developer Mode part of the tab menu: only what is switched on. */
 function devTabItems(t: Tab, ids: string[], sfx: string, web: boolean): MenuItem[] {
   const picked = app.s.tabs.filter((x) => ids.includes(x.id));
   const items: MenuItem[] = [
     ...(web && feat("isolated_accounts") ? [{ label: "New tab in this session", icon: "user", run: () => send({ cmd: "new_tab", mode: "existing", session_id: t.session_id, group_id: t.group_id ?? undefined }) },
-      { label: "Open page in a new isolated session", icon: "plus-session", run: () => openIsolated(t) }] : []),
+      { label: "Open page in a new isolated session", icon: "plus-session", run: () => openIsolated(t) }].slice(0, here() ? 1 : 2) : []),
     ...(feat("per_tab_ua") ? [{ label: "User agent…" + sfx, icon: "idcard", run: () => uaDialog(ids) },
       ...(picked.some((x) => x.user_agent) ? [{ label: "Clear user agent" + sfx, icon: "x", run: () => clearUa(ids) }] : [])] : []),
     ...(feat("per_tab_dns") ? [{ label: "DNS server" + sfx, icon: "server", sub: dnsItems(ids) }] : []),
@@ -149,6 +156,12 @@ export function dnsItems(ids: string[]): MenuItem[] {
       title: "DNS server for this tab", message: "The DNS-over-HTTPS address from your provider. The tab opens again with cookies and sign-ins of its own.",
       input: { value: own[0] ?? "", placeholder: "https://dns.example.com/dns-query" }, confirm: "Use",
       onOk: (v) => (okServer(v) ? setDns(ids, v) : toast("That is not a DNS-over-HTTPS address. It starts with https://", "error")) }) }];
+}
+
+/** A colour behind the icon of the site, for icons that are as dark or as light as the tab. */
+function plateItems(picked: Tab[], ids: string[]): MenuItem[] {
+  const row = (label: string, color: string | null): MenuItem => ({ label, swatch: color ?? undefined, checked: picked.every((t) => (t.icon_background ?? null) === color) || undefined, run: () => { send({ cmd: "tab_icon_background", ids, color }); ui.selection = []; } });
+  return [row("None", null), { sep: true }, row("White", "#ffffff"), row("Black", "#16181d"), ...PALETTE.map((c) => row(colourName(c), c))];
 }
 
 /** How long a tab may stay in the background before it is put to sleep. */
@@ -195,6 +208,7 @@ export function tabMenu(t: Tab): MenuItem[] {
     ...(app.s.settings.tab_mode === "dots" || pinned ? [] : [{ label: (bare ? "Show the title" : "Show icon only") + sfx, icon: "icononly", run: () => { send({ cmd: "icon_tabs", ids, icon_only: !bare }); ui.selection = []; } }]),
     { label: (muted ? "Unmute" : "Mute") + sfx, hint: many ? undefined : hint("mute"), icon: muted ? "speaker" : "muted", run: () => send({ cmd: "mute_tabs", ids, muted: !muted }) },
     ...(many ? [] : [{ label: "Rename…", icon: "edit", run: () => renameTabDialog(t) }]),
+    ...(picked.some((x) => x.favicon) ? [{ label: "Icon background" + sfx, icon: "paint", sub: plateItems(picked, ids) }] : []),
     { label: "Add to group", icon: "layers", sub: groupItems(ids, true).slice(0, -1) },
     ...(g ? [{ label: "Remove from group" + sfx, run: () => { send({ cmd: "assign_group", ids, group_id: null }); ui.selection = []; } }, { ...ungroupItem(g), label: `Ungroup “${g.name}”`, icon: undefined }] : []),
     { sep: true },
@@ -269,8 +283,8 @@ export function newTabModeItems(): MenuItem[] {
   return [
     { label: "New tab", icon: "plus", hint: hint("new_tab"), run: () => newTab() },
     ...(!isolated ? [] : [
-    { label: "New isolated tab", icon: "plus-session", run: () => send({ cmd: "new_tab", mode: "isolated" }) },
-    { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "shared", session_id: act.session_id }) },
+    ...(here() ? [] : [{ label: "New isolated tab", icon: "plus-session", hint: "Ctrl+Click", run: () => newIsolated() }]),
+    { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "existing", session_id: act.session_id }) },
     { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary && !isLocked(s)).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) }] as MenuItem[]),
     { label: "New private tab", icon: "private", hint: hint("new_temp"), run: () => send({ cmd: "new_tab", mode: "temporary" }) },
   ];

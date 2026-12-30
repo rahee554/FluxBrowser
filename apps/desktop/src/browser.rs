@@ -542,12 +542,14 @@ impl Browser {
                 _ => return Ok(p.id.clone()),
             }
         }
-        // Product rule: without Developer Mode every normal tab shares one profile (OD-001, option A).
+        // Product rule: without Developer Mode every normal tab shares one profile (OD-001). A tab is isolated only
+        // when the user asks for it, and only with the switch for it (OD-035).
         let accounts = self.settings.effective().isolated_accounts;
+        let dev = self.settings.developer_mode;
         let mode = mode.filter(|m| accounts || *m != SessionMode::Isolated);
         let mode = mode.unwrap_or(if session_id.is_some() {
             SessionMode::Existing
-        } else if !accounts || self.settings.default_session_mode == "shared" {
+        } else if !accounts || !dev || self.settings.default_session_mode == "shared" {
             SessionMode::Shared
         } else {
             SessionMode::Isolated
@@ -559,6 +561,11 @@ impl Browser {
                     .map(|s| s.id.clone())
                     .ok_or_else(|| "Unknown session".to_string())
             }
+            // An isolated tab in front does not make the next new tab isolated as well, also when the switch is off again.
+            SessionMode::Shared if !dev && session_id.is_none() => match self.main_session() {
+                Some(s) => Ok(s.id.clone()),
+                None => Ok(self.add_session("Session 1".into(), None, false, now)),
+            },
             SessionMode::Shared => {
                 let active = self
                     .active_tab_id
@@ -890,6 +897,7 @@ impl Browser {
             state: TabState::Unloaded,
             pinned: false,
             icon_only: false,
+            icon_background: None,
             can_go_back: false,
             can_go_forward: false,
             net_capture: false,
@@ -1064,6 +1072,7 @@ impl Browser {
                     nt.custom_title = t.custom_title;
                     nt.pinned = false;
                     nt.icon_only = t.icon_only;
+                    nt.icon_background = t.icon_background;
                     nt.emulation = t.emulation;
                 }
                 out.push(n);
@@ -1140,6 +1149,17 @@ impl Browser {
             t.icon_only = icon_only;
         }
         self.dirty = true;
+    }
+
+    pub fn icon_background(&mut self, ids: &[String], color: Option<&str>) -> R<()> {
+        if color.is_some_and(|c| !crate::model::valid_color(c)) {
+            return Err("invalid color".into());
+        }
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.icon_background = color.map(Into::into);
+        }
+        self.dirty = true;
+        Ok(())
     }
 
     pub fn rename_tab(&mut self, id: &str, title: Option<String>) {
@@ -1747,6 +1767,7 @@ impl Browser {
                 state: TabState::Unloaded,
                 pinned: t.pinned,
                 icon_only: t.icon_only,
+                icon_background: None,
                 can_go_back: false,
                 can_go_forward: false,
                 net_capture: false,
@@ -2529,6 +2550,49 @@ mod tests {
         let t4 = b.new_tab(None, None, None, None, 6).unwrap();
         let sid = b.tab(&t4).unwrap().session_id.clone();
         assert!(!b.session(&sid).unwrap().temporary);
+    }
+
+    #[test]
+    fn isolated_tabs_only_when_asked_for() {
+        use SessionMode::*;
+        let mut b = b();
+        b.settings.isolated_tabs = true;
+        b.settings.default_session_mode = "isolated".into(); // as stored by every older version
+        let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let main = b.profile_of(&t1);
+        let iso = b
+            .new_tab(Some("a.com"), Some(Isolated), None, None, 2)
+            .unwrap();
+        let iso2 = b
+            .new_tab(Some("a.com"), Some(Isolated), None, None, 3)
+            .unwrap();
+        assert_ne!(b.profile_of(&iso), main);
+        assert_ne!(b.profile_of(&iso), b.profile_of(&iso2));
+        // An isolated or a private tab is in front: a plain new tab is a main one all the same.
+        for front in [Isolated, Temporary] {
+            for mode in [None, Some(Shared)] {
+                b.new_tab(None, Some(front), None, None, 4).unwrap();
+                let t = b.new_tab(None, mode, None, None, 5).unwrap();
+                assert_eq!(b.profile_of(&t), main);
+            }
+        }
+        // "New tab in this session" names it.
+        let sid = b.tab(&iso).unwrap().session_id.clone();
+        b.activate(&iso, 6);
+        for mode in [Shared, Existing] {
+            let t = b.new_tab(None, Some(mode), Some(&sid), None, 7).unwrap();
+            assert_eq!(b.profile_of(&t), b.profile_of(&iso));
+        }
+        // Switched off: nothing new is isolated any more, whichever tab is in front.
+        b.settings.isolated_tabs = false;
+        let private = b.new_tab(None, Some(Temporary), None, None, 8).unwrap();
+        for front in [&t1, &iso, &private] {
+            for mode in [None, Some(Shared), Some(Isolated)] {
+                b.activate(front, 9);
+                let t = b.new_tab(None, mode, None, None, 9).unwrap();
+                assert_eq!(b.profile_of(&t), main);
+            }
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::Mutex;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -50,12 +51,20 @@ const CACHES: &[&str] = &[
 
 /// One thread at a time works on the folder.
 static WORK: Mutex<()> = Mutex::new(());
+/// Flux is closing: a folder that is still sealed stays so.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Before the last `seal_soon`. From here on `open_dir` refuses.
+pub fn closing() {
+    CLOSING.store(true, Ordering::SeqCst);
+}
 
 fn bad(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
 
 /// Opens what was sealed. Wiped from memory when dropped.
+#[derive(Clone)]
 pub struct Private(StaticSecret);
 
 impl Private {
@@ -361,10 +370,14 @@ const DIR: u8 = 1;
 const FILE: u8 = 2;
 const END: u8 = 0;
 
-fn pack(root: &Path, at: &Path, w: &mut impl Write) -> io::Result<()> {
+/// Stops with an error once `stop` is set.
+fn pack(root: &Path, at: &Path, w: &mut impl Write, stop: &AtomicBool) -> io::Result<()> {
     let mut all = fs::read_dir(at)?.collect::<io::Result<Vec<_>>>()?;
     all.sort_by_key(|e| e.file_name());
     for e in all {
+        if stop.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let (path, kind) = (e.path(), e.file_type()?);
         let name = e.file_name();
         let name = name.to_str().ok_or_else(|| bad("a file name"))?;
@@ -381,7 +394,7 @@ fn pack(root: &Path, at: &Path, w: &mut impl Write) -> io::Result<()> {
         if kind.is_dir() {
             if !CACHES.contains(&name) {
                 head(w, DIR)?;
-                pack(root, &path, w)?;
+                pack(root, &path, w, stop)?;
             }
         } else if kind.is_file() {
             let mut f = fs::File::open(&path)?;
@@ -398,7 +411,60 @@ fn pack(root: &Path, at: &Path, w: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// Threads that write what comes out of a vault. Windows confirms each file by itself, so one after another is slow.
+const HANDS: usize = 16;
+/// Files up to this size are handed to them whole; a larger one is written as it is read.
+const WHOLE: u64 = 1024 * 1024;
+
+/// A file on its way to the disk: still to be written, or written and only to be confirmed.
+enum Job {
+    Write(PathBuf, Vec<u8>),
+    Confirm(fs::File),
+}
+
+impl Job {
+    /// The vault is deleted after this: Windows may otherwise keep the names and lose the contents.
+    fn run(self) -> io::Result<()> {
+        let f = match self {
+            Job::Write(path, body) => {
+                let mut f = fs::File::create_new(path)?;
+                f.write_all(&body)?;
+                f
+            }
+            Job::Confirm(f) => f,
+        };
+        f.sync_all()
+    }
+}
+
+/// When this is `Ok`, every file is there and safely on disk.
 fn unpack(r: &mut impl Read, to: &Path) -> io::Result<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(2 * HANDS);
+    let rx = Mutex::new(rx);
+    let work = || {
+        let mut all = Ok(());
+        loop {
+            let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+            let Ok(job) = job else { return all };
+            // After an error it only empties the queue, so that the reader never waits for ever.
+            if all.is_ok() {
+                all = job.run();
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        let hands: Vec<_> = (0..HANDS).map(|_| s.spawn(work)).collect();
+        let mut all = unpack_to(r, to, &tx);
+        drop(tx);
+        for h in hands {
+            let done = h.join().unwrap_or_else(|_| Err(bad("a writer")));
+            all = all.and(done);
+        }
+        all
+    })
+}
+
+fn unpack_to(r: &mut impl Read, to: &Path, jobs: &SyncSender<Job>) -> io::Result<()> {
     loop {
         let mut kind = [0u8];
         r.read_exact(&mut kind)?;
@@ -429,12 +495,22 @@ fn unpack(r: &mut impl Read, to: &Path) -> io::Result<()> {
                 let mut len = [0u8; 8];
                 r.read_exact(&mut len)?;
                 let len = u64::from_le_bytes(len);
-                let mut f = fs::File::create_new(&path)?;
-                if io::copy(&mut r.take(len), &mut f)? != len {
+                let (got, job) = if len <= WHOLE {
+                    let mut body = Vec::with_capacity(len as usize);
+                    (
+                        r.take(len).read_to_end(&mut body)? as u64,
+                        Job::Write(path, body),
+                    )
+                } else {
+                    // In large pieces: `io::copy` takes the buffer of the writer.
+                    let mut f = BufWriter::with_capacity(CHUNK, fs::File::create_new(&path)?);
+                    let n = io::copy(&mut r.take(len), &mut f)?;
+                    (n, Job::Confirm(f.into_inner().map_err(|e| e.into_error())?))
+                };
+                if got != len {
                     return Err(bad("a file is cut off"));
                 }
-                // The vault is deleted after this: Windows may otherwise keep the names and lose the contents.
-                f.sync_all()?;
+                jobs.send(job).map_err(|_| bad("a writer"))?;
             }
             _ => return Err(bad("an entry")),
         }
@@ -508,7 +584,7 @@ pub fn closed(plain: &Path) -> bool {
 }
 
 /// Encrypt the folder. `Ok(false)` = somebody still uses it (a browser process that has not ended): try again.
-/// Nothing happens once `stop` is set: whoever sets it is about to open the folder.
+/// Once `stop` is set it gives up and leaves the folder as it was: whoever sets it is about to open the folder.
 pub fn seal_dir(plain: &Path, to: &Public, stop: &AtomicBool) -> io::Result<bool> {
     let _one = WORK.lock().unwrap_or_else(|e| e.into_inner());
     if stop.load(Ordering::SeqCst) {
@@ -526,7 +602,7 @@ pub fn seal_dir(plain: &Path, to: &Public, stop: &AtomicBool) -> io::Result<bool
     let write = || -> io::Result<()> {
         let out = BufWriter::new(fs::File::create(&p.tmp)?);
         let mut w = SealWriter::new(out, to)?;
-        pack(&p.sealing, &p.sealing, &mut w)?;
+        pack(&p.sealing, &p.sealing, &mut w, stop)?;
         w.write_all(&[END])?;
         let out = w.finish()?.into_inner().map_err(|e| e.into_error())?;
         out.sync_all()?;
@@ -537,6 +613,9 @@ pub fn seal_dir(plain: &Path, to: &Public, stop: &AtomicBool) -> io::Result<bool
         // Better readable than lost.
         let _ = fs::remove_file(&p.tmp);
         let _ = fs::rename(&p.sealing, &p.plain);
+        if stop.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         return Err(e);
     }
     fs::remove_dir_all(&p.sealing)?;
@@ -546,6 +625,9 @@ pub fn seal_dir(plain: &Path, to: &Public, stop: &AtomicBool) -> io::Result<bool
 /// Decrypt the folder. Waits for a `seal_dir` that is under way.
 pub fn open_dir(plain: &Path, private: &Private) -> io::Result<()> {
     let _one = WORK.lock().unwrap_or_else(|e| e.into_inner());
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err(bad("Flux is closing"));
+    }
     let p = Paths::of(plain);
     p.settle()?;
     if p.plain.exists() || !p.vault.exists() {
@@ -601,6 +683,51 @@ pub fn seal_soon(plain: &Path, to: &Public, stop: &AtomicBool, tries: u32) -> io
 mod tests {
     use super::*;
 
+    /// The time to open a folder like a used profile: `cargo test --release -p flux --bins opening_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn opening_time() {
+        let root = std::env::temp_dir().join(format!("flux-vault-time-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let plain = root.join("secret-x");
+        fs::create_dir_all(&plain).unwrap();
+        // 996 files, 183 MB: 698 small ones, 260 of 100 to 200 KB, 38 large ones.
+        for i in 0..996usize {
+            let d = plain.join(format!("d{}", i % 60));
+            fs::create_dir_all(&d).unwrap();
+            let n = match i {
+                0..698 => 500 + (i * 37) % 15_000,
+                698..958 => 100_000 + (i * 911) % 100_000,
+                _ => 3_600_000,
+            };
+            fs::write(d.join(format!("f{i}")), vec![(i % 251) as u8; n]).unwrap();
+        }
+        let key = Private::new();
+        let to = PublicKey::from(&key.0).to_bytes();
+        let t = std::time::Instant::now();
+        let r = Record::wrap(&key, "1234", true).unwrap();
+        println!("make record {:?}", t.elapsed());
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            assert!(super::seal_dir(&plain, &to, &AtomicBool::new(false)).unwrap());
+            let sealed = t.elapsed();
+            let t = std::time::Instant::now();
+            assert!(r.open("1234").unwrap().is_some());
+            let pin = t.elapsed();
+            let v = fs::read(Paths::of(&plain).vault).unwrap();
+            let t = std::time::Instant::now();
+            io::copy(&mut OpenReader::new(&v[..], &key).unwrap(), &mut io::sink()).unwrap();
+            let decrypt = t.elapsed();
+            let t = std::time::Instant::now();
+            open_dir(&plain, &key).unwrap();
+            println!(
+                "seal {sealed:?} | check the PIN {pin:?} | decrypt alone {decrypt:?} | open {:?}",
+                t.elapsed()
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     fn seal_dir(d: &Path, p: &Public) -> io::Result<bool> {
         super::seal_dir(d, p, &AtomicBool::new(false))
     }
@@ -612,6 +739,24 @@ mod tests {
         assert!(!super::seal_dir(&d, &p, &AtomicBool::new(true)).unwrap());
         assert!(!seal_soon(&d, &p, &AtomicBool::new(true), 9).unwrap());
         assert!(exposed(&d) && !closed(&d));
+        // Also when it has begun: unlocking must not wait for the rest.
+        let r = pack(&d, &d, &mut io::sink(), &AtomicBool::new(true));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let stop = AtomicBool::new(false);
+        for i in 0..200 {
+            fs::write(d.join(format!("n{i}")), vec![7u8; 50_000]).unwrap();
+        }
+        std::thread::scope(|s| {
+            let t = s.spawn(|| super::seal_dir(&d, &p, &stop));
+            while !Paths::of(&d).sealing.exists() && !t.is_finished() {
+                std::thread::yield_now();
+            }
+            stop.store(true, Ordering::SeqCst);
+            assert!(!t.join().unwrap().unwrap());
+        });
+        assert!(exposed(&d) && !closed(&d) && !Paths::of(&d).tmp.exists());
+        assert_eq!(cookies(&d).as_deref(), Some("MARKER-session-cookie"));
+        assert!(d.join("n199").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

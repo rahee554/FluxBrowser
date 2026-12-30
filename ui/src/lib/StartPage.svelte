@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { app, activeTab, hostOf, newTab, sessionOf } from "./store.svelte";
+  import { app, activeTab, hostOf, isolatedOf, newTab, sessionOf } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import { openMenu, ui } from "./ui.svelte";
   import { hint } from "./shortcuts";
@@ -16,6 +16,7 @@
   const priv = $derived(!!tab && !!sessionOf(app.s, tab.session_id)?.temporary);
   // The secret profile keeps nothing either, and what the main tabs visited is not shown in it.
   const sec = $derived(tab ? secretOf(sessionOf(app.s, tab.session_id)) && sessionOf(app.s, tab.session_id) : undefined);
+  const iso = $derived(tab ? isolatedOf(tab) : undefined);
   const go = (url: string) => (tab ? send({ cmd: "navigate", id: tab.id, url }) : newTab(url));
   let q = $state("");
   const search = () => { const v = q.trim(); if (v) { q = ""; go(v); } };
@@ -80,6 +81,8 @@
       <p class="muted">Pages you open here are not saved in your history. Cookies and site data are deleted when you close the tab.</p>
     {:else if sec}<span class="pi" style:color={sec.color}><Icon name="lock" size={44} /></span><h1>{sec.name}</h1>
       <p class="muted">What you open here stays out of your history. {hint("lock_profile")} locks these tabs at once.</p>
+    {:else if iso}<span class="pi" style:color={iso.color}><Icon name="isolated" size={44} /></span><h1>Isolated tab</h1>
+      <p class="muted">{iso.name} has its own cookies and sign-ins. Your other tabs do not see them.</p>
     {:else if show.clock}<div class="clock"><time>{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time><span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</span></div>
     {:else}{#key tab?.id}<Logo size={64} play word />{/key}{/if}
     {#if show.search || priv || sec}<form class="sbox" onsubmit={(e) => { e.preventDefault(); search(); }}>

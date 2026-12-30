@@ -9,7 +9,7 @@ export type CookieFormat = "netscape" | "json";
 export interface Tab {
   id: string; workspace_id: string; group_id: string | null; session_id: string;
   url: string; title: string; custom_title: string | null; favicon: string | null;
-  state: TabState; pinned: boolean; /** Drawn as its icon alone, where it stands. */ icon_only?: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
+  state: TabState; pinned: boolean; /** Drawn as its icon alone, where it stands. */ icon_only?: boolean; /** "#rrggbb" behind its icon. */ icon_background?: string | null; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
   zoom?: number | null;
   /** The request interceptor is on: how many requests wait. */ net_held?: number | null;
   /** User agent set for this tab alone. */ user_agent?: string | null;
@@ -62,6 +62,7 @@ export interface Settings {
   dns_server?: string | null;      // DNS-over-HTTPS address; null = as Windows says (after a restart)
   devtools_side?: DevtoolsSide;    // where the DevTools of a tab open (default "right")
   devtools_esc?: boolean;          // Esc closes the DevTools that have the keyboard (default on)
+  isolated_tabs?: boolean;         // isolated tabs without Developer Mode (default off)
   auto_update?: boolean;           // look for new versions of Flux and fetch them (default on)
   show_bookmarks_bar?: boolean;   // Bookmarks bar under the address bar (default on; Ctrl+Shift+B)
 }
@@ -247,6 +248,7 @@ export type Cmd =
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
   | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean }
+  | { cmd: "tab_icon_background"; ids: string[]; color: string | null }
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }

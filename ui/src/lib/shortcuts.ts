@@ -56,7 +56,7 @@ function zoom(id: string, step: -1 | 0 | 1) { send({ cmd: "page_zoom", id, step 
 export const SHORTCUTS: Shortcut[] = [
   { id: "new_tab", label: "New tab", group: "Tabs", keys: ["Ctrl+T", "Ctrl+N"], run: () => newTab() },
   { id: "new_temp", label: "New private tab", group: "Tabs", keys: ["Ctrl+Shift+N"], run: () => send({ cmd: "new_tab", mode: "temporary" }) },
-  { id: "new_same", label: "New tab in the same session", group: "Tabs", dev: "isolated_accounts", keys: ["Ctrl+Shift+S"], run: () => { const t = act(); if (t) send({ cmd: "new_tab", mode: "shared", session_id: t.session_id }); else newTab(); } },
+  { id: "new_same", label: "New tab in the same session", group: "Tabs", dev: "isolated_accounts", keys: ["Ctrl+Shift+S"], run: () => { const t = act(); if (t) send({ cmd: "new_tab", mode: "existing", session_id: t.session_id }); else newTab(); } },
   { id: "close_tab", label: "Close tab", group: "Tabs", keys: ["Ctrl+W", "Ctrl+F4"], run: withTab((id) => closeWithUndo([id])) },
   { id: "reopen_closed", label: "Reopen closed tab", group: "Tabs", keys: ["Ctrl+Shift+T"], run: () => send({ cmd: "reopen_closed" }) },
   { id: "next_tab", label: "Next tab", group: "Tabs", keys: ["Ctrl+PageDown"], run: () => step(1) },

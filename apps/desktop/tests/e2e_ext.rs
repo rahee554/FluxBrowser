@@ -4,6 +4,7 @@
 //! `unpacked_extension_lifecycle`: loads tests/fixtures/ext/test-ext (content script + MV3 service worker +
 //! action popup + options page), checks it in two accounts, per-account and global disable, the popup view,
 //! the options tab and removal.
+//! `update_keeps_data_and_windows_are_windows`: two versions of a made-up package, and a window of its own.
 //! `store_ubo_lite_and_dark_reader` needs internet (Chrome Web Store); it only reports what works.
 use serde_json::{json, Value};
 use std::{
@@ -85,8 +86,16 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     }
 }
 
-/// Collects the request line of every HTTP request to 127.0.0.1:8799 (extension beacons).
+/// Collects the request line of every HTTP request to 127.0.0.1:8799 (extension beacons). One for all tests of this
+/// program; each begins with an empty list.
 fn beacon_server() -> Arc<Mutex<Vec<String>>> {
+    static ONE: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+    let hits = ONE.get_or_init(listen).clone();
+    hits.lock().unwrap().clear();
+    hits
+}
+
+fn listen() -> Arc<Mutex<Vec<String>>> {
     let hits = Arc::new(Mutex::new(vec![]));
     let l = TcpListener::bind(BEACON).expect("bind beacon port 8799");
     let h = hits.clone();
@@ -285,6 +294,85 @@ fn probe_ads(api: &mut Api, tab: &str) -> Vec<String> {
         serde_json::to_string(&AD_URLS).unwrap()
     );
     serde_json::from_value(api.eval(tab, &js)).unwrap_or_default()
+}
+
+/// Public half of a throw-away key, so that both versions of the package get the same id.
+const PACKAGE_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA81n4KgP3tKwb8Zjm1zCBDMZQGm0Feqgc7cJBGhPSx7Q8hgm/CUfG81VcosjW+mL08XSxL3dtu8qQX3CdUeF9zE/NDi7O1W2kvFdF4Pzioh2kPYflkDExGoo/DViRCDTElmHQGJJhATEV9vwBdn7Zpfw61iZGSUJ2ZWysG85mddmmF7B4n0Mj50VY1hVVQ8+xINCvMiJ2fI6KFi5nazRQRsXE2TY6J7pgbDS8xn3bkm6yfvzrFh2Y3Rshjzc9DqhnSKOIR9ykFRoxwngSxSHAMhD2QWNsi4xlS0IR3ufto9otRXJmrQsGYohO0AaEFqIMYiNM2JVjwjYeq0NPG1ECEQIDAQAB";
+
+/// A package with a worker that reports what it had saved, then opens a window of its own and closes it.
+fn package(dir: &Path, version: &str) -> PathBuf {
+    let manifest = json!({"manifest_version":3,"name":"Flux Window Test","version":version,"key":PACKAGE_KEY,
+        "permissions":["storage","tabs"],"host_permissions":["http://127.0.0.1/*"],
+        "action":{"default_popup":"w.html"},"background":{"service_worker":"sw.js"}});
+    let sw = r#"const say=q=>fetch('http://127.0.0.1:8799/?'+q).catch(()=>{});
+(async()=>{const v=chrome.runtime.getManifest().version,{kept}=await chrome.storage.local.get('kept');
+await say('had='+(kept||'none')+'&v='+v);await chrome.storage.local.set({kept:v});})();
+chrome.runtime.onMessage.addListener(m=>{if(m!=='open')return;(async()=>{
+const w=await chrome.windows.create({url:'w.html?own=1#/lock',type:'popup',width:380,height:500});
+await say('type='+w.type);await new Promise(k=>setTimeout(k,2500));
+const t=await chrome.tabs.query({url:chrome.runtime.getURL('w.html')+'*'});await say('found='+t.length);
+await chrome.windows.remove(t[0].windowId)})()});"#;
+    let page = "<!doctype html><title>Something else</title><script src=w.js></script>";
+    let js = r#"if(location.search)fetch('http://127.0.0.1:8799/?size='+innerWidth+'x'+innerHeight+'&at='+encodeURIComponent(location.search+location.hash));
+else chrome.runtime.sendMessage('open')"#;
+    let path = dir.join(format!("package-{version}.zip"));
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (name, text) in [
+        ("manifest.json", manifest.to_string().as_str()),
+        ("sw.js", sw),
+        ("w.html", page),
+        ("w.js", js),
+    ] {
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(text.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    path
+}
+
+/// A window on screen with this title.
+fn on_screen(title: &str) -> bool {
+    let t = windows::core::HSTRING::from(title);
+    // SAFETY: looks for a window by its title; the string lives through the call.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(None, &t) }.is_ok()
+}
+
+/// An update keeps what an extension has saved (it used to delete all of it), and an extension that asks for a small
+/// window gets one, not a tab, and can close it.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn update_keeps_data_and_windows_are_windows() {
+    let beacons = beacon_server();
+    let (_g, mut api, dir) = start("window");
+    api.call(json!({"cmd":"new_tab","url":format!("{FIX}/index.html"),"mode":"shared"}));
+    let heard = |what: &str| beacons.lock().unwrap().iter().any(|l| l.contains(what));
+    let mut id = String::new();
+    for (version, had) in [("1.0", "had=none&v=1.0"), ("1.1", "had=1.0&v=1.1")] {
+        let file = package(&dir, version);
+        api.call(json!({"cmd":"ext_install_file","path":file.to_str().unwrap()}));
+        id = confirm(&mut api, "Flux Window", 20);
+        wait_for(had, 30, || heard(had));
+    }
+    let tabs = api.state()["tabs"].as_array().unwrap().len();
+    // What an extension opens right after it was added again is taken for a welcome page and not shown.
+    sleep(Duration::from_secs(16));
+    // Its popup asks the worker.
+    api.call(json!({"cmd":"ext_popup","id":id,"x":900,"y":90}));
+    wait_for("the window", 20, || on_screen("Flux Window Test"));
+    wait_for("its page, at its size and without our marks", 10, || {
+        heard("size=380x500&at=%3Fown%3D1%23%2Flock ")
+    });
+    wait_for("type", 10, || heard("type=popup"));
+    wait_for("it finds its own window", 10, || heard("found=1"));
+    wait_for("closed by the extension", 10, || {
+        !on_screen("Flux Window Test")
+    });
+    assert_eq!(
+        api.state()["tabs"].as_array().unwrap().len(),
+        tabs,
+        "a tab opened"
+    );
 }
 
 #[test]

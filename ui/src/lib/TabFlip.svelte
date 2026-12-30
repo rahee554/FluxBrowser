@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { app, groupOf, sessionOf, tabTitle } from "./store.svelte";
+  import { app, groupOf, iconPlate, isolatedOf, tabTitle } from "./store.svelte";
   import { ui } from "./ui.svelte";
   import { cutout, modal } from "./ipc.svelte";
   import { flipDone, flipOff, flipTo } from "./flip";
   import { shotOf } from "./shots.svelte";
-  import { feat } from "./edition";
   import type { Tab } from "./types";
   import Icon from "./Icon.svelte";
 
@@ -32,15 +31,15 @@
       <div class="grid" bind:this={grid} role="listbox" aria-label="Tabs" style:--n={Math.min(tabs.length, tabs.length <= 4 ? 4 : 5)}>
         {#each tabs as t, i (t.id)}
           {@const pic = shotOf(t)}
-          {@const mark = groupOf(app.s, t.group_id)?.color ?? (feat("isolated_accounts") ? sessionOf(app.s, t.session_id)?.color : null)}
+          {@const mark = groupOf(app.s, t.group_id)?.color ?? null}
           <button role="option" aria-selected={i === f.at} tabindex={i === f.at ? 0 : -1} title={t.locked ? "Locked" : tabTitle(t)} onclick={() => { flipTo(i); flipDone(); }}>
             <span class="pic">
               {#if pic}<img src={pic} alt="" draggable="false" />
               {:else if t.locked}<Icon name="lock" size={26} />
-              {:else if t.favicon}<img class="ico" src={t.favicon} alt="" draggable="false" />
+              {:else if t.favicon}<img class="ico" src={t.favicon} alt="" draggable="false" style={iconPlate(t)} />
               {:else}<Icon name="globe" size={26} />{/if}
             </span>
-            <span class="ln">{#if t.favicon && pic}<img src={t.favicon} alt="" width="14" height="14" />{/if}<span class="truncate">{t.locked ? "Locked" : tabTitle(t)}</span>{#if mark}<i style:background={mark}></i>{/if}</span>
+            <span class="ln">{#if t.favicon && pic}<img src={t.favicon} alt="" width="14" height="14" style={iconPlate(t)} />{/if}<span class="truncate">{t.locked ? "Locked" : tabTitle(t)}</span>{#if isolatedOf(t)}<span class="iso" role="img" aria-label="Isolated tab" style:color={isolatedOf(t)!.color}><Icon name="isolated" size={13} /></span>{/if}{#if mark}<i style:background={mark}></i>{/if}</span>
           </button>
         {/each}
       </div>
@@ -52,16 +51,19 @@
 <style>
   .scrim { z-index: 110; place-items: center; }
   .box { max-width: calc(100vw - 48px); max-height: calc(100vh - 96px); display: flex; flex-direction: column; border-radius: calc(var(--radius) + 6px); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, 196px); width: min(calc(var(--n) * 204px + 16px), calc(100vw - 50px)); gap: 8px; padding: 12px 12px 4px; overflow: auto; }
-  button { display: grid; gap: 7px; min-width: 0; padding: 6px 6px 7px; border-radius: calc(var(--radius) + 2px); text-align: left; color: var(--text-muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); width: min(calc(var(--n) * 204px + 16px), calc(100vw - 50px)); gap: 8px; padding: 12px 12px 4px; overflow: hidden auto; }
+  /* minmax(0, …): a wide picture or a long title must not make the card wider than its place. */
+  button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; padding: 6px 6px 7px; border-radius: calc(var(--radius) + 2px); text-align: left; color: var(--text-muted); }
   button:hover { background: var(--surface-2); color: var(--text); }
   button[aria-selected="true"] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
   button:focus-visible:not([aria-selected="true"]) { box-shadow: none; }
-  .pic { display: grid; place-items: center; height: 104px; overflow: hidden; border-radius: var(--radius); background: var(--surface-2); color: var(--text-faint); }
+  .pic { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; height: 104px; overflow: hidden; border-radius: var(--radius); background: var(--surface-2); color: var(--text-faint); }
   .pic img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
   .pic .ico { width: 32px; height: 32px; }
-  .ln { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 0 2px; }
+  .ln { display: flex; min-width: 0; align-items: center; gap: 7px; font-size: 12.5px; padding: 0 2px; }
   .ln img { border-radius: 3px; flex: none; }
+  .iso { display: grid; flex: none; margin-left: auto; }
   .ln i { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; }
+  .ln .iso + i { margin-left: 0; }
   p { margin: 0; padding: 6px 18px 11px; font-size: 12px; color: var(--text-muted); text-align: center; min-height: 34px; }
 </style>

@@ -9,6 +9,7 @@ use crate::webviews::own_dir;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc};
+use tao::platform::windows::WindowExtWindows;
 
 const AUTH: &str = "secret_auth";
 const FAILS: &str = "secret_fails";
@@ -190,6 +191,8 @@ pub struct Lock {
     sealed: bool,
     /// Encrypting failed: not again before this.
     retry: Option<Instant>,
+    /// Threads that decrypt the folder. The profile is unlocked meanwhile, and its pages wait.
+    opening: u8,
 }
 
 /// What is left to do when all browser processes have ended.
@@ -198,6 +201,7 @@ pub struct LastSeal(PathBuf, Public);
 impl LastSeal {
     pub fn run(self) {
         let t = Instant::now();
+        vault::closing();
         match vault::seal_soon(&self.0, &self.1, &AtomicBool::new(false), 10) {
             Ok(true) => tracing::info!("secret profile encrypted in {:?}", t.elapsed()),
             Ok(false) => {
@@ -445,17 +449,22 @@ impl App {
         let root = self.views.data_dir.parent();
         let windows = !root.is_some_and(crate::is_portable_data);
         std::thread::spawn(move || {
-            let mut answer = check(auth, old, new, windows);
-            if let (Answer::Right(key, _), Some(dir)) = (&answer, &folder) {
-                if let Some(s) = &sealing {
-                    s.store(true, Ordering::SeqCst);
-                }
-                if let Err(e) = vault::open_dir(dir, key) {
-                    tracing::error!("the secret profile could not be decrypted: {e}");
-                    answer = Answer::Failed(format!("Its files could not be decrypted: {e}"));
-                }
+            let answer = check(auth, old, new, windows);
+            let open = match (&answer, folder) {
+                (Answer::Right(key, _), Some(dir)) => Some((key.clone(), dir)),
+                _ => None,
+            };
+            if let (Some(s), true) = (&sealing, open.is_some()) {
+                s.store(true, Ordering::SeqCst);
             }
+            // The answer first: only the pages have to wait for the files.
             let _ = px.send_event(Ev::Password(Box::new(Checked { then, answer })));
+            if let Some((key, dir)) = open {
+                let t = Instant::now();
+                let r = vault::open_dir(&dir, &key).map_err(|e| e.to_string());
+                tracing::info!("secret profile decrypted: {}, {:?}", r.is_ok(), t.elapsed());
+                let _ = px.send_event(Ev::Vault(VaultDone::Opened(r)));
+            }
         });
     }
 
@@ -526,6 +535,8 @@ impl App {
                 }
             }
             Then::Unlock { open } => {
+                self.lock.opening += 1; // until `VaultDone::Opened`
+                self.views.opening = true;
                 open_texts(&mut self.b, &key);
                 self.login_secret_opened(key);
                 self.b.unlock_secret(now);
@@ -566,6 +577,11 @@ impl App {
             return;
         }
         tracing::info!("secret profile locked");
+        // A tab of it among the main tabs stays in front and asks for the PIN: that is where typing goes.
+        let front = self.b.active_tab_id.as_deref();
+        if front.is_some_and(|t| self.b.tab_locked(t)) && platform::in_front(self.win.hwnd()) {
+            let _ = self.chrome.focus();
+        }
         for id in &ids {
             self.devtools_close(id);
             self.net_forget_tab(id);
@@ -602,10 +618,10 @@ impl App {
             return;
         };
         let front = self.b.active_tab_id.as_deref();
-        use tao::platform::windows::WindowExtWindows;
         // Not `self.focused`: tao calls the window unfocused while a page in it has the keyboard.
-        let in_front =
-            platform::in_front(self.win.hwnd()) && front.is_some_and(|t| self.is_secret(t));
+        let main = platform::in_front(self.win.hwnd()) && front.is_some_and(|t| self.is_secret(t));
+        let secret = self.b.secret().map(|s| s.id.as_str());
+        let in_front = main || secret.is_some_and(|s| self.ext_window_in_front(s));
         let limit = Duration::from_secs(u64::from(min) * 60);
         let since = self.lock.used.map_or(limit, |t| t.elapsed());
         if in_front && platform::idle_time() < Duration::from_secs(10) {
@@ -661,7 +677,8 @@ impl App {
     /// Encrypt what lies open although the profile is locked and nothing of it runs: after locking, after the last
     /// page that was kept for its notifications, and after a crash. From `finish` and `tick`.
     pub(super) fn vault_tick(&mut self) {
-        if self.lock.sealed || self.lock.busy || self.lock.sealing.is_some() {
+        let busy = self.lock.busy || self.lock.opening > 0;
+        if self.lock.sealed || busy || self.lock.sealing.is_some() {
             return;
         }
         if self.lock.retry.is_some_and(|t| Instant::now() < t) {
@@ -706,6 +723,19 @@ impl App {
     pub(super) fn vault_done(&mut self, d: VaultDone) {
         match d {
             VaultDone::Removed => self.store.kv_del(TRASH),
+            VaultDone::Opened(r) => {
+                self.lock.opening = self.lock.opening.saturating_sub(1);
+                self.views.opening = self.lock.opening > 0;
+                if let Err(e) = r {
+                    tracing::error!("the secret profile could not be decrypted: {e}");
+                    self.secret_lock();
+                    self.toast(
+                        "error",
+                        &format!("The secret profile is locked again: its files could not be decrypted ({e})"),
+                    );
+                }
+                self.finish();
+            }
             // From a thread that was stopped just as it finished.
             VaultDone::Sealed(_) if self.lock.sealing.is_none() => {}
             VaultDone::Sealed(ok) => {
@@ -743,6 +773,7 @@ impl App {
 /// What a thread of the vault has to say.
 pub enum VaultDone {
     Sealed(bool),
+    Opened(Result<(), String>),
     Removed,
 }
 

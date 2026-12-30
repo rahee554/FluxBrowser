@@ -230,6 +230,11 @@ pub enum Cmd {
         ids: Vec<String>,
         icon_only: bool,
     },
+    /// A colour behind the icons of these tabs, for an icon that is dark on dark; null = none.
+    TabIconBackground {
+        ids: Vec<String>,
+        color: Option<String>,
+    },
     RenameTab {
         id: String,
         title: Option<String>,

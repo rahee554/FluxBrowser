@@ -9,6 +9,9 @@ use windows::core::{HSTRING, PCWSTR};
 use windows_core::Interface;
 use wry::{WebView, WebViewExtWindows};
 
+/// In place of the version an account has: take that out first, with all it saved (`super::keeps_data`).
+pub const AFRESH: &str = "afresh";
+
 /// What one profile should have.
 #[derive(Clone, Debug)]
 pub struct Want {
@@ -80,8 +83,8 @@ fn plain(p: &std::path::Path) -> String {
     p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
 }
 
-/// Bring this view's profile in line with `wants`: remove extensions that are unwanted or whose installed
-/// version differs from `applied` (id -> version), flip enabled state, add the missing ones.
+/// Bring this view's profile in line with `wants`: remove extensions that are unwanted, flip enabled state, add the
+/// missing ones and those whose installed version differs from `applied` (id -> version).
 /// `done` always runs, on the UI thread; None = the profile could not be synced.
 pub fn sync_profile(
     view: &WebView,
@@ -102,7 +105,24 @@ pub fn sync_profile(
         // alive for the callback. `n` is a local out-parameter that Count writes to.
         unsafe { list.Count(&mut n)? };
         let mut kept: Vec<(String, String)> = vec![];
+        let mut over: Vec<String> = vec![];
         let mut ops: Vec<Op> = vec![];
+        // Could not be removed: nothing is put over them, and the next sync tries again.
+        let stuck = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+        // SAFETY: each closure owns `ext` (AddRef'd) and runs once on the UI thread. Enable() takes the handler by
+        // reference and WebView2 keeps its own reference until completion.
+        let switch = |ext: ICoreWebView2BrowserExtension, en: bool| -> Op {
+            Box::new(move |tick| unsafe {
+                let t = tick.clone();
+                let h = BrowserExtensionEnableCompletedHandler::create(Box::new(move |_| {
+                    t();
+                    Ok(())
+                }));
+                if ext.Enable(en, &h).is_err() {
+                    tick();
+                }
+            })
+        };
         for i in 0..n {
             // SAFETY: `i` is below the Count() result read above, so the index is in range. The returned
             // interface is owned (AddRef'd) and only used within this iteration.
@@ -125,33 +145,38 @@ pub fn sync_profile(
             if want.is_none() && ours.is_none() {
                 continue;
             }
-            if !same {
+            if !same && want.is_some() && ours.is_none_or(|v| v != AFRESH) {
+                // An update goes over the version that is there (phase 2). Removing that first would delete all that the
+                // extension has saved: its settings and its sign-in.
+                over.push(id);
+                // Off counts for the old version too, should the new one fail.
+                if let Some(w) = want.filter(|w| on != Some(w.enabled)) {
+                    ops.push(switch(ext, w.enabled));
+                }
+            } else if !same {
+                let (stuck, was) = (stuck.clone(), (id, ours.cloned().unwrap_or_default()));
                 // SAFETY: the closure owns `ext` (AddRef'd) and runs once on the UI thread. Remove() takes the
                 // handler by reference and WebView2 holds its own reference to it until completion.
                 ops.push(Box::new(move |tick| unsafe {
+                    let (t, s, w) = (tick.clone(), stuck.clone(), was.clone());
                     let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
                         if let Err(e) = r {
                             tracing::warn!("extension remove failed: {e}");
+                            s.borrow_mut().push(w);
                         }
-                        tick();
+                        t();
                         Ok(())
                     }));
-                    let _ = ext.Remove(&h);
+                    if let Err(e) = ext.Remove(&h) {
+                        tracing::warn!("extension remove call failed: {e}");
+                        stuck.borrow_mut().push(was);
+                        tick();
+                    }
                 }));
             } else if let Some(w) = want {
                 kept.push((id, w.version.clone()));
                 if on != Some(w.enabled) {
-                    let en = w.enabled;
-                    // SAFETY: the closure owns `ext` (AddRef'd) and runs once on the UI thread. Enable() takes the
-                    // handler by reference and WebView2 keeps its own reference until completion.
-                    ops.push(Box::new(move |tick| unsafe {
-                        let h =
-                            BrowserExtensionEnableCompletedHandler::create(Box::new(move |_| {
-                                tick();
-                                Ok(())
-                            }));
-                        let _ = ext.Enable(en, &h);
-                    }));
+                    ops.push(switch(ext, w.enabled));
                 }
             }
         }
@@ -170,8 +195,11 @@ pub fn sync_profile(
         let had_adds = !adds.is_empty();
         let result = Rc::new(RefCell::new(kept));
         let r2 = result.clone();
-        // Phase 2: add what is missing (after removals, so an update can reuse the id).
+        // Phase 2: add what is missing, and new versions over old ones.
         let phase2 = move || {
+            let mut adds = adds;
+            adds.retain(|w| !stuck.borrow().iter().any(|(id, _)| *id == w.id));
+            r2.borrow_mut().append(&mut stuck.borrow_mut());
             let r3 = r2.clone();
             let fin = join(adds.len(), move || {
                 after_adds(r3.take(), had_adds);
@@ -179,6 +207,7 @@ pub fn sync_profile(
             for w in adds {
                 let (r4, fin, fin_err) = (result.clone(), fin.clone(), fin.clone());
                 let (id, ver, en) = (w.id.clone(), w.version.clone(), w.enabled);
+                let had = over.contains(&w.id);
                 let h =
                     ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, ext| {
                         match (hr, ext) {
@@ -194,18 +223,23 @@ pub fn sync_profile(
                                     );
                                 }
                                 r4.borrow_mut().push((id, ver));
-                                if !en {
-                                    let h = BrowserExtensionEnableCompletedHandler::create(
-                                        Box::new(|_| Ok(())),
-                                    );
-                                    // SAFETY: `ext` is valid within this callback. `h` is a local handler that
-                                    // WebView2 references for the duration of the call.
-                                    if let Err(e) = unsafe { ext.Enable(false, &h) } {
-                                        tracing::warn!("extension disable failed: {e}");
-                                    }
+                                // One that was off before an update may have stayed off.
+                                let h = BrowserExtensionEnableCompletedHandler::create(Box::new(
+                                    |_| Ok(()),
+                                ));
+                                // SAFETY: `ext` is valid within this callback. `h` is a local handler that
+                                // WebView2 references for the duration of the call.
+                                if let Err(e) = unsafe { ext.Enable(en, &h) } {
+                                    tracing::warn!("extension on/off failed: {e}");
                                 }
                             }
-                            (hr, _) => tracing::warn!("AddBrowserExtension({id}) failed: {hr:?}"),
+                            (hr, _) => {
+                                tracing::warn!("AddBrowserExtension({id}) failed: {hr:?}");
+                                // The old version is still there: no version, so that the next sync tries again.
+                                if had {
+                                    r4.borrow_mut().push((id, String::new()));
+                                }
+                            }
                         }
                         fin();
                         Ok(())
@@ -215,6 +249,9 @@ pub fn sync_profile(
                 if let Err(e) = unsafe { p7.AddBrowserExtension(&HSTRING::from(plain(&w.dir)), &h) }
                 {
                     tracing::warn!("AddBrowserExtension call failed: {e}");
+                    if had {
+                        result.borrow_mut().push((w.id.clone(), String::new()));
+                    }
                     fin_err();
                 }
             }
@@ -284,6 +321,44 @@ pub fn hook_popup(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_
         )?;
     }
     Ok(())
+}
+
+/// `window.close()`, or the extension closing the window or its tab: the view would stay, empty.
+pub fn hook_window(view: &WebView, n: u64, proxy: EventLoopProxy<Ev>) -> windows_core::Result<()> {
+    let mut token = 0i64;
+    let p = proxy.clone();
+    crate::platform::hook_ext_pages(&view.webview(), move |url, size| {
+        let _ = p.send_event(Ev::Ext(ExtEv::OwnPage(n, url, size)));
+    });
+    let p = proxy.clone();
+    let h = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        let _ = p.send_event(Ev::Ext(ExtEv::WindowClose(n)));
+        Ok(())
+    }));
+    let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(a) = args else { return Ok(()) };
+        let (mut k, mut vk) = (COREWEBVIEW2_KEY_EVENT_KIND(0), 0u32);
+        // SAFETY: live arguments of this call and local out-parameters; GetKeyState only reads.
+        let ctrl = unsafe {
+            a.KeyEventKind(&mut k)?;
+            a.VirtualKey(&mut vk)?;
+            windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0
+        };
+        // Ctrl+W
+        if ctrl && vk == 0x57 && k == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+            // SAFETY: as above.
+            unsafe { a.SetHandled(true)? };
+            let _ = proxy.send_event(Ev::Ext(ExtEv::WindowClose(n)));
+        }
+        Ok(())
+    }));
+    // SAFETY: the live controller and core view of `view` on the UI thread; they keep their own references to the
+    // handlers, and `token` is local.
+    unsafe {
+        view.controller()
+            .add_AcceleratorKeyPressed(&keys, &mut token)?;
+        view.webview().add_WindowCloseRequested(&h, &mut token)
+    }
 }
 
 /// Reports the page behind a popup getting the keyboard (the user clicked it), for as long as this lives.

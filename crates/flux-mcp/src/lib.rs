@@ -18,35 +18,12 @@ use std::{
 const NOT_RUNNING: &str = "Flux is not reachable. Call launch_browser if it is closed. If it is open, ask the user to turn on Developer Mode and AI Agent Control in Flux: Settings > Developer";
 const TEXT_MAX: usize = 20_000;
 
-/// Name of the user's data folder and of the database in it, and what both were called before the browser was called
-/// Flux. The browser moves data from that time to the new names at its start (`oldname.rs`).
+/// The user's data folder and the database in it.
 const DIR: &str = "FluxBrowser";
-const OLD_DIR: &str = "Dotlane";
 pub const DB: &str = "flux.db";
-pub const OLD_DB: &str = "dotlane.db";
 
-/// The user's data folder: under the former name only as long as the data could not be moved.
 pub fn user_root(local: &std::path::Path) -> PathBuf {
-    settle(local.join(DIR))
-}
-
-/// `root`, or the folder of the former name beside it if the data is still there.
-pub fn settle(root: PathBuf) -> PathBuf {
-    // The engine's folder alone counts too: a damaged database may have been moved aside.
-    let used = |p: &std::path::Path| p.join("WebView2").exists() || db_file(p).exists();
-    if root.file_name().is_some_and(|n| n == DIR) && !used(&root) {
-        let old = root.with_file_name(OLD_DIR);
-        if used(&old) {
-            return old;
-        }
-    }
-    root
-}
-
-/// Where a folder of the former name belongs today.
-pub fn new_name(root: &std::path::Path) -> Option<PathBuf> {
-    let old = root.file_name()?.eq_ignore_ascii_case(OLD_DIR);
-    old.then(|| root.with_file_name(DIR))
+    local.join(DIR)
 }
 
 /// A portable copy (it has a `portable.txt` beside the program) keeps everything in a `data` folder there.
@@ -59,17 +36,12 @@ pub fn portable_root(exe_dir: &std::path::Path) -> Option<PathBuf> {
 
 /// The browser's database in `root`.
 pub fn db_file(root: &std::path::Path) -> PathBuf {
-    let old = root.join(OLD_DB);
-    if old.exists() {
-        old
-    } else {
-        root.join(DB)
-    }
+    root.join(DB)
 }
 
 fn data_root_from(override_dir: Option<String>, local_app_data: Option<String>) -> PathBuf {
     match override_dir {
-        Some(d) => settle(d.into()),
+        Some(d) => d.into(),
         None => user_root(&PathBuf::from(local_app_data.unwrap_or_default())),
     }
 }
@@ -1492,24 +1464,6 @@ mod tests {
         assert!(d.ends_with("FluxBrowser"));
         let o = super::data_root_from(Some("X:/t".into()), Some("C:/L".into()));
         assert_eq!(o, std::path::PathBuf::from("X:/t"));
-    }
-
-    #[test]
-    fn a_profile_from_before_the_new_name_is_found() {
-        let l = std::env::temp_dir().join(format!("flux-root-{}", std::process::id()));
-        std::fs::create_dir_all(l.join("Dotlane")).unwrap();
-        assert!(super::user_root(&l).ends_with("FluxBrowser"));
-        std::fs::write(l.join("Dotlane/dotlane.db"), "").unwrap();
-        assert!(super::user_root(&l).ends_with("Dotlane"));
-        assert!(super::db_file(&l.join("Dotlane")).ends_with("dotlane.db"));
-        // A damaged database was moved aside and there is no new one yet: the profile stays in this folder.
-        std::fs::remove_file(l.join("Dotlane/dotlane.db")).unwrap();
-        std::fs::create_dir(l.join("Dotlane/WebView2")).unwrap();
-        assert!(super::user_root(&l).ends_with("Dotlane"));
-        // It was moved, and something made the old folder again.
-        std::fs::create_dir_all(l.join("FluxBrowser/WebView2")).unwrap();
-        assert!(super::user_root(&l).ends_with("FluxBrowser"));
-        std::fs::remove_dir_all(&l).unwrap();
     }
 
     #[test]

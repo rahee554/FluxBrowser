@@ -1,6 +1,6 @@
 <script lang="ts">
   import { netTip } from "./netopts";
-  import { app, activeTab, sessionOf, isBusy, isChromePage, newTab, openSettings } from "./store.svelte";
+  import { app, activeTab, isolatedOf, sessionOf, isBusy, isChromePage, newTab, openSettings } from "./store.svelte";
   import { ui, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
   import { barMenu, newTabModeItems } from "./actions";
@@ -95,7 +95,7 @@
   {/if}
   {#if feat("isolated_accounts") && shows("session") && !(sess?.space && sess === here())}<!-- The picture of the profile says it already. -->
     <button class="chip" aria-haspopup="menu" aria-label="Session: {sess?.name ?? 'none'}" title={sess ? ["Session", netTip(sess)].filter(Boolean).join(" · ") : "Session"} onclick={(e) => menuAt(e.currentTarget, newTabModeItems())}>
-      <i style:background={sess?.color ?? "var(--dot-neutral)"} class:temp={sess?.temporary}></i>
+      {#if tab && isolatedOf(tab)}<span class="ring" style:color={isolatedOf(tab)?.color}><Icon name="isolated" size={14} /></span>{:else}<i style:background={sess?.color ?? "var(--dot-neutral)"} class:temp={sess?.temporary}></i>{/if}
       <span class="truncate">{sess?.name ?? "No session"}</span>
       <Icon name="down" size={14} />
     </button>
@@ -120,6 +120,7 @@
   .bar :global(.icon-btn) { width: 30px; height: 30px; flex: none; }
   .chip { display: flex; align-items: center; gap: 6px; height: 26px; max-width: 150px; margin: 0 4px; padding: 0 8px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; transition: background var(--dur); }
   .chip:hover { background: var(--surface-2); color: var(--text); }
+  .chip .ring { display: grid; flex: none; }
   .chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
   @media (max-width: 640px) { .chip, .pin, .bar :global(.ext) { display: none; } } /* extensions stay in the puzzle menu */
   .chip i.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }

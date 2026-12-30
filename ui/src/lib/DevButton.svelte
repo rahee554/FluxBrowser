@@ -5,7 +5,7 @@
   import { dock } from "./dock.svelte";
   import { dev, feat, FEATURES } from "./edition";
   import { hint, runShortcut } from "./shortcuts";
-  import { openIsolated } from "./actions";
+  import { newIsolated, openIsolated } from "./actions";
   import Icon from "./Icon.svelte";
 
   // The Dev button in the tab strip and its panel: open a tool, or switch each feature on or off.
@@ -46,7 +46,7 @@
       {#if feat("isolated_accounts")}
         <div class="sess">
           <p><i style:background={sess?.color ?? "var(--dot-neutral)"}></i><span class="truncate" title="Cookies, storage and sign-ins of this tab">This tab: {sess?.name ?? "no session"}</span></p>
-          <div><button onclick={() => { close(); send({ cmd: "new_tab", mode: "isolated" }); }}><Icon name="plus-session" size={15} />New isolated tab</button>
+          <div><button onclick={() => { close(); newIsolated(); }}><Icon name="plus-session" size={15} />New isolated tab</button>
             <button disabled={!web} title="Open this page again without its cookies and sign-ins" onclick={() => { close(); if (tab) openIsolated(tab); }}><Icon name="copy" size={15} />This page, isolated</button></div>
         </div>
       {/if}
