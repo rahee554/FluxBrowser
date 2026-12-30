@@ -1,8 +1,12 @@
-//! Local automation API (docs/MCP.md). Runs only while Developer Mode and its agent control switch are on
+//! Local automation API (docs/MCP.md). Runs only while Developer Mode and its AI Agent Control switch are on
 //! (OD-021). 127.0.0.1 only, per-run token,
 //! one JSON line in -> one JSON line out. The listener thread never touches WebViews: it parses,
 //! authenticates, forwards `Ev::Auto` to the event loop and waits for the reply on a channel.
-use crate::{ipc::Cmd, pagectl as pc, Ev};
+use crate::{
+    app::guard::{self, Risk, Who},
+    ipc::Cmd,
+    pagectl as pc, Ev,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -24,7 +28,7 @@ pub enum Kind {
     Procs,
     Eval {
         id: String,
-        script: String,
+        script: Script,
     },
     Screenshot {
         id: String,
@@ -32,6 +36,8 @@ pub enum Kind {
     Net(Box<Net>),
     /// Files downloaded since the browser started.
     Downloads,
+    /// Hidden helper for a script (scriptcmd.rs).
+    ScriptHost(crate::app::scriptcmd::Host),
     /// Run the smart-cache trim now (keep this many minutes of cache; default 0). Dev/test only.
     CacheTrim {
         keep_minutes: u32,
@@ -40,6 +46,45 @@ pub enum Kind {
     Io(Cmd),
     /// Multi-step page control; runs on the connection thread, never sent to the event loop.
     Flow(Flow),
+    /// Ask the user before a step (app/guard.rs). Not a request of the API.
+    Ask {
+        kind: Risk,
+        what: String,
+        tab: String,
+    },
+    /// Is the tab still one this agent may see? Not a request of the API.
+    Still,
+    Tool(Tool),
+}
+
+/// The tools of OD-033 that work from what the browser holds.
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Tool {
+    /// What the user pointed at and asked for: `list`, `take`, `done`.
+    UserRequests {
+        action: String,
+        ask: Option<u64>,
+        reply: Option<String>,
+    },
+    /// The last seconds of a tab.
+    Moment {
+        id: String,
+        seconds: Option<u32>,
+        #[serde(default)]
+        pictures: bool,
+    },
+    MomentRecord {
+        id: String,
+        on: bool,
+    },
+    /// `save`, `list`, `restore`, `delete`.
+    SavePoint {
+        action: String,
+        id: Option<String>,
+        name: Option<String>,
+        point: Option<u64>,
+    },
 }
 
 /// Network / console / cookie / raw-CDP requests that need a reply with data (UI thread).
@@ -120,6 +165,13 @@ pub enum Net {
     /// Refs of this document were just handed out (`page_info` says which one it is). Not a request of the API.
     #[serde(skip)]
     Refs { id: String, doc: u64 },
+    /// Steps of a comparison or a speed report (compare.rs). Not a request of the API.
+    #[serde(skip)]
+    Look {
+        id: String,
+        method: String,
+        params: Value,
+    },
     /// Answer the open JavaScript dialog, or set how the next ones are answered.
     #[serde(rename = "handle_dialog")]
     Dialog {
@@ -266,6 +318,8 @@ pub enum Flow {
         #[serde(rename = "ref")]
         r: String,
         script: String,
+        args: Option<Value>,
+        timeout_ms: Option<u64>,
     },
     Emulate {
         id: String,
@@ -284,6 +338,20 @@ pub enum Flow {
         #[serde(default)]
         save: bool,
     },
+    /// The page now against the page as it was at `before`.
+    Compare {
+        id: String,
+        action: crate::compare::Action,
+        /// Load it again first, so that both are measured the same way.
+        #[serde(default = "yes")]
+        reload: bool,
+    },
+    /// What makes the page slow.
+    Speed {
+        id: String,
+        #[serde(default = "yes")]
+        reload: bool,
+    },
     /// The page as a PDF in `<root>/exports`.
     Pdf {
         id: String,
@@ -292,10 +360,34 @@ pub enum Flow {
     },
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// What `eval` runs.
+pub struct Script {
+    pub text: String,
+    /// The script reads it as `args`.
+    pub args: Option<Value>,
+    pub timeout_ms: Option<u64>,
+}
+
+/// How long a script may run: 30 s, or as asked, at most 5 minutes.
+pub fn script_ms(timeout_ms: Option<u64>) -> u64 {
+    timeout_ms.unwrap_or(30_000).clamp(1, 300_000)
+}
+
 pub struct Req {
     pub kind: Kind,
     /// The tabs it is about: refused while the user has taken one of them over.
     pub tabs: Vec<String>,
+    /// The command, for the rules of the user (app/guard.rs).
+    pub name: String,
+    pub who: Arc<Who>,
+    /// The user paused this agent.
+    pub paused: Arc<AtomicBool>,
+    /// The site the user said yes for: the step is not for another one.
+    pub host: Option<String>,
     pub tx: mpsc::Sender<String>,
 }
 
@@ -303,8 +395,15 @@ pub struct Req {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Extra {
     GetState {},
-    Eval { id: String, script: String },
-    Screenshot { id: String },
+    Eval {
+        id: String,
+        script: String,
+        args: Option<Value>,
+        timeout_ms: Option<u64>,
+    },
+    Screenshot {
+        id: String,
+    },
 }
 
 fn ct_eq(a: &str, b: &str) -> bool {
@@ -327,7 +426,9 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let many = obj.get("ids").and_then(Value::as_array);
+    let many = ["ids", "tab_ids"]
+        .iter()
+        .filter_map(|k| obj.get(*k)?.as_array());
     // Everything the command is about: tabs, and also their session, group or workspace.
     let others = [
         "tab_id",
@@ -339,7 +440,7 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
     let mut tabs: Vec<String> = obj
         .get("id")
         .into_iter()
-        .chain(many.into_iter().flatten())
+        .chain(many.flatten())
         .chain(others.iter().filter_map(|k| obj.get(*k)))
         .filter_map(|x| x.as_str().map(String::from))
         .collect();
@@ -356,6 +457,10 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         {
             return Err("use upload to add files, and drag to drag elements".into())
         }
+        // It would give the body of a sign-in, which net_get does not have.
+        "cdp" if v["method"] == "Network.getRequestPostData" => {
+            return Err("use net_get to read the body of a request".into())
+        }
         "net_list" | "net_get" | "net_export_har" | "net_rule_list" | "net_rule_add"
         | "net_intercept" | "console_logs" | "cookies_list" | "cookie_set" | "cookie_delete"
         | "cdp" | "page_info" | "handle_dialog" => Kind::Net(Box::new(
@@ -363,6 +468,7 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         )),
         "processes" => Kind::Procs,
         "downloads_list" => Kind::Downloads,
+        "script_host" => Kind::ScriptHost(crate::app::scriptcmd::parse(v)?),
         "cache_trim_now" => Kind::CacheTrim {
             keep_minutes: v["keep_minutes"].as_u64().unwrap_or(0).min(1440) as u32,
         },
@@ -374,10 +480,27 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
         "snapshot" | "click" | "type" | "press_key" | "wait_for" | "net_wait_for" | "hover"
         | "scroll" | "drag" | "select_option" | "fill_form" | "find_text" | "capture" | "mouse"
         | "wait_load" | "expect" | "upload" | "eval_on" | "emulate" | "pdf" | "highlight"
-        | "locator" | "drop" => Kind::Flow(serde_json::from_value(v).map_err(|e| e.to_string())?),
+        | "locator" | "drop" | "compare" | "speed" => {
+            Kind::Flow(serde_json::from_value(v).map_err(|e| e.to_string())?)
+        }
+        "user_requests" | "moment" | "moment_record" | "save_point" => {
+            Kind::Tool(serde_json::from_value(v).map_err(|e| e.to_string())?)
+        }
         "get_state" | "eval" | "screenshot" => match serde_json::from_value::<Extra>(v) {
             Ok(Extra::GetState {}) => Kind::State,
-            Ok(Extra::Eval { id, script }) => Kind::Eval { id, script },
+            Ok(Extra::Eval {
+                id,
+                script: text,
+                args,
+                timeout_ms,
+            }) => Kind::Eval {
+                id,
+                script: Script {
+                    text,
+                    args,
+                    timeout_ms,
+                },
+            },
             Ok(Extra::Screenshot { id }) => Kind::Screenshot { id },
             Err(e) => return Err(e.to_string()),
         },
@@ -390,6 +513,15 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             ("developer", s.developer.is_some()),
             // Where every site's address comes from.
             ("dns_server", s.dns_server.is_some()),
+            // The user runs these later, perhaps in a page the agent may not touch.
+            ("snippets", s.snippets.is_some()),
+            ("agent_rules", s.agent_rules.is_some()),
+            (
+                "password_manager",
+                s.privacy
+                    .as_ref()
+                    .is_some_and(|p| p.password_manager.is_some()),
+            ),
             // Which program runs next time.
             ("auto_update", s.auto_update.is_some()),
         ] {
@@ -432,8 +564,37 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
             Err("only the user can allow a site something".into())
         }
-        "update_check" | "update_install" => Err("only the user can update Flux".into()),
+        "update_check" | "update_install" | "restart" => {
+            Err("only the user can update or restart Flux".into())
+        }
+        // Where a site's address comes from, as with the setting for all tabs.
+        "set_tab_dns" => Err("only the user can choose a DNS server".into()),
+        "tabs_to_main" => Err("only the user can work with profiles".into()),
+        n if n.starts_with("profile_") => Err("only the user can work with profiles".into()),
+        "snippet_run" | "page_check" | "page_check_show" | "site_reset" | "local_servers" => {
+            Err("this tool belongs to the developer dock; agents have tools of their own".into())
+        }
+        n if n.starts_with("login_") || n.starts_with("logins_") => {
+            Err("only the user can work with saved passwords".into())
+        }
         "agent_pause" => Err("only the user can take a tab over or hand it back".into()),
+        n if n.starts_with("agent_") || n == "agents_list" => {
+            Err("only the user can answer for agents, pause or show them".into())
+        }
+        n if [
+            "ask_",
+            "asks_",
+            "page_compare",
+            "page_speed",
+            "point_",
+            "points_",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p))
+            || ["moment_get", "moment_rec"].contains(&n) =>
+        {
+            Err("this tool belongs to the developer dock; agents have tools of their own".into())
+        }
         _ => Ok(()),
     }
 }
@@ -442,6 +603,12 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
 fn reply_limit(kind: &Kind) -> Duration {
     Duration::from_secs(match kind {
         Kind::Io(_) => 120,
+        Kind::Ask { .. } => guard::ANSWER_IN.as_secs() + 10,
+        // A little longer than the script may run, so that its own end is what gets reported.
+        Kind::Eval { script, .. } => script_ms(script.timeout_ms).div_ceil(1000) + 2,
+        Kind::ScriptHost(crate::app::scriptcmd::Host::Eval { timeout_ms, .. }) => {
+            timeout_ms.min(&300_000).div_ceil(1000) + 2
+        }
         // Waits for the frame to be drawn; one that never is must not hold up the whole action.
         Kind::Net(n) if matches!(&**n, Net::Cdp { session, method, .. } if !session.is_empty() && method.starts_with("Accessibility.")) => {
             4
@@ -455,18 +622,82 @@ struct Line<'a> {
     proxy: &'a EventLoopProxy<Ev>,
     live: &'a Live,
     tabs: &'a [String],
+    name: &'a str,
+    who: &'a Arc<Who>,
+    paused: &'a Arc<AtomicBool>,
+    /// Instead of the usual time to answer.
+    limit: Option<Duration>,
+    /// What the user just said yes to: the kind of step, and the site.
+    yes: &'a std::cell::RefCell<Option<(Risk, String)>>,
+}
+
+impl Line<'_> {
+    /// The site a step must still be on. After a press the page may go anywhere; only the press itself is bound.
+    fn host(&self, kind: &Kind) -> Option<String> {
+        let press = matches!(kind, Kind::Net(n) if matches!(&**n, Net::Cdp { method, params, .. }
+            if method.starts_with("Input.") && ["mousePressed", "keyDown", "rawKeyDown"].iter().any(|t| params["type"] == *t)));
+        let yes = self.yes.borrow();
+        let (risk, host) = yes.as_ref()?;
+        (press || *risk != Risk::Act).then(|| host.clone())
+    }
+}
+
+const NO_ANSWER: &str =
+    "no answer from the page in time; it may be busy. The action may have run: check with snapshot";
+
+/// A script that did not end in time: stop it, but only if the page answers nothing else. Terminating an idle
+/// page would hit whatever it runs next.
+fn unstick(line: &Line, tab: &str) {
+    let line = Line {
+        limit: Some(Duration::from_secs(2)),
+        ..*line
+    };
+    let run = |method: &str, params: Value| {
+        ask(
+            &line,
+            Net::Cdp {
+                id: tab.into(),
+                session: String::new(),
+                method: method.into(),
+                params,
+            },
+        )
+    };
+    if run("Runtime.evaluate", json!({"expression": "1"})).is_err_and(|e| e == NO_ANSWER) {
+        let _ = run("Runtime.terminateExecution", json!({}));
+    }
 }
 
 /// Hand one request to the event loop and wait for its single reply.
+fn rx_value(r: Result<String, mpsc::RecvTimeoutError>) -> Value {
+    let v = r.ok().and_then(|r| serde_json::from_str(&r).ok());
+    v.unwrap_or(json!({"ok": false}))
+}
+
 fn roundtrip(line: &Line, kind: Kind) -> Value {
     let off = || json!({"ok": false, "error": OFF});
     if line.live.stop.load(Relaxed) {
         return off();
     }
     let (tx, rx) = mpsc::channel();
-    let limit = reply_limit(&kind);
+    let limit = line.limit.unwrap_or_else(|| reply_limit(&kind));
+    let host = line.host(&kind);
+    // With a list of sites the page is looked at again before its answer goes out: it can have moved on meanwhile.
+    let again = line.live.strict.load(Relaxed)
+        && match &kind {
+            Kind::Eval { .. } | Kind::Screenshot { .. } => true,
+            Kind::Net(n) => matches!(
+                &**n,
+                Net::Cdp { .. } | Net::Info { .. } | Net::Look { .. } | Net::Console { .. }
+            ),
+            _ => false,
+        };
+    let script_tab = match &kind {
+        Kind::Eval { id, .. } => Some(id.clone()),
+        _ => None,
+    };
     let late = if matches!(&kind, Kind::Net(n) if matches!(&**n, Net::Cdp { .. })) {
-        "no answer from the page in time; it may be busy. The action may have run: check with snapshot"
+        NO_ANSWER
     } else {
         "Flux did not answer in time; the request may have run: check with get_state"
     };
@@ -475,17 +706,45 @@ fn roundtrip(line: &Line, kind: Kind) -> Value {
         .send_event(Ev::Auto(Box::new(Req {
             kind,
             tabs: line.tabs.to_vec(),
+            name: line.name.to_string(),
+            who: line.who.clone(),
+            paused: line.paused.clone(),
+            host,
             tx,
         })))
         .is_err()
     {
         return json!({"ok": false, "error": "app is shutting down"});
     }
-    match rx.recv_timeout(limit) {
+    let r = rx.recv_timeout(limit);
+    match r {
         // Turned off (and maybe on again) while it ran: nothing more goes to this connection.
         _ if line.live.stop.load(Relaxed) => off(),
-        Ok(r) => serde_json::from_str(&r).unwrap_or(json!({"ok": false})),
-        Err(_) => json!({"ok": false, "error": late}),
+        Ok(_) if again && !line.who.is_user() => {
+            let r = rx_value(r);
+            let still = roundtrip(line, Kind::Still);
+            match still["ok"] == true {
+                true => r,
+                false => still,
+            }
+        }
+        Ok(r) => rx_value(Ok(r)),
+        Err(_) => {
+            let Some(tab) = script_tab else {
+                return json!({"ok": false, "error": late});
+            };
+            unstick(line, &tab);
+            json!({"ok": false, "error": "the script did not end within its timeout_ms; a loop was stopped, a promise that never settles is left as it is"})
+        }
+    }
+}
+
+impl Kind {
+    /// What an agent makes carries its name, whichever command it uses.
+    pub fn by_agent(&mut self) {
+        if let Kind::Cmd(Cmd::NetRuleUpsert { rule }) = self {
+            rule.by_agent = true;
+        }
     }
 }
 
@@ -504,6 +763,11 @@ fn on_page(line: &Line, id: &str, f: impl FnOnce(pc::Page) -> Result<Value, Stri
     // Sessions in which this action made remote objects: only those have something to give back.
     let made = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let call = |session: &str, method: &str, params: Value| {
+        use crate::compare::{ERRORS, LOOK, RELOAD};
+        if let Some(method) = [RELOAD, LOOK, ERRORS].into_iter().find(|m| *m == method) {
+            let (id, method) = (id.into(), method.into());
+            return ask(line, Net::Look { id, method, params });
+        }
         if params["objectGroup"].is_string() && !made.borrow().contains(session) {
             made.borrow_mut().insert(session.to_string());
         }
@@ -518,19 +782,22 @@ fn on_page(line: &Line, id: &str, f: impl FnOnce(pc::Page) -> Result<Value, Stri
         )
     };
     let info = || ask(line, Net::Info { id: id.into() });
-    let page = pc::Page {
+    let mut page = pc::Page {
         call: &call,
         info: &info,
+        began: false,
     };
     let end = std::time::Instant::now() + Duration::from_secs(15);
     let mut doc = None;
     let r = loop {
         match info() {
             Ok(i) if i["booting"] == true && std::time::Instant::now() < end => {
-                std::thread::sleep(Duration::from_millis(30))
+                page.began = true;
+                std::thread::sleep(Duration::from_millis(5))
             }
             Ok(i) => {
                 doc = i["doc"].as_u64();
+                page.began |= i["began"] == true;
                 break f(page);
             }
             Err(e) => break Err(e),
@@ -573,27 +840,109 @@ fn save_file(dir: &Path, name: &str, data: &str) -> Result<(String, usize), Stri
     Ok((path.display().to_string(), bytes.len()))
 }
 
+/// A page tool the user started in the developer dock. Blocks: call it on a thread of its own.
+pub fn by_user(proxy: &EventLoopProxy<Ev>, f: Flow, id: &str) -> Value {
+    let line = Line {
+        proxy,
+        live: &Live::default(),
+        tabs: &[id.to_string()],
+        name: "page_tool",
+        who: &Arc::new(Who::user()),
+        paused: &Default::default(),
+        limit: None,
+        yes: &Default::default(),
+    };
+    run_flow(f, &line, Path::new(""))
+}
+
+/// The user's yes, if they want to be asked about this kind of step.
+fn may(line: &Line, tab: &str, kind: Risk, what: String) -> Result<(), String> {
+    if !line.live.ask.load(Relaxed) {
+        return Ok(());
+    }
+    let ask = Kind::Ask {
+        kind,
+        what,
+        tab: tab.into(),
+    };
+    // Its own time to answer, whatever the step has.
+    let r = roundtrip(
+        &Line {
+            limit: None,
+            ..*line
+        },
+        ask,
+    );
+    if r["ok"] != true {
+        return Err(r["error"].as_str().unwrap_or("not allowed").to_string());
+    }
+    let host = r["host"].as_str().filter(|h| !h.is_empty());
+    *line.yes.borrow_mut() = host.map(|h| (kind, h.to_string()));
+    Ok(())
+}
+
+/// Ask before a click or a key on something that says it pays, sends or deletes.
+fn may_press(
+    line: &Line,
+    tab: &str,
+    name: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    if !line.live.ask.load(Relaxed) {
+        return Ok(());
+    }
+    let name = name()?;
+    match guard::risky(&name) {
+        true => may(line, tab, Risk::Act, format!("press {name}")),
+        false => Ok(()),
+    }
+}
+
 fn run_flow(f: Flow, line: &Line, root: &Path) -> Value {
     let text = |r: Result<String, String>| r.map(Value::String);
     let on = |id: &str, f: &dyn Fn(pc::Page) -> Result<Value, String>| on_page(line, id, f);
     match f {
         Flow::Hover { id, r } => on(&id, &|p| text(pc::hover(p, &r))),
-        Flow::Mouse { id, action, x, y } => on(&id, &|p| text(pc::mouse_at(p, &action, x, y))),
+        Flow::Mouse { id, action, x, y } => on(&id, &|p| {
+            if action != "move" {
+                may_press(line, &id, || pc::name_at(p, x, y))?;
+            }
+            text(pc::mouse_at(p, &action, x, y))
+        }),
         Flow::Scroll { id, r, dx, dy } => on(&id, &|p| text(pc::scroll(p, r.as_deref(), dx, dy))),
         Flow::Drag { id, from, to } => on(&id, &|p| text(pc::drag(p, &from, &to))),
         Flow::SelectOption { id, r, values } => {
             on(&id, &|p| text(pc::select_option(p, &r, &values)))
         }
-        Flow::FillForm { id, fields, submit } => {
-            on(&id, &|p| text(pc::fill_form(p, &fields, submit)))
-        }
+        Flow::FillForm { id, fields, submit } => on(&id, &|p| {
+            if submit {
+                let first = fields.first().map(|f| f.r.as_str());
+                may_press(line, &id, || pc::name_of_submit(p, first))?;
+            }
+            text(pc::fill_form(p, &fields, submit))
+        }),
         Flow::Upload { id, r, files } => {
             on(&id, &|p| text(pc::upload(p, r.as_deref(), &files, root)))
         }
         Flow::FindText { id, text: t } => on(&id, &|p| text(pc::find_text(p, &t))),
-        Flow::EvalOn { id, r, script } => on(&id, &|p| {
-            Ok(json!({"result": pc::eval_on(p, &r, &script)?}))
-        }),
+        Flow::EvalOn {
+            id,
+            r,
+            script,
+            args,
+            timeout_ms,
+        } => {
+            let line = Line {
+                limit: timeout_ms.map(|m| Duration::from_millis(script_ms(Some(m)).max(2000))),
+                ..*line
+            };
+            let v = on_page(&line, &id, |p| {
+                Ok(json!({"result": pc::eval_on(p, &r, &script, args.as_ref())?}))
+            });
+            if v["error"] == NO_ANSWER {
+                unstick(&line, &id);
+            }
+            v
+        }
         Flow::Emulate { id, options } => on(&id, &|p| text(pc::emulate(p, &options))),
         Flow::Highlight { id, r } => on(&id, &|p| text(pc::highlight(p, r.as_deref()))),
         Flow::Locator { id, r } => on(&id, &|p| text(pc::locate::suggest(p, &r))),
@@ -639,7 +988,17 @@ fn run_flow(f: Flow, line: &Line, root: &Path) -> Value {
         } => on(&id, &|p| {
             text(pc::snapshot(p, r.as_deref(), interactive, find.as_deref()))
         }),
-        Flow::Click { id, r, options } => on(&id, &|p| text(pc::click(p, &r, &options))),
+        Flow::Click { id, r, options } => on(&id, &|p| {
+            may_press(line, &id, || pc::name_of(p, &r))?;
+            text(pc::click(p, &r, &options))
+        }),
+        Flow::Compare { id, action, reload } => {
+            let owner = line.who.id.clone();
+            on(&id, &|p| {
+                crate::compare::run(p, &id, &owner, action, reload)
+            })
+        }
+        Flow::Speed { id, reload } => on(&id, &|p| crate::compare::speed(p, reload)),
         Flow::Type {
             id,
             r,
@@ -647,9 +1006,17 @@ fn run_flow(f: Flow, line: &Line, root: &Path) -> Value {
             slowly,
             submit,
         } => on(&id, &|p| {
+            if submit || (slowly && t.contains('\n')) {
+                may_press(line, &id, || pc::name_of_submit(p, r.as_deref()))?;
+            }
             text(pc::type_text(p, r.as_deref(), &t, slowly, submit))
         }),
-        Flow::PressKey { id, key, r } => on(&id, &|p| text(pc::press_key(p, &key, r.as_deref()))),
+        Flow::PressKey { id, key, r } => on(&id, &|p| {
+            if key.contains("Enter") || key == "Space" || key == " " {
+                may_press(line, &id, || pc::name_of_submit(p, r.as_deref()))?;
+            }
+            text(pc::press_key(p, &key, r.as_deref()))
+        }),
         Flow::WaitFor {
             id,
             text: t,
@@ -727,48 +1094,119 @@ fn run_flow(f: Flow, line: &Line, root: &Path) -> Value {
     }
 }
 
+const MAX_REQUEST: u64 = 1 << 20;
+const MAX_CONNECTIONS: usize = 200;
+
 fn serve(s: TcpStream, token: &str, proxy: &EventLoopProxy<Ev>, root: &Path, live: &Live) {
     let log = &root.join("logs").join("automation.log");
     let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = s.set_nodelay(true);
     let Ok(mut out) = s.try_clone() else { return };
     let mut lines = BufReader::new(s);
     loop {
-        let mut line = String::new();
-        // Cap a request at 1 MiB.
-        let n = (&mut lines).take(1 << 20).read_line(&mut line);
+        let mut line = vec![];
+        let n = (&mut lines).take(MAX_REQUEST).read_until(b'\n', &mut line);
         if !matches!(n, Ok(n) if n > 0) {
+            return;
+        }
+        // Its other half would be read as the next request, and every later answer would belong to the one before.
+        if line.len() as u64 >= MAX_REQUEST && line.last() != Some(&b'\n') {
+            let e = "a request can be 1 MB at most";
+            let _ = writeln!(out, "{}", json!({"ok": false, "error": e}));
+            // Closed with bytes unread, Windows throws the answer away before the other side has read it.
+            let _ = out.shutdown(std::net::Shutdown::Write);
+            let _ = out.set_read_timeout(Some(Duration::from_secs(2)));
+            let (end, mut rest) = (
+                std::time::Instant::now() + Duration::from_secs(5),
+                [0; 65536],
+            );
+            while std::time::Instant::now() < end && lines.read(&mut rest).is_ok_and(|n| n > 0) {}
             return;
         }
         if live.stop.load(Relaxed) {
             let _ = writeln!(out, "{}", json!({"ok": false, "error": OFF}));
             return;
         }
-        let reply = match serde_json::from_str::<Value>(&line)
+        let mut who = None;
+        let reply = match serde_json::from_slice::<Value>(&line)
             .map_err(|e| e.to_string())
-            .and_then(|v| parse(v, token))
-        {
+            .and_then(|mut v| {
+                who = v.as_object_mut().and_then(|o| o.remove("agent"));
+                parse(v, token)
+            }) {
             Err(e) => json!({"ok": false, "error": e}),
             Ok((name, tabs, kind)) => {
+                let who = Arc::new(Who::of(who));
                 live.used.store(crate::model::now_ms(), Relaxed);
-                audit(
-                    log,
-                    &format!("{name} tab={}", tabs.first().map_or("-", |t| t)),
-                );
+                // An agent that waits for wishes looks again and again.
+                let looks = matches!(&kind, Kind::Tool(Tool::UserRequests { action, .. }) if action == "list");
+                if !looks {
+                    let tab = tabs.first().map_or("-", |t| t).chars();
+                    let tab: String = tab.filter(|c| !c.is_control()).take(64).collect();
+                    audit(log, &format!("{name} tab={tab}"));
+                }
+                let quiet = ["get_state", "script_host", "user_requests"].contains(&name.as_str());
+                let page = page_tab(&kind, &tabs);
+                let (paused, held) = {
+                    let mut b = guard::lock(&live.board);
+                    let paused = b.enter(&who, &name);
+                    (paused, page.map_or(Ok(()), |t| b.hold(&who, t)))
+                };
                 let line_to = Line {
                     proxy,
                     live,
                     tabs: &tabs,
+                    name: &name,
+                    who: &who,
+                    paused: &paused,
+                    limit: None,
+                    yes: &Default::default(),
                 };
-                match kind {
-                    Kind::Flow(f) => run_flow(f, &line_to, root),
-                    kind => roundtrip(&line_to, kind),
+                let may = held.and_then(|()| match guard::risk(&kind, &tabs) {
+                    Some((k, tab, what)) => may(&line_to, &tab, k, what),
+                    None => Ok(()),
+                });
+                let r = match (may, kind) {
+                    (Err(e), _) => json!({"ok": false, "error": e}),
+                    (_, Kind::Flow(f)) => run_flow(f, &line_to, root),
+                    (_, kind) => roundtrip(&line_to, kind),
+                };
+                let mut b = guard::lock(&live.board);
+                let new = r["tab_id"].as_str();
+                if let Some(t) = new {
+                    let _ = b.hold(&who, t);
                 }
+                if !quiet {
+                    let tab = new.or(page).or(tabs.first().map(String::as_str));
+                    b.did(&who, &name, tab, r["error"].as_str());
+                }
+                r
             }
         };
-        if writeln!(out, "{reply}").is_err() {
+        // In one piece: many small ones wait for each other on a connection that is used again.
+        if out.write_all(format!("{reply}\n").as_bytes()).is_err() {
             return;
         }
     }
+}
+
+/// The tab whose page this is about: one agent at a time.
+fn page_tab<'a>(k: &Kind, tabs: &'a [String]) -> Option<&'a str> {
+    let page = match k {
+        Kind::Flow(_) | Kind::Eval { .. } | Kind::Screenshot { .. } => true,
+        Kind::Net(n) => matches!(
+            &**n,
+            Net::Cdp { .. } | Net::Info { .. } | Net::Dialog { .. } | Net::Intercept { .. }
+        ),
+        Kind::Cmd(c) => matches!(
+            c,
+            Cmd::Navigate { .. } | Cmd::Back { .. } | Cmd::Forward { .. } | Cmd::Reload { .. }
+        ),
+        Kind::Tool(Tool::MomentRecord { .. }) => true,
+        Kind::Tool(Tool::SavePoint { action, .. }) => action != "list",
+        _ => false,
+    };
+    tabs.first().filter(|_| page).map(String::as_str)
 }
 
 /// Audit log: command name + tab id only (never script bodies or the token).
@@ -783,13 +1221,18 @@ fn audit(log: &Path, what: &str) {
 }
 
 /// Answer to every request that arrives after the switch was turned off.
-pub const OFF: &str = "agent control is off (Flux: Settings > Developer > Agent control)";
+pub const OFF: &str = "AI Agent Control is off (Flux: Settings > Developer > AI Agent Control)";
 /// An agent counts as active for this long after its last command.
 const ACTIVE_MS: i64 = 5_000;
 
 #[derive(Default)]
 struct Live {
     stop: AtomicBool,
+    /// The user wants to be asked before risky steps.
+    ask: AtomicBool,
+    /// Agents may use only some sites.
+    strict: AtomicBool,
+    board: guard::Shared,
     /// Time of the last command (ms).
     used: AtomicI64,
 }
@@ -802,6 +1245,21 @@ pub struct Server {
 }
 
 impl Server {
+    /// Since the last command. Very long when there was none.
+    pub fn idle(&self) -> Duration {
+        let ms = crate::model::now_ms() - self.live.used.load(Relaxed);
+        Duration::from_millis(ms.max(0) as u64)
+    }
+
+    pub fn board(&self) -> guard::Shared {
+        self.live.board.clone()
+    }
+
+    pub fn rules(&self, r: &crate::model::AgentRules) {
+        self.live.ask.store(r.ask, Relaxed);
+        self.live.strict.store(r.only, Relaxed);
+    }
+
     pub fn view(&self) -> crate::model::AgentView {
         crate::model::AgentView {
             exe: std::env::current_exe()
@@ -809,6 +1267,7 @@ impl Server {
                 .unwrap_or_default(),
             active: crate::model::now_ms() - self.live.used.load(Relaxed) < ACTIVE_MS,
             tabs: Default::default(),
+            names: Default::default(),
         }
     }
 }
@@ -851,6 +1310,11 @@ pub fn start(root: &Path, proxy: EventLoopProxy<Ev>) -> std::io::Result<Server> 
             if l2.stop.load(Relaxed) {
                 return;
             }
+            // Each connection holds a copy, and is a thread of its own.
+            if Arc::strong_count(&l2) > MAX_CONNECTIONS {
+                tracing::warn!("too many automation connections");
+                continue;
+            }
             let (token, proxy, root, live) =
                 (token.clone(), proxy.clone(), root.clone(), l2.clone());
             std::thread::spawn(move || serve(s, &token, &proxy, &root, &live));
@@ -874,10 +1338,16 @@ mod tests {
             ("developer", json!({"cookie_tools": true})),
             ("dns_server", json!("https://dns.google/dns-query")),
             ("auto_update", json!(false)),
+            ("snippets", json!([])),
         ] {
             let e = p(json!({"cmd":"set_settings","settings":{k:v}})).unwrap_err();
             assert!(e.contains(k), "{e}");
         }
+        let privacy = |k: &str| p(json!({"cmd":"set_settings","settings":{"privacy":{k:false}}}));
+        assert!(privacy("password_manager")
+            .unwrap_err()
+            .contains("over automation"));
+        assert!(privacy("gpc").is_ok());
         // The same patch by position instead of by name: whatever parses must not carry a locked setting.
         for at in 0..60 {
             for v in [json!(true), json!({"cookie_tools": true}), json!([true])] {
@@ -890,17 +1360,47 @@ mod tests {
                     );
                     if let Ok((_, _, Kind::Cmd(Cmd::SetSettings { settings: s }))) = r {
                         assert!(s.developer_mode.is_none() && s.developer.is_none());
+                        assert!(s.snippets.is_none());
                     }
                 }
             }
         }
+        // A rule made through the command of the window is the agent's all the same.
+        let rule = json!({"id":"r","scope":{"kind":"global"},"enabled":true,"pattern":"*","by_agent":false,
+                          "action":{"kind":"redirect","url":"http://127.0.0.1/"}});
+        let r = parse(
+            json!({"token":"tok","cmd":"net_rule_upsert","rule":rule}),
+            "tok",
+        );
+        let Ok((_, _, mut kind)) = r else {
+            panic!("not understood")
+        };
+        kind.by_agent();
+        assert!(matches!(kind, Kind::Cmd(Cmd::NetRuleUpsert { rule }) if rule.by_agent));
         assert!(p(json!({"cmd":"cdp","id":"a","method":"DOM.setFileInputFiles"})).is_err());
+        assert!(p(json!({"cmd":"cdp","id":"a","method":"Network.getRequestPostData"})).is_err());
         assert!(p(json!({"cmd":"cdp","id":"a","method":"Input.dispatchDragEvent"})).is_err());
         assert!(p(json!({"cmd":"page_refs","id":"a","doc":1})).is_err());
         assert!(p(json!({"cmd":"set_settings","settings":{"theme":"dark"}})).is_ok());
         assert!(p(json!({"cmd":"ext_install_file","path":null})).is_err());
         assert!(p(json!({"cmd":"ext_load_unpacked"})).is_err());
         let e = p(json!({"cmd":"agent_pause","id":"a","paused":false})).unwrap_err();
+        assert!(e.contains("only the user"), "{e}");
+        for c in [
+            "snippet_run",
+            "page_check",
+            "page_check_show",
+            "site_reset",
+            "local_servers",
+        ] {
+            let e = p(json!({"cmd":c,"id":"a","code":"1","at":0})).unwrap_err();
+            assert!(e.contains("developer dock"), "{e}");
+        }
+        for c in ["login_list", "login_fill", "login_save", "logins_export"] {
+            let e = p(json!({"cmd":c})).unwrap_err();
+            assert!(e.contains("only the user"), "{e}");
+        }
+        let e = p(json!({"cmd":"set_tab_dns","ids":["a"],"server":null})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
         let e = p(json!({"cmd":"permission_answer","id":1,"answer":"always"})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
@@ -929,6 +1429,10 @@ mod tests {
             [EVERYWHERE]
         );
         assert!(about(json!({"cmd":"window","action":"minimize"})).is_empty());
+        assert_eq!(
+            about(json!({"cmd":"create_group","name":"n","color":"red","tab_ids":["a","b"]})),
+            ["a", "b"]
+        );
         for v in [
             json!({"cmd":"hover","id":"a","ref":"e1"}),
             json!({"cmd":"scroll","id":"a","dy":100}),

@@ -2,6 +2,7 @@
 //! CDP events. A tab is prepared at the agent's first page command; tabs no agent touched cost nothing.
 use super::netcmd::{reply, Reply};
 use super::*;
+use crate::automation::{script_ms, Script};
 use serde_json::{json, Value};
 
 /// How long after its last command a tab is kept from being frozen or put to sleep.
@@ -11,6 +12,8 @@ const DRAW: Duration = Duration::from_secs(10);
 /// How long after its last command a tab counts as under the agent's control: marked, and closed to the user's input.
 const HOLD: Duration = Duration::from_secs(30);
 /// Answer to every request for a tab the user took over.
+pub(super) const FILLED: &str =
+    "the user has signed in on this page with a password; it can be read again after its next navigation or reload";
 pub(super) const TAKEN: &str =
     "the user has taken over this tab, or one that this would change. Ask them before you go on; they can hand it back in Flux";
 const MAX_WAITING: usize = 64;
@@ -111,6 +114,13 @@ impl Agents {
         self.0.get(tab).is_some_and(|t| t.used.elapsed() < KEEP)
     }
 
+    /// The tab may sleep, although an agent used it a moment ago. The next call wakes it.
+    pub fn let_go(&mut self, tab: &str) {
+        if let (Some(t), Some(past)) = (self.0.get_mut(tab), Instant::now().checked_sub(KEEP)) {
+            t.used = past;
+        }
+    }
+
     /// Before a call: why it cannot run now. Otherwise it is remembered, should a dialog open.
     pub fn block(&mut self, tab: &str, tx: &Reply) -> Option<String> {
         let t = self.0.get_mut(tab)?;
@@ -160,7 +170,9 @@ impl App {
         );
     }
 
-    fn agent_answer(&self, id: &str, tx: &Reply) {
+    fn agent_answer(&mut self, id: &str, tx: &Reply) {
+        // Said once: a page can be there before anybody looks, and nobody has to wait for it to begin.
+        let began = self.net.asked_began(id);
         let (Some(t), Some(b)) = (self.net.agent.0.get(id), self.b.tab(id)) else {
             return reply(tx, json!({"ok": false, "error": "tab was closed"}));
         };
@@ -170,12 +182,18 @@ impl App {
             .map(|f| json!({"n": f.n, "id": f.id, "session": f.session, "parent": f.parent}))
             .collect();
         let asked = !crate::browser::is_chrome_page(&b.url)
-            && self.net.asked.get(id).is_some_and(|t| t.elapsed() < BEGIN);
+            && matches!(self.net.asked.get(id), Some((t, false)) if t.elapsed() < BEGIN);
+        // `wait_load` works wherever the tab went: that it has loaded, but not what.
+        let (title, url) = match (self.guard_shows(b), self.guard_foreign(id)) {
+            (true, false) => (b.title.as_str(), b.url.as_str()),
+            (true, true) => ("", b.url.as_str()), // the title can still be that of the page before
+            _ => ("a site agents may not use", super::guard::name_of(&b.url)),
+        };
         let result = json!({
             "frames": frames, "drag": t.drag, "dialog": t.dialog.as_ref().map(dialog_text),
-            "loading": b.state == TabState::Loading || asked, "booting": self.net.booting(id),
-            "url": b.url, "title": b.title, "error": self.b.errors.get(id),
-            "doc": t.doc, "refs": t.refs, "private": self.is_private_tab(id),
+            "loading": b.state == TabState::Loading || asked, "began": began, "booting": self.net.booting(id),
+            "url": url, "title": title, "error": self.b.errors.get(id),
+            "kept": super::guard::kept(id), "doc": t.doc, "refs": t.refs, "private": self.is_private_tab(id),
         });
         reply(tx, json!({"ok": true, "result": result}));
     }
@@ -187,7 +205,7 @@ impl App {
         | Cmd::Forward { id }
         | Cmd::Reload { id, .. } = cmd
         {
-            self.net.asked.insert(id.clone(), Instant::now());
+            self.net.asked.insert(id.clone(), (Instant::now(), false));
         }
     }
 
@@ -200,32 +218,53 @@ impl App {
     }
 
     /// Run a script the way a console does: `const` may be repeated and `await` works at the top.
-    pub(super) fn eval_script(&mut self, id: String, script: &str, tx: Reply) {
-        fn answer(tx: &Reply, r: Result<Value, String>) {
-            reply(
-                tx,
-                match r.and_then(|v| platform::cdp_result(&v)) {
-                    Ok(v) => json!({"ok": true, "result": v}),
-                    Err(e) => json!({"ok": false, "error": e}),
-                },
-            );
+    pub(super) fn eval_script(&mut self, id: String, script: &Script, tx: Reply) {
+        /// The result, with what the console got meanwhile.
+        fn answer(app: &App, tab: &str, from: u64, tx: &Reply, r: Result<Value, String>) {
+            let log = app.net.tabs.get(tab).map(|t| t.console_since(from));
+            let log = log.filter(|l| !l.is_empty());
+            let v = match r.and_then(|v| platform::cdp_result(&v)) {
+                Ok(v) => {
+                    let mut out = json!({"ok": true, "result": v});
+                    if let Some(l) = log {
+                        out["console"] = json!(l);
+                    }
+                    out
+                }
+                Err(mut e) => {
+                    if let Some(l) = log {
+                        e = format!("{e}\nconsole during the script:\n{l}");
+                    }
+                    json!({"ok": false, "error": e})
+                }
+            };
+            reply(tx, v);
         }
         let tab = id.clone();
-        let p = json!({"expression": script, "awaitPromise": true, "replMode": true});
+        let from = self.net.tabs.get(&id).map_or(0, |t| t.pushed);
+        let p = evaluate_params(script);
+        let (limit, started) = (script_ms(script.timeout_ms), Instant::now());
         self.cdp(&id, "Runtime.evaluate", p, move |app, r| {
+            // CDP calls a script it had to end an "Internal error".
+            let r = r.map_err(
+                |e| match started.elapsed() >= Duration::from_millis(limit) {
+                    true => format!("the script was stopped after {limit} ms (timeout_ms)"),
+                    false => e,
+                },
+            );
             // replMode does not wait for a promise the script returns. The second call does, and turns objects into JSON.
             let object = match &r {
                 Ok(v) if v.get("exceptionDetails").is_none() => v["result"]["objectId"].as_str(),
                 _ => None,
             };
             let Some(object) = object else {
-                return answer(&tx, r);
+                return answer(app, &tab, from, &tx, r);
             };
             let p = json!({"objectId": object, "functionDeclaration": "function(){return this}",
                            "awaitPromise": true, "returnByValue": true, "userGesture": true});
             let (t, held) = (tab.clone(), object.to_string());
             app.cdp(&tab, "Runtime.callFunctionOn", p, move |app, r| {
-                answer(&tx, r);
+                answer(app, &t, from, &tx, r);
                 app.cdp0(&t, "Runtime.releaseObject", json!({"objectId": held}));
             });
         });
@@ -259,6 +298,7 @@ impl App {
         ) {
             return false;
         }
+        let shows = self.b.tab(tab).is_none_or(|t| self.guard_shows(t));
         let Some(t) = self.net.agent.0.get_mut(tab) else {
             return true;
         };
@@ -299,10 +339,15 @@ impl App {
             }
             "Page.javascriptDialogOpening" => {
                 let kind = s(&v["type"]);
-                match t.answer(&kind) {
+                // What it settled for its own pages is no answer for another site.
+                match t.answer(&kind).filter(|_| shows || kind == LEAVE) {
                     Some((accept, text)) => self.agent_close_dialog(tab, accept, text),
                     None => {
-                        let d = (kind, s(&v["message"]));
+                        let said = match shows {
+                            true => s(&v["message"]),
+                            false => "(from a site agents may not use)".into(),
+                        };
+                        let d = (kind, said);
                         let e = json!({"ok": false, "error": dialog_text(&d)});
                         t.dialog = Some(d);
                         for tx in std::mem::take(&mut t.waiting) {
@@ -438,15 +483,22 @@ impl App {
         }
         // A new tab without a session of its own gets that of the tab in front.
         let joins = match &r.kind {
+            Kind::Cmd(Cmd::NewTab { mode, hidden, .. })
+                if *mode == Some(SessionMode::Main)
+                    || (*hidden && *mode == Some(SessionMode::Shared)) =>
+            {
+                self.b.main_session().map(|s| s.id.clone())
+            }
             Kind::Cmd(Cmd::NewTab { mode, .. })
                 if !matches!(mode, Some(SessionMode::Isolated | SessionMode::Temporary)) =>
             {
-                self.b.active_tab_id.as_deref().and_then(|a| self.b.tab(a))
+                let front = self.b.active_tab_id.as_deref().and_then(|a| self.b.tab(a));
+                front.map(|t| t.session_id.clone())
             }
             _ => None,
         };
         taken.iter().any(|t| {
-            joins.is_some_and(|j| j.session_id == t.session_id)
+            joins.as_ref() == Some(&t.session_id)
                 || r.tabs.iter().any(|x| {
                     x == crate::automation::EVERYWHERE
                         || *x == t.id
@@ -464,6 +516,7 @@ impl App {
         }
         self.net_forget_tab(id);
         if paused {
+            self.script_hosts_end();
             self.net.agent.1.insert(id.to_string());
             if let Some(t) = self.net.agent.0.remove(id) {
                 for tx in &t.waiting {
@@ -473,6 +526,24 @@ impl App {
             }
         } else {
             self.net.agent.1.remove(id);
+        }
+        super::guard::yours(id);
+        self.agents_mark();
+    }
+
+    /// Its agent was paused: whatever runs in these tabs ends, and they are the user's again.
+    pub(super) fn agent_let_go(&mut self, tabs: &[String]) {
+        for id in tabs {
+            super::guard::yours(id);
+            if self.net.icpt.by_agent(id) {
+                self.intercept_off(id); // or the page would go on waiting for the agent
+            }
+            if let Some(t) = self.net.agent.0.remove(id) {
+                for tx in &t.waiting {
+                    reply(tx, json!({"ok": false, "error": super::guard::PAUSED}));
+                }
+                self.agent_leave(id);
+            }
         }
         self.agents_mark();
     }
@@ -502,6 +573,22 @@ impl App {
         self.cdp0(id, "DOM.disable", json!({}));
         self.cdp0(id, "Page.disable", json!({}));
     }
+}
+
+/// `args` goes in as data: a JSON text in a string literal, on the script's first line so that line numbers stay.
+/// In a block, so that neither the page nor the next script can read it.
+fn evaluate_params(s: &Script) -> Value {
+    let expression = match &s.args {
+        Some(a) => format!(
+            "{{let args=JSON.parse({});{}\n}}",
+            Value::String(a.to_string()),
+            s.text
+        ),
+        None => s.text.clone(),
+    };
+    // `timeout` ends a script that never gives the page back, such as `for(;;){}`.
+    json!({"expression": expression, "awaitPromise": true, "replMode": true,
+           "timeout": script_ms(s.timeout_ms)})
 }
 
 fn auto_attach(on: bool) -> Value {
@@ -535,6 +622,27 @@ mod tests {
         assert!(crate::pagectl::locate::fatal(TAKEN));
         a.retain(|_| false);
         assert!(!a.recent("t"));
+    }
+
+    #[test]
+    fn script_arguments_are_data_not_code() {
+        let mut s = Script {
+            text: "args.a".into(),
+            args: Some(json!({"a": "\");alert(1)//", "__proto__": 1})),
+            timeout_ms: Some(999_999),
+        };
+        let p = evaluate_params(&s);
+        let e = p["expression"].as_str().unwrap();
+        // The literal reads back as exactly the JSON text of the arguments.
+        let lit = &e["{let args=JSON.parse(".len()..e.len() - ");args.a\n}".len()];
+        let json: String = serde_json::from_str(lit).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            s.args.clone().unwrap()
+        );
+        assert_eq!(p["timeout"], 300_000);
+        s.args = None;
+        assert_eq!(evaluate_params(&s)["expression"], "args.a");
     }
 
     #[test]

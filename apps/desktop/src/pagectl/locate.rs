@@ -308,7 +308,8 @@ if(has('visible')){const b=box();if(!(b[2]>0&&b[3]>0)||getComputedStyle(e).visib
 if(has('enabled')){if(e.matches(':disabled')||e.closest('[aria-disabled=true]'))return 'disabled';if(e.closest('[inert]'))return 'inert'}
 if(has('editable')){const t=e.matches('input,textarea,select')||e.isContentEditable?e:e.control||e;
 if(t.readOnly||t.getAttribute('aria-readonly')==='true')return 'read-only'}
-if(has('stable')){const a=box();await new Promise(r=>{requestAnimationFrame(()=>requestAnimationFrame(r));setTimeout(r,100)});
+if(has('stable')){const a=box();const t=performance.now();
+await new Promise(r=>{const f=()=>performance.now()-t<8?requestAnimationFrame(r):r();requestAnimationFrame(f);setTimeout(r,100)});
 if(box().some((v,i)=>Math.abs(v-a[i])>0.5))return 'still moving'}
 return ''}"#;
 
@@ -385,6 +386,25 @@ fn call_on(p: Page, e: &Elem, f: &str, args: Value, by_value: bool) -> Result<Va
 pub fn js(p: Page, e: &Elem, f: &str, args: &[Value]) -> Result<Value, String> {
     let args: Vec<Value> = args.iter().map(|a| json!({"value": a})).collect();
     Ok(call_on(p, e, f, json!(args), true)?["value"].clone())
+}
+
+/// An agent's own function on the element with one argument; an error comes with its whole stack.
+pub fn run(p: Page, e: &Elem, f: &str, arg: &Value) -> Result<Value, String> {
+    let o = object(p, e)?;
+    let v = (p.call)(
+        &e.session,
+        "Runtime.callFunctionOn",
+        json!({"functionDeclaration": f, "objectId": o, "arguments": [{"value": arg}], "returnByValue": true,
+               "awaitPromise": true, "userGesture": true, "objectGroup": GROUP}),
+    )?;
+    if let Some(x) = v.get("exceptionDetails") {
+        let d = x["exception"]["description"]
+            .as_str()
+            .or_else(|| x["exception"]["value"].as_str())
+            .or_else(|| x["text"].as_str());
+        return Err(d.unwrap_or("script failed").chars().take(4000).collect());
+    }
+    Ok(v["result"]["value"].clone())
 }
 
 pub fn describe(p: Page, e: &Elem) -> String {
@@ -722,7 +742,7 @@ pub fn find_all(p: Page, target: &str, deep: bool) -> Result<Vec<Elem>, String> 
 pub fn fatal(e: &str) -> bool {
     ["unknown tab", "tab was closed", "tab is not loaded"].contains(&e)
         || e.starts_with("the page opened a")
-        || e.starts_with("agent control is off")
+        || e.starts_with("AI Agent Control is off")
         || e.starts_with("the user has taken over")
         || e.contains("is not a ref")
         || e.contains("is not a valid CSS selector")
@@ -1080,7 +1100,9 @@ pub fn ready(
     wait: Duration,
 ) -> Result<(Elem, (f64, f64)), String> {
     let end = Instant::now() + wait;
-    let mut pause = [0u64, 20, 100, 100].into_iter();
+    // About a tenth of the time so far, as in `poll`.
+    let from = Instant::now();
+    let pause = || (from.elapsed().as_millis() as u64 / 10).clamp(2, 200);
     let mut deep = false;
     loop {
         let why = match one(p, target, deep)? {
@@ -1120,7 +1142,7 @@ pub fn ready(
                 wait.as_secs_f64()
             ));
         }
-        std::thread::sleep(Duration::from_millis(pause.next().unwrap_or(300)));
+        std::thread::sleep(Duration::from_millis(pause()));
     }
 }
 

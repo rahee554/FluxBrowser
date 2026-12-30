@@ -4,14 +4,18 @@
   import { send } from "./ipc.svelte";
   import { openMenu, ui } from "./ui.svelte";
   import { hint } from "./shortcuts";
+  import { anyMenu } from "./actions";
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import Customise from "./Customise.svelte";
   import { background } from "./background";
+  import { secretOf } from "./profiles.svelte";
 
   // Drawn by the chrome for a new tab, and when no tab is open. No page process is started for it.
   const tab = $derived(activeTab(app.s));
   const priv = $derived(!!tab && !!sessionOf(app.s, tab.session_id)?.temporary);
+  // The secret profile keeps nothing either, and what the main tabs visited is not shown in it.
+  const sec = $derived(tab ? secretOf(sessionOf(app.s, tab.session_id)) && sessionOf(app.s, tab.session_id) : undefined);
   const go = (url: string) => (tab ? send({ cmd: "navigate", id: tab.id, url }) : newTab(url));
   let q = $state("");
   const search = () => { const v = q.trim(); if (v) { q = ""; go(v); } };
@@ -20,7 +24,7 @@
   interface Tile { url: string; title: string; host: string; icon?: string | null }
   // Bookmarks first, then the sites visited most often. One tile per site.
   const tiles = $derived.by(() => {
-    if (priv) return [];
+    if (priv || sec) return [];
     const out: Tile[] = [], seen = new Set<string>();
     const add = (t: Tile) => { if (!seen.has(t.host) && /^https?:/i.test(t.url)) { seen.add(t.host); out.push(t); } };
     if (show.bookmarks) for (const b of (app.s.bookmarks ?? []).slice(0, show.visited ? 4 : 8)) add({ url: b.url, title: b.title || hostOf(b.url), host: hostOf(b.url), icon: b.favicon });
@@ -34,7 +38,7 @@
     }
     return out.slice(0, 8);
   });
-  const recent = $derived(show.recent && !priv ? app.s.recently_closed.filter((r, i, all) => /^https?:/i.test(r.url) && all.findIndex((x) => x.url === r.url) === i).slice(0, 5) : []);
+  const recent = $derived(show.recent && !priv && !sec ? app.s.recently_closed.filter((r, i, all) => /^https?:/i.test(r.url) && all.findIndex((x) => x.url === r.url) === i).slice(0, 5) : []);
 
   // The clock runs only while it is on the screen, and ticks once a minute.
   let now = $state(new Date());
@@ -55,8 +59,13 @@
       { label: "Open in private tab", icon: "private", run: () => send({ cmd: "new_tab", url: t.url, mode: "temporary" }) },
     ], e.clientX, e.clientY);
   }
-  const bg = $derived(priv ? undefined : background(app.s.settings.page_background, app.s.background_rev));
-  const live = $derived(!priv && app.s.settings.page_background?.startsWith("live:") ? app.s.settings.page_background.slice(5) : "");
+  function pageMenu(e: MouseEvent) {
+    if (e.defaultPrevented || (e.target as Element).closest("input")) return;
+    e.preventDefault();
+    openMenu(anyMenu(priv || sec ? [] : [{ label: "Customise this page…", icon: "paint", run: () => (custom = true) }]), e.clientX, e.clientY);
+  }
+  const bg = $derived(priv || sec ? undefined : background(app.s.settings.page_background, app.s.background_rev));
+  const live = $derived(!priv && !sec && app.s.settings.page_background?.startsWith("live:") ? app.s.settings.page_background.slice(5) : "");
   const dim = $derived(app.s.settings.page_background === "image" && !priv ? show.dim / 100 : 0);
   let custom = $state(false);
   let edit: HTMLElement | undefined = $state();
@@ -64,13 +73,16 @@
 </script>
 
 {#if live}{#await import("./LiveWallpaper.svelte") then { default: Live }}<Live name={live} />{/await}{/if}
-<div class="start" class:pic={!!bg} class:open={custom} style:background={live ? "none" : bg?.css} style:color-scheme={bg?.tone} style:--dim={dim}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="start" oncontextmenu={pageMenu} class:pic={!!bg} class:open={custom} style:background={live ? "none" : bg?.css} style:color-scheme={bg?.tone} style:--dim={dim}>
   <div class="col">
     {#if priv}<span class="pi"><Icon name="private" size={48} /></span><h1>Private tab</h1>
       <p class="muted">Pages you open here are not saved in your history. Cookies and site data are deleted when you close the tab.</p>
+    {:else if sec}<span class="pi" style:color={sec.color}><Icon name="lock" size={44} /></span><h1>{sec.name}</h1>
+      <p class="muted">What you open here stays out of your history. {hint("lock_profile")} locks these tabs at once.</p>
     {:else if show.clock}<div class="clock"><time>{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time><span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</span></div>
-    {:else}{#key tab?.id}<Logo size={56} play />{/key}{/if}
-    {#if show.search || priv}<form class="sbox" onsubmit={(e) => { e.preventDefault(); search(); }}>
+    {:else}{#key tab?.id}<Logo size={64} play word />{/key}{/if}
+    {#if show.search || priv || sec}<form class="sbox" onsubmit={(e) => { e.preventDefault(); search(); }}>
       <Icon name="search" size={16} />
       <input bind:value={q} placeholder="Search or enter address" aria-label="Search or enter address" autocomplete="off" spellcheck="false" />
     </form>{/if}
@@ -81,7 +93,7 @@
             <span class="fav" aria-hidden="true">{#if t.icon}<img src={t.icon} alt="" width="24" height="24" />{:else}{name(t.host)[0]?.toUpperCase()}{/if}</span><span class="truncate">{t.title}</span></button></li>
         {/each}
       </ul>
-    {:else if !priv && (show.bookmarks || show.visited)}
+    {:else if !priv && !sec && (show.bookmarks || show.visited)}
       <p class="muted">Sites you visit appear here. Press <kbd>{hint("focus_address")}</kbd> to go to the address bar from any page, or <button class="lnk" onclick={() => (ui.shortcuts = true)}>see all shortcuts</button>.</p>
     {/if}
     {#if recent.length}
@@ -90,7 +102,7 @@
       </div>
     {/if}
   </div>
-  {#if !priv && !custom}<button class="edit" bind:this={edit} aria-haspopup="dialog" onclick={() => (custom = true)}><Icon name="paint" size={14} />Customise</button>{/if}
+  {#if !priv && !sec && !custom}<button class="edit" bind:this={edit} aria-haspopup="dialog" onclick={() => (custom = true)}><Icon name="paint" size={14} />Customise</button>{/if}
 </div>
 {#if custom}
   <aside class="side" aria-label="Customise the new tab page">
@@ -127,8 +139,8 @@
   h1 { margin: 0; font-size: 20px; font-weight: 600; }
   p { margin: 0; text-align: center; max-width: 420px; line-height: 1.6; }
   .pi { color: var(--text-muted); }
-  .sbox { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 16px; border-radius: var(--r-full); background: var(--surface); border: 1px solid var(--border-input); color: var(--text-muted); }
-  .sbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .sbox { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 16px; border-radius: var(--r-full); background: var(--surface); border: 1px solid var(--border-strong); color: var(--text-muted); }
+  .sbox:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .sbox input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--text); font-size: 14px; }
   .sbox input::placeholder { color: var(--text-muted); opacity: 1; } .pic .sbox input::placeholder { color: var(--text); }
   .sbox input:focus-visible { box-shadow: none; outline: 0; }

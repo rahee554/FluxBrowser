@@ -24,7 +24,7 @@ struct Spare {
     view: WebView,
     origin: Rc<RefCell<String>>,
     profile: String,
-    sproxy: Option<String>,
+    env: Env,
 }
 
 struct Popup {
@@ -52,7 +52,7 @@ pub struct ExtState {
     pending: Option<Prepared>,
     /// Packages being downloaded, so a second click does not start another.
     fetching: HashSet<String>,
-    synced: HashSet<String>,
+    pub(super) synced: HashSet<String>,
     busy: HashSet<String>,
     dirty: HashSet<String>,
     /// Tabs whose page may have loaded before a newly added extension: safe to load again.
@@ -220,6 +220,10 @@ impl App {
         let Some(view) = self.views.for_profile(profile) else {
             return;
         };
+        // The engine runs no extension in a private profile, so none is put there.
+        if self.ext_session_of(profile).is_some_and(|s| s.temporary) {
+            return self.ext_synced(profile.to_string(), vec![], false);
+        }
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let wants = self
             .xt
@@ -606,17 +610,14 @@ impl App {
 
     // ---------- popup ----------
 
-    /// Profile and proxy of the active page: a popup belongs to that account's extension instance.
-    fn ext_popup_home(&self) -> Option<(String, Option<String>, String)> {
+    /// Profile, environment and session of the active page: a popup belongs to that account's extension instance.
+    fn ext_popup_home(&self) -> Option<(String, Env, String)> {
         let tab = self.b.active_tab_id.as_deref()?;
-        self.views.get(tab)?;
+        self.views.get(tab).filter(|_| !self.b.tab_locked(tab))?;
         let sid = self.b.tab(tab)?.session_id.clone();
-        let sproxy = self
-            .b
-            .session(&sid)
-            .and_then(|s| s.proxy.clone())
-            .filter(|_| self.b.settings.effective().isolated_accounts);
-        Some((self.b.profile_of(tab)?, sproxy, sid))
+        let session = self.b.session(&sid).filter(|s| !s.temporary)?;
+        let env = Env::of(session, &self.b.settings.effective());
+        Some((self.b.profile_of(tab)?, env, sid))
     }
 
     fn ext_after(&self, wait: Duration, ev: ExtEv) {
@@ -628,23 +629,25 @@ impl App {
     }
 
     /// A hidden, empty view of a profile that has no open page, for reading what WebView2 stores there.
-    pub(super) fn profile_view(&mut self, profile: &str, sproxy: Option<&str>) -> Option<WebView> {
+    pub(super) fn profile_view(&mut self, profile: &str, env: &Env) -> Option<WebView> {
         let origin = Rc::new(RefCell::new(String::new()));
         let rect = hidden_rect((100.0, 100.0));
         self.views
-            .build_popup(&self.win, profile, sproxy, origin, rect, 0)
+            .build_popup(&self.win, profile, (env, false), origin, rect, 0)
             .map_err(|e| tracing::warn!("profile view failed: {e}"))
             .ok()
     }
 
-    fn ext_build_spare(&mut self, profile: String, sproxy: Option<String>) -> wry::Result<Spare> {
+    fn ext_build_spare(&mut self, profile: String, env: Env) -> wry::Result<Spare> {
         self.xt.pop_n += 1;
         let n = self.xt.pop_n;
         let origin = Rc::new(RefCell::new(String::new()));
+        let private = |s: &crate::model::Session| s.temporary && s.profile == profile;
+        let private = self.b.sessions.iter().any(private);
         let view = self.views.build_popup(
             &self.win,
             &profile,
-            sproxy.as_deref(),
+            (&env, private),
             origin.clone(),
             hidden_rect((330.0, 220.0)),
             n,
@@ -657,20 +660,20 @@ impl App {
             view,
             origin,
             profile,
-            sproxy,
+            env,
         })
     }
 
     /// The pointer rests on an extension button. Building the native view is the slow part of opening a popup.
     fn ext_warm_popup(&mut self) {
-        let Some((profile, sproxy, _)) = self.ext_popup_home() else {
+        let Some((profile, env, _)) = self.ext_popup_home() else {
             return;
         };
         let any = |e: &Ext| e.enabled && !e.removed && (e.popup.is_some() || e.click);
         if self.xt.popup.is_some() || self.xt.spare.is_some() || !self.xt.list.iter().any(any) {
             return;
         }
-        match self.ext_build_spare(profile, sproxy) {
+        match self.ext_build_spare(profile, env) {
             Ok(s) => {
                 self.ext_after(SPARE_KEEP, ExtEv::SpareDrop(s.n));
                 self.xt.spare = Some(s);
@@ -696,7 +699,7 @@ impl App {
         let Some(popup) = page.filter(|_| e.enabled) else {
             return;
         };
-        let Some((profile, sproxy, sid)) = self.ext_popup_home() else {
+        let Some((profile, env, sid)) = self.ext_popup_home() else {
             self.toast("info", "Open a page in an account first");
             return;
         };
@@ -708,8 +711,8 @@ impl App {
             .xt
             .spare
             .take()
-            .filter(|s| s.profile == profile && s.sproxy == sproxy);
-        let spare = match ready.map_or_else(|| self.ext_build_spare(profile, sproxy), Ok) {
+            .filter(|s| s.profile == profile && s.env == env);
+        let spare = match ready.map_or_else(|| self.ext_build_spare(profile, env), Ok) {
             Ok(s) => s,
             Err(e) => {
                 self.toast("error", &format!("Could not open the extension popup: {e}"));

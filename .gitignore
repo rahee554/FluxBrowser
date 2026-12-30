@@ -3,6 +3,9 @@ target/
 node_modules/
 dist/
 
+# Where this computer builds (written by scripts/setup.ps1)
+/.cargo/config.toml
+
 # Secrets, signing material and personal data
 .env
 .env.*

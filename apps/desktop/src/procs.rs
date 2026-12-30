@@ -178,13 +178,31 @@ pub fn descendants(all: &[(u32, u32)], root: u32) -> Vec<u32> {
 /// are its children too, but not part of it.
 fn all_procs() -> Vec<(u32, u32)> {
     let mut v = vec![];
+    each_proc(|e, name| {
+        if name.eq_ignore_ascii_case("msedgewebview2.exe") {
+            v.push((e.th32ProcessID, e.th32ParentProcessID));
+        }
+    });
+    v
+}
+
+/// File name of every running program, by process id.
+pub fn names() -> HashMap<u32, String> {
+    let mut v = HashMap::new();
+    each_proc(|e, name| {
+        v.insert(e.th32ProcessID, name);
+    });
+    v
+}
+
+fn each_proc(mut f: impl FnMut(&PROCESSENTRY32W, String)) {
     // SAFETY: the snapshot handle is created here and owned by this function. It is used only after
     // the `Ok` check (the let-else returns before any handle exists) and closed once on the success path.
     // `PROCESSENTRY32W` is a local with `dwSize` set as the API requires, and `&mut e` is a valid
     // out-pointer for each call.
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return v;
+            return;
         };
         let mut e = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -194,14 +212,11 @@ fn all_procs() -> Vec<(u32, u32)> {
         while ok {
             let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
             let name = String::from_utf16_lossy(&e.szExeFile[..end]);
-            if name.eq_ignore_ascii_case("msedgewebview2.exe") {
-                v.push((e.th32ProcessID, e.th32ParentProcessID));
-            }
+            f(&e, name);
             ok = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
     }
-    v
 }
 
 /// Fresh list of our descendant pids (checked again right before ending one).

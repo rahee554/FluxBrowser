@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'">
+<title>Changelog: Flux Browser</title>
+<meta name="description" content="What is new, changed and fixed in each version of the Flux browser for Windows.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0f15" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flux Browser">
+<meta property="og:title" content="Changelog: Flux Browser">
+<meta property="og:description" content="What is new, changed and fixed in each version of the Flux browser for Windows.">
+<meta property="og:image" content="https://rahee554.github.io/FluxBrowser/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Flux Browser. Built for speed. Engineered for automation.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://rahee554.github.io/FluxBrowser/changelog.html">
+<meta property="og:url" content="https://rahee554.github.io/FluxBrowser/changelog.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg"><img src="logo-wordmark.svg" alt="Flux Browser home" width="160" height="32"></picture></a>
+<button class="menu" type="button" hidden aria-expanded="false" aria-controls="nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+<nav id="nav" aria-label="Main"><ul><li><a href="index.html#features">Features</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Shortcuts</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li><li><a class="get" href="download.html">Get Flux</a></li></ul></nav>
+</div></header>
+<main id="main" tabindex="-1">
+<div class="phead"><div class="wrap"><h1>Changelog</h1><p class="lead">What is new, changed and fixed in each version. The newest is at the top.</p>
+<nav class="toc" aria-label="Versions"><ul><li><a href="#v0.2.0">0.2.0</a></li><li><a href="#v0.1.0">0.1.0</a></li></ul></nav></div></div>
+<div class="wrap">
+<section class="doc first" id="v0.2.0" aria-labelledby="h-020"><div><h2 id="h-020">0.2.0</h2><p class="small"><time datetime="2026-12-30">30 December 2026</time><br><a href="https://github.com/rahee554/FluxBrowser/releases/tag/v0.2.0">Download this version</a></p></div><div>
+<p>Profiles, a password manager, encrypted data, and new tools for people who build with AI agents.</p>
+<h3>New</h3>
+<ul>
+<li>Profiles: work, home and more, each with its own cookies, sign-ins, user agent, colour and picture. A tab of a profile can be brought to Main and keeps its own sign-ins there. Manage profiles opens in a window over the page.</li>
+<li>A secret profile with a PIN or password. While it is locked its folder is encrypted and its tabs show only "Locked tab", also after a restart and also in Main. It can lock itself after a while, have a fixed user agent, and its notifications can be on or off while it is locked. A forgotten PIN cannot be reset.</li>
+<li>Passwords: Flux asks to save one after you sign in, and offers the saved names when you click into a login field. It fills in only after your click. Each profile has its own, and those of the secret profile open only with its PIN. Import from and export to other browsers (CSV), and a suggestion for a new password. Main menu, Passwords.</li>
+<li>"Show icon only" in the menu of a tab.</li>
+<li>Main has a colour of its own like every profile, orange to begin with.</li>
+<li>A tab can have a DNS server of its own: right-click the tab, DNS server. It opens with its own cookies and sign-ins, because a DNS server belongs to a whole browser process. A small mark on the tab shows it. (Developer Mode)</li>
+<li>A tab with its own user agent shows a mark to the left of the close button. Click it, or right-click the tab, to change or clear the user agent.</li>
+<li>The interceptor keeps a list of the requests that went through. Look at one, send it again with changes and read the answer, or make a lasting rule of it.</li>
+<li>Request rules can change the headers of an answer, and a redirect can keep the rest of the address, so a whole site can be tried against your own server. Ready-made rules for CORS, content security policy, caching, errors and slow answers.</li>
+<li>The cookie tools import and export cookies as JSON or <code>cookies.txt</code>, and copy the list as JSON.</li>
+<li>Page tools in the developer dock: keep scripts and run them in the page, check a page (speed, access, errors) and show where a problem is, start a site afresh without its data, and see which programs on this computer run a web server. (Developer Mode)</li>
+<li>AI agents can run a whole test written in JavaScript in one call (<code>run_script</code>). A failure comes back with its line, the errors of the page and a picture. Scripts that never end are stopped. Agents cannot read a page with a password you filled in. In our small test an agent was about three times as fast as with Playwright's MCP server, step by step (docs/MCP.md, Speed).</li>
+<li>Settings can restart Flux for a change that needs it, such as the debugging port.</li>
+</ul>
+<h3>New for people who build with AI agents (Developer Mode)</h3>
+<ul>
+<li>Point and ask: click a part of a page and write what you want. A connected agent gets the element, its styles, a picture and, in a development build, the source file. Its answer comes back to you.</li>
+<li>What happened: record a tab, and see its last 30 seconds in order: clicks, loads, errors, failed requests and small pictures. Agents can read it too. Never in private tabs or the secret profile.</li>
+<li>Before and after: remember a page, change it, and see what looks different, with new errors, failed requests and speed.</li>
+<li>What makes it slow: a short list of what holds a page up, and what to do about it.</li>
+<li>Save points: keep the cookies and storage of a site as they are now, and go back to them as often as you like.</li>
+<li>Agents: who is connected, in which tabs, and what each one did. Pause one, or bring its hidden tab into view.</li>
+<li>Agent rules: ask me first before an agent pays, sends, deletes or runs scripts; only these sites; and whether agents may use your sign-ins. You can open single sessions to them for a test. "Ask me first" goes by the words on a button, so it can miss one. With "only these sites", a tab an agent works in does not go to another site; the address you type yourself always works.</li>
+<li>Flux runs without a window: <code>flux.exe --headless</code>, or <code>flux.exe --mcp --headless</code> for an agent. If Flux is open already, the agent's tabs stay out of your tab bar.</li>
+<li>An agent can work signed in as you with <code>session: "main"</code>, when you ask it to.</li>
+<li>A tab an agent works in shows a small agent icon, with the agent's name when you point at it.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>Addresses, titles, history, bookmarks and settings in Flux's own database are encrypted, with a key that Windows keeps for your account. <strong>Version 0.1 cannot open the database after 0.2 has started once.</strong> The portable copy stays as it was, because it moves between computers. Files that websites keep on the disk are as in Edge and Chrome: cookies encrypted, the rest not.</li>
+<li>Messages are glass, come and go smoothly, stay for a shorter time, and appear on the side you choose.</li>
+<li>A new logo: a globe whose bands make an F, with a cursor, in orange. The app, its icons, the installer and the website use it.</li>
+<li>"Agent Control" is now called "AI Agent Control".</li>
+<li>A private tab shows the icon of its site at the left and the private icon before the close button.</li>
+<li>Animations has three choices: as Windows, on, and off.</li>
+</ul>
+<h3>Faster</h3>
+<ul>
+<li>Agents wait less: opening a page and waiting for it took an agent about 85 instead of 245 ms in our test on a local page.</li>
+<li>Flux rests while an agent works in it. The small pulse in the bar kept the graphics card busy all the time; it now stops after a few beats.</li>
+<li>The window appears a little sooner after the start.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>Private tabs use the private mode of the engine: nothing of them is written to disk. Sites can now tell that the tab is private, as in other browsers. Extensions do not run in private tabs; ad and tracker blocking does.</li>
+<li>Moving backgrounds stood still when Windows was set to show no animations, and when the keyboard was in the page.</li>
+<li>DevTools opened as a window for a moment before they moved to the side. They now open in their place.</li>
+<li>DevTools in a window of their own could open behind Flux.</li>
+<li>"Add rule" in the request rules did nothing.</li>
+<li>"Try again" on a page that could not be opened showed Edge's own error page for a moment. The page of Flux now stays until the site answers, and the button says "Trying…" for as long as it takes.</li>
+<li>The icon of "Reopen closed tab" looked like a broken circle. It is now a clear arrow back.</li>
+<li>Settings no longer change their width when you go from one page to another.</li>
+<li>A right-click opened no menu on the new tab page, in Settings and beside an open menu.</li>
+<li>On a computer with a slow disk the window could stay without tabs and buttons after a start.</li>
+<li>"Put to sleep" did nothing for a tab that an AI agent had used in the last five minutes.</li>
+<li>Pages could call a message function of the engine that led nowhere. It is switched off now.</li>
+</ul>
+</div></section>
+<section class="doc" id="v0.1.0" aria-labelledby="h-010"><div><h2 id="h-010">0.1.0</h2><p class="small"><time datetime="2026-12-25">25 December 2026</time><br><a href="https://github.com/rahee554/FluxBrowser/releases/tag/v0.1.0">Download this version</a></p></div><div>
+<p>The first version.</p>
+<h3>The browser</h3>
+<ul>
+<li>Tabs with groups, pinning, search and private tabs. Tabs you leave alone are paused to save memory and come back where you left them. Everything returns after a restart.</li>
+<li>Ad and tracker blocking built in, with a switch for each site.</li>
+<li>Extensions from the Chrome Web Store, or from a <code>.crx</code> or <code>.zip</code> file, after you have seen what they ask for.</li>
+<li>Bookmarks, history, downloads with progress, find, zoom per site, print, full screen, site permissions, notifications and a task manager.</li>
+<li>A liquid glass look (Windows 11 22H2 or later), light and dark themes, accent colours and a new tab page of your own.</li>
+<li>The right-click menu of a page has what Chrome and Edge have: open links and pictures in tabs, save, copy, print, search for the selected text, page source (Ctrl+U), and Inspect.</li>
+<li>DevTools at the right, bottom or left of the page, or in a window of their own. The picker shows an element on hover and opens it on click.</li>
+<li>A site that wants your camera, microphone, location or notifications asks: until you close the site, always, or never.</li>
+<li>"Add to Flux" is a button on the Chrome Web Store page itself. Themes say there that they do not work in Flux.</li>
+<li>Turn an extension on or off, pin it or remove it from the extensions button.</li>
+<li>Tabs: a picture and the memory use on hover, Ctrl+G to group, tabs that make room while you drag, and a choice of when a tab goes to sleep.</li>
+<li>Zoom in the address bar. The page source opens as <code>view-source:</code>.</li>
+<li>Choose a DNS server; lookups to it are encrypted.</li>
+<li>Choose the user agent for every tab, for one site or for one tab, from a list or your own.</li>
+<li>Settings, Appearance, Window: corners, height of the bar, size of tabs, animations, and which buttons are shown.</li>
+<li>Moving backgrounds for the new tab page that follow the pointer. They stop while the page is not visible.</li>
+<li>A small game on the page you see without a connection.</li>
+<li>A clearer sidebar, with numbers and colours for sessions.</li>
+<li>Shift+click selects a row of tabs, Ctrl+click adds one, in the tab strip and in the sidebar. A tab's menu can take it out of its group or ungroup them all.</li>
+<li>Close tabs one after another without moving the pointer: the tabs keep their width until a second after the last click.</li>
+<li>An installer, and a portable zip that keeps everything in a <code>data</code> folder beside the program.</li>
+<li>Automatic updates from GitHub. They are put in place when you close Flux, or at once from the main menu. Settings, About turns them off.</li>
+<li>The window opens in its own colour and glass, and the interface settles into it. With reduced motion it appears at once. A maximised window opens at full size, without a smaller one first, and a window no longer grows by a pixel with every start.</li>
+<li>With glass on, the bars and menus have a tint and an edge of their own, so they stay readable over a white desktop or page.</li>
+<li>The saved zoom of a site applies as soon as its page appears. Before, a page could show at the zoom of the last site until it had loaded.</li>
+</ul>
+<h3>Developer Mode (off by default)</h3>
+<ul>
+<li>Device mode, request rules, a request interceptor (stop, read, change, answer or drop a request), network conditions, cookie tools, isolated sessions, user agent per tab, proxy per session, unpacked extensions and a debugging port for Playwright and Puppeteer scripts. Each has its own switch.</li>
+<li>Agent control: an MCP server with 80 tools inside the browser, a lock on the tab an agent uses, take over at any time, runs without a window, temporary browsers and ready-made scripts.</li>
+</ul>
+<h3>New name</h3>
+<ul>
+<li>The browser was called DotLane. The program is now <code>flux.exe</code>, its variables start with <code>FLUX_</code>, and its data folder is <code>%LOCALAPPDATA%\FluxBrowser</code>. A profile from before stays in use where it is.</li>
+</ul>
+<h3>Known limits</h3>
+<ul>
+<li>Windows 10 and 11, 64-bit only. Not code-signed.</li>
+<li>Some extensions work only partly. Extension themes are not supported.</li>
+<li>Clicking a Windows notification is not yet confirmed to open the site in every case.</li>
+</ul>
+</div></section>
+</div>
+</main>
+<footer><div class="wrap">
+<div><img src="logo.svg" alt="" width="40" height="40"><p>Flux Browser. A fast, small browser for Windows.<br>Open source under the MIT or Apache-2.0 licence.</p></div>
+<nav aria-label="Pages"><h2>Pages</h2><ul><li><a href="index.html">Overview</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="privacy.html">Privacy and your data</a></li><li><a href="download.html">Get Flux</a></li><li><a href="changelog.html">Changelog</a></li></ul></nav>
+<nav aria-label="Project"><h2>Project</h2><ul><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Source code</a></li><li><a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a></li><li><a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a></li><li><a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></nav>
+</div></footer>
+</body>
+</html>

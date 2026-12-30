@@ -28,7 +28,7 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="wrap">
-<a class="brand" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg"><img src="logo-wordmark.svg" alt="Flux Browser home" width="165" height="32"></picture></a>
+<a class="brand" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg"><img src="logo-wordmark.svg" alt="Flux Browser home" width="160" height="32"></picture></a>
 <button class="menu" type="button" hidden aria-expanded="false" aria-controls="nav"><span class="bars" aria-hidden="true"></span>Menu</button>
 <nav id="nav" aria-label="Main"><ul><li><a href="index.html#features">Features</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html" aria-current="page">AI agents</a></li><li><a href="shortcuts.html">Shortcuts</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li><li><a class="get" href="download.html">Get Flux</a></li></ul></nav>
 </div></header>
@@ -42,7 +42,7 @@
 <section class="wrap doc" id="setup" aria-labelledby="h-setup"><h2 id="h-setup">Set it up</h2><div>
 <ol class="steps">
 <li>In Flux, open Settings, then Developer.</li>
-<li>Turn on <em>Developer Mode</em>, then <em>Agent control</em>.</li>
+<li>Turn on <em>Developer Mode</em>, then <em>AI Agent Control</em>.</li>
 <li>Copy the command shown there. It has the real path of your copy of Flux.</li>
 <li>Give it to your assistant, as below.</li>
 </ol>
@@ -61,11 +61,11 @@
 }</code></pre>
 <p class="small">In Cursor this goes in <code>mcp.json</code>. VS Code reads it from <code>.mcp.json</code> in your project folder; add <code>"type": "stdio"</code> to the entry there.</p>
 <h3>Without your own tabs, or without a window</h3>
-<div class="table" tabindex="0" role="region" aria-label="Ways to start the server"><table class="wide-first"><thead><tr><th scope="col">Start the server with</th><th scope="col">What you get</th></tr></thead><tbody><tr><th scope="row"><code>--mcp</code></th><td>Your Flux, with your sessions. Needs the Agent control switch.</td></tr><tr><th scope="row"><code>--mcp --headless</code></th><td>The same, but if Flux is closed it starts without a window on screen.</td></tr><tr><th scope="row"><code>--mcp --isolated</code></th><td>An empty temporary browser with nothing of yours in it, so no switch is needed. It deletes itself when the client ends.</td></tr><tr><th scope="row"><code>--mcp --isolated --headless</code></th><td>Both. Several can run at the same time.</td></tr></tbody></table></div>
+<div class="table" tabindex="0" role="region" aria-label="Ways to start the server"><table class="wide-first"><thead><tr><th scope="col">Start the server with</th><th scope="col">What you get</th></tr></thead><tbody><tr><th scope="row"><code>--mcp</code></th><td>Your Flux, with your sessions. Needs the AI Agent Control switch.</td></tr><tr><th scope="row"><code>--mcp --headless</code></th><td>The same, but if Flux is closed it starts without a window on screen.</td></tr><tr><th scope="row"><code>--mcp --isolated</code></th><td>An empty temporary browser with nothing of yours in it, so no switch is needed. It deletes itself when the client ends.</td></tr><tr><th scope="row"><code>--mcp --isolated --headless</code></th><td>Both. Several can run at the same time.</td></tr></tbody></table></div>
 </div></section>
 
 <section class="wrap doc" id="can" aria-labelledby="h-can"><h2 id="h-can">What agents can do</h2><div>
-<p>There are 80 tools. These are the ones you will meet most.</p>
+<p>There are 86 tools. These are the ones you will meet most.</p>
 <div class="table" tabindex="0" role="region" aria-label="Common agent tools"><table class=""><thead><tr><th scope="col">Job</th><th scope="col">Tools</th></tr></thead><tbody><tr><th scope="row">Open and move around</th><td><code>open_tab</code> <code>navigate</code> <code>back</code> <code>reload</code> <code>list_tabs</code> <code>close_tabs</code></td></tr><tr><th scope="row">Read a page</th><td><code>snapshot</code> <code>get_page_text</code> <code>find_in_page</code> <code>screenshot</code> <code>console_logs</code></td></tr><tr><th scope="row">Act on it</th><td><code>click</code> <code>type</code> <code>fill_form</code> <code>select_option</code> <code>press_key</code> <code>upload_file</code> <code>handle_dialog</code></td></tr><tr><th scope="row">Wait and check</th><td><code>expect</code> <code>wait_for</code> <code>run_steps</code></td></tr><tr><th scope="row">Test a site</th><td><code>set_emulation</code> <code>emulate</code> <code>net_rule_add</code> <code>net_set_conditions</code> <code>net_list</code> <code>save_pdf</code></td></tr><tr><th scope="row">Ready-made jobs</th><td><code>script</code> (sign in, search, fill by label, cookie banners, tables, page check) <code>record</code></td></tr></tbody></table></div>
 <p>Some tools work only while their developer switch is on, for example cookies, request rules and network records.</p>
 <p><a class="more" href="https://github.com/rahee554/FluxBrowser/blob/main/docs/MCP.md#tools">The full tool list</a></p>
@@ -83,14 +83,14 @@
 </div></section>
 
 <section class="wrap doc" id="security" aria-labelledby="h-sec"><h2 id="h-sec">Security limits</h2><div>
-<div class="note"><p><strong>An agent acts as you.</strong> It can use any site you are signed in to in that browser, and read its cookies. Turn agent control on only for programs you trust, and keep your assistant&rsquo;s tool approval on.</p></div>
+<div class="note"><p><strong>An agent acts as you.</strong> It can use any site you are signed in to in that browser, and read its cookies. Turn AI Agent Control on only for programs you trust, and keep your assistant&rsquo;s tool approval on.</p></div>
 <ul>
 <li>Off by default. While it is off, nothing listens for connections.</li>
 <li>Listens on <code>127.0.0.1</code> only, on a random port, with a new token on every run.</li>
 <li>Anyone who can read your Flux data folder can read that token.</li>
-<li>An agent cannot turn on Developer Mode, agent control or any developer switch, approve an extension, change your DNS server, or allow a site your camera, microphone or location.</li>
+<li>An agent cannot turn on Developer Mode, AI Agent Control or any developer switch, approve an extension, change your DNS server, or allow a site your camera, microphone or location.</li>
 <li>Text from web pages is marked as untrusted. This lowers the risk of prompt injection but does not remove it.</li>
-<li>Switching agent control off ends open connections at once.</li>
+<li>Switching AI Agent Control off ends open connections at once.</li>
 </ul>
 </div></section>
 
@@ -110,7 +110,7 @@
 </main>
 <footer><div class="wrap">
 <div><img src="logo.svg" alt="" width="40" height="40"><p>Flux Browser. A fast, small browser for Windows.<br>Open source under the MIT or Apache-2.0 licence.</p></div>
-<nav aria-label="Pages"><h2>Pages</h2><ul><li><a href="index.html">Overview</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="privacy.html">Privacy and your data</a></li><li><a href="download.html">Get Flux</a></li></ul></nav>
+<nav aria-label="Pages"><h2>Pages</h2><ul><li><a href="index.html">Overview</a></li><li><a href="developers.html">Developer Mode</a></li><li><a href="agents.html">AI agents</a></li><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="privacy.html">Privacy and your data</a></li><li><a href="download.html">Get Flux</a></li><li><a href="changelog.html">Changelog</a></li></ul></nav>
 <nav aria-label="Project"><h2>Project</h2><ul><li><a href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Source code</a></li><li><a href="https://github.com/rahee554/FluxBrowser/releases">Releases</a></li><li><a href="https://github.com/rahee554/FluxBrowser/issues">Report a problem</a></li><li><a href="https://github.com/rahee554/FluxBrowser/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></nav>
 </div></footer>
 </body>

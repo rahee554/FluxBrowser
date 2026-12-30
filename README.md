@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
-    <img src="assets/brand/banner-light.svg" alt="flux browser. Built for speed. Engineered for automation." width="100%">
+    <img src="assets/brand/banner-light.svg" alt="FLUX Browser. Built for speed. Engineered for automation." width="100%">
   </picture>
 </p>
 
@@ -46,7 +46,7 @@ nothing away.
 | Your own DNS server, user agent for every site or a single one | ✓ | ✓ |
 | Request interceptor, request rules, device mode, cookie tools | | ✓ |
 | Isolated sessions: a tab with its own sign-ins | | ✓ |
-| AI agent control over MCP, debugging port for Playwright scripts | | ✓ |
+| AI Agent Control over MCP, debugging port for Playwright scripts | | ✓ |
 
 Every developer tool has its own switch and is off until you turn it on. What is off does not run.
 
@@ -87,7 +87,7 @@ close.
 | Isolated sessions | Be signed in to one site as several people at once |
 | User agent, proxy | A user agent per tab or session, a proxy per session |
 | Unpacked extensions | Load an extension from a folder while you build it |
-| Agent control | Let AI agents use the browser |
+| AI Agent Control | Let AI agents use the browser |
 | Debugging port | Connect your own Playwright or Puppeteer scripts |
 
 <p align="center"><img src="site/img/interceptor.webp" alt="The request interceptor below a page, with three stopped requests" width="90%"></p>
@@ -96,14 +96,14 @@ close.
 
 The MCP server is part of the browser. There is no Node process and no second browser to install.
 
-1. Turn on **Settings > Developer > Agent control**.
+1. Turn on **Settings > Developer > AI Agent Control**.
 2. Copy the command shown there into your terminal. For Claude Code it looks like this:
 
 ```powershell
 claude mcp add flux -- "C:\path\to\flux.exe" --mcp
 ```
 
-The agent now has 80 tools: open tabs, read pages, click, type, fill in forms, upload, stop and change requests, take pictures and more.
+The agent now has 86 tools: open tabs, read pages, click, type, fill in forms, upload, stop and change requests, take pictures and more.
 
 - **You can see it and stop it.** A tab an agent works in shows a lock and ignores your mouse and keyboard. **Take over** in
   the address bar stops the agent there, and only you can hand the tab back.
@@ -129,7 +129,7 @@ Playwright MCP also drives Firefox and WebKit and runs on macOS and Linux. Flux 
 [docs/MCP.md](docs/MCP.md).
 
 > [!WARNING]
-> An agent acts as you on every site you are signed in to. Agent control is off by default, answers only to programs on your own
+> An agent acts as you on every site you are signed in to. AI Agent Control is off by default, answers only to programs on your own
 > computer, and needs a token that changes on each run. Keep approving what your agent does.
 
 ## Install

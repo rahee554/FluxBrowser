@@ -3,7 +3,85 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-30
+
+Profiles, a password manager, encrypted data, and new tools for people who build with AI agents.
+
+### New
+- Profiles: work, home and more, each with its own cookies, sign-ins, user agent, colour and picture. A tab of a profile can be
+  brought to Main and keeps its own sign-ins there. Manage profiles opens in a window over the page.
+- A secret profile with a PIN or password. While it is locked its folder is encrypted and its tabs show only "Locked tab",
+  also after a restart and also in Main. It can lock itself after a while, have a fixed user agent, and its notifications can
+  be on or off while it is locked. A forgotten PIN cannot be reset.
+- Passwords: Flux asks to save one after you sign in, and offers the saved names when you click into a login field. It fills in only
+  after your click. Each profile has its own, and those of the secret profile open only with its PIN. Import from and export to other
+  browsers (CSV), and a suggestion for a new password. Main menu, Passwords.
+- "Show icon only" in the menu of a tab.
+- Main has a colour of its own like every profile, orange to begin with.
+- A tab can have a DNS server of its own: right-click the tab, DNS server. It opens with its own cookies and sign-ins, because
+  a DNS server belongs to a whole browser process. A small mark on the tab shows it. (Developer Mode)
+- A tab with its own user agent shows a mark to the left of the close button. Click it, or right-click the tab, to change or
+  clear the user agent.
+- The interceptor keeps a list of the requests that went through. Look at one, send it again with changes and read the answer,
+  or make a lasting rule of it.
+- Request rules can change the headers of an answer, and a redirect can keep the rest of the address, so a whole site can be
+  tried against your own server. Ready-made rules for CORS, content security policy, caching, errors and slow answers.
+- The cookie tools import and export cookies as JSON or `cookies.txt`, and copy the list as JSON.
+- Page tools in the developer dock: keep scripts and run them in the page, check a page (speed, access, errors) and show where a
+  problem is, start a site afresh without its data, and see which programs on this computer run a web server. (Developer Mode)
+- AI agents can run a whole test written in JavaScript in one call (`run_script`). A failure comes back with its line, the errors of
+  the page and a picture. Scripts that never end are stopped. Agents cannot read a page with a password you filled in.
+  In our small test an agent was about three times as fast as with Playwright's MCP server, step by step (docs/MCP.md, Speed).
+- Settings can restart Flux for a change that needs it, such as the debugging port.
+
+### New for people who build with AI agents (Developer Mode)
+- Point and ask: click a part of a page and write what you want. A connected agent gets the element, its styles, a picture and,
+  in a development build, the source file. Its answer comes back to you.
+- What happened: record a tab, and see its last 30 seconds in order: clicks, loads, errors, failed requests and small pictures.
+  Agents can read it too. Never in private tabs or the secret profile.
+- Before and after: remember a page, change it, and see what looks different, with new errors, failed requests and speed.
+- What makes it slow: a short list of what holds a page up, and what to do about it.
+- Save points: keep the cookies and storage of a site as they are now, and go back to them as often as you like.
+- Agents: who is connected, in which tabs, and what each one did. Pause one, or bring its hidden tab into view.
+- Agent rules: ask me first before an agent pays, sends, deletes or runs scripts; only these sites; and whether agents may use your
+  sign-ins. You can open single sessions to them for a test. "Ask me first" goes by the words on a button, so it can miss one.
+  With "only these sites", a tab an agent works in does not go to another site; the address you type yourself always works.
+- Flux runs without a window: `flux.exe --headless`, or `flux.exe --mcp --headless` for an agent. If Flux is open already, the
+  agent's tabs stay out of your tab bar.
+- An agent can work signed in as you with `session: "main"`, when you ask it to.
+- A tab an agent works in shows a small agent icon, with the agent's name when you point at it.
+
+### Changed
+- Addresses, titles, history, bookmarks and settings in Flux's own database are encrypted, with a key that Windows keeps for your
+  account. **Version 0.1 cannot open the database after 0.2 has started once.** The portable copy stays as it was, because it
+  moves between computers. Files that websites keep on the disk are as in Edge and Chrome: cookies encrypted, the rest not.
+- Messages are glass, come and go smoothly, stay for a shorter time, and appear on the side you choose.
+- A new logo: a globe whose bands make an F, with a cursor, in orange. The app, its icons, the installer and the website use it.
+- "Agent Control" is now called "AI Agent Control".
+- A private tab shows the icon of its site at the left and the private icon before the close button.
+- Animations has three choices: as Windows, on, and off.
+
+### Faster
+- Agents wait less: opening a page and waiting for it took an agent about 85 instead of 245 ms in our test on a local page.
+- Flux rests while an agent works in it. The small pulse in the bar kept the graphics card busy all the time; it now stops after a
+  few beats.
+- The window appears a little sooner after the start.
+
+### Fixed
+- Private tabs use the private mode of the engine: nothing of them is written to disk. Sites can now tell that the tab is
+  private, as in other browsers. Extensions do not run in private tabs; ad and tracker blocking does.
+- Moving backgrounds stood still when Windows was set to show no animations, and when the keyboard was in the page.
+- DevTools opened as a window for a moment before they moved to the side. They now open in their place.
+- DevTools in a window of their own could open behind Flux.
+- "Add rule" in the request rules did nothing.
+- "Try again" on a page that could not be opened showed Edge's own error page for a moment. The page of Flux now stays until the
+  site answers, and the button says "Trying…" for as long as it takes.
+- The icon of "Reopen closed tab" looked like a broken circle. It is now a clear arrow back.
+- Settings no longer change their width when you go from one page to another.
+- A right-click opened no menu on the new tab page, in Settings and beside an open menu.
+- On a computer with a slow disk the window could stay without tabs and buttons after a start.
+- "Put to sleep" did nothing for a tab that an AI agent had used in the last five minutes.
+- Pages could call a message function of the engine that led nowhere. It is switched off now.
 
 ## [0.1.0] - 2026-12-25
 

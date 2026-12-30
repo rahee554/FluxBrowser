@@ -4,6 +4,8 @@ The public browser and Developer Mode both install Chrome extensions (MV3 and MV
 "Load unpacked" is a Developer Mode feature (runtime gate, see Security). Code: `apps/desktop/src/ext/*` (CRX, manifest, registry, WebView2 calls) and
 `apps/desktop/src/app/extcmd.rs` (IPC, popup, sync). UI: `ui/src/lib/Ext*.svelte` (the manager and review dialog are lazy chunks).
 
+Extensions do not run in private tabs: WebView2 starts none in an InPrivate profile (OD-027). Flux puts none there and hides their buttons.
+
 ## How it works
 
 - WebView2 extensions are per profile. Every view is created with `with_browser_extensions_enabled(true)` (chrome,

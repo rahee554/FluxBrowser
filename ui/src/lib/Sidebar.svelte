@@ -5,8 +5,11 @@
   import { closeWithUndo, groupMenu, pickTab, tabMenu, targetIds } from "./actions";
   import { exportMenu, importSession } from "./sessionio";
   import { netTip } from "./netopts";
-  import { feat } from "./edition";
+  import { dev, feat } from "./edition";
+  import { uaName } from "./uas";
+  import { dnsName } from "./dns";
   import type { Group, Session, Tab } from "./types";
+  import { here } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
 
   // One list of the open tabs in their groups, and below it the sessions. Everything one can do with a row is in its menu
@@ -16,7 +19,7 @@
   let shut = $state<Record<string, boolean>>({ closed: true }), unused = $state(false);
   const ws = $derived(s.workspaces.find((w) => w.id === s.active_workspace_id));
   const many = $derived(feat("isolated_accounts") || s.sessions.filter((x) => !x.temporary).length > 1);
-  const main = $derived(s.sessions.find((x) => !x.temporary)?.id);
+  const main = $derived(s.sessions.find((x) => !x.temporary && !x.space)?.id);
   const tabs = $derived(visibleTabs(s));
   $effect(() => { if (only && !s.sessions.some((x) => x.id === only)) only = ""; });
   const found = $derived(tabs.filter((t) => (!q.trim() || `${tabTitle(t)} ${t.url}`.toLowerCase().includes(q.trim().toLowerCase())) && (!only || t.session_id === only)));
@@ -29,19 +32,20 @@
     return out;
   });
   const count = (id: string) => s.tabs.filter((t) => t.session_id === id).length;
-  const used = $derived(s.sessions.filter((x) => x.id === main || count(x.id)));
-  const spare = $derived(s.sessions.filter((x) => x.id !== main && !count(x.id)));
+  // Profiles have a menu of their own.
+  const used = $derived(s.sessions.filter((x) => !x.space && (x.id === main || count(x.id))));
+  const spare = $derived(s.sessions.filter((x) => !x.space && x.id !== main && !count(x.id)));
   const words = (n: number) => (n === 1 ? "1 tab" : `${n} tabs`);
 
   const prompt = (title: string, value: string, confirm: string, onOk: (v: string) => void) => confirmDialog({ title, input: { value }, confirm, onOk });
   const newWorkspace = () => prompt("New workspace", "", "Create", (name) => send({ cmd: "create_workspace", name }));
   function workspaces(e: MouseEvent) {
     menuAt(e.currentTarget as Element, [
-      ...s.workspaces.map((w): MenuItem => ({ label: w.name, checked: w.id === s.active_workspace_id, run: () => send({ cmd: "switch_workspace", id: w.id }) })),
+      ...s.workspaces.filter((w) => !s.sessions.some((x) => x.space?.workspace_id === w.id)).map((w): MenuItem => ({ label: w.name, checked: w.id === s.active_workspace_id, run: () => send({ cmd: "switch_workspace", id: w.id }) })),
       { sep: true },
       { label: "New workspace…", icon: "plus", run: newWorkspace },
-      ...(ws ? [{ label: "Rename this one…", icon: "edit", run: () => prompt("Rename workspace", ws.name, "Rename", (name) => send({ cmd: "update_workspace", id: ws.id, name })) },
-        { label: "Delete this one…", icon: "trash", disabled: s.workspaces.length < 2, run: () => confirmDialog({ title: `Delete workspace “${ws.name}”?`, message: "Its tabs and groups close. Sessions stay.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: ws.id }) }) }] : []),
+      ...(ws && !here() ? [{ label: "Rename this one…", icon: "edit", run: () => prompt("Rename workspace", ws.name, "Rename", (name) => send({ cmd: "update_workspace", id: ws.id, name })) },
+        { label: "Delete this one…", icon: "trash", disabled: s.workspaces.length - s.sessions.filter((x) => x.space).length < 2, run: () => confirmDialog({ title: `Delete workspace “${ws.name}”?`, message: "Its tabs and groups close. Sessions stay.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: ws.id }) }) }] : []),
     ]);
   }
   const open = (x: Session) => send({ cmd: "new_tab", mode: "existing", session_id: x.id });
@@ -72,9 +76,12 @@
 {#snippet tabRow(t: Tab)}{@const x = sessionOf(s, t.session_id)}
   <li class="row" class:cur={t.id === s.active_tab_id} class:picked={ui.selection.includes(t.id)} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
     <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={(e) => pickTab(e, t, found)} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo(targetIds(t))}>
-      <span class="fv">{#if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" />{:else}<Icon name={t.url === "about:settings" ? "gear" : x?.temporary ? "private" : "globe"} size={15} />{/if}</span>
+      <span class="fv">{#if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" />{:else}<Icon name={t.locked ? "lock" : t.url === "about:settings" ? "gear" : "globe"} size={15} />{/if}</span>
       <span class="truncate">{tabTitle(t)}</span>
       {#if many && t.session_id !== main && !only}<span class="tag truncate" style:--c={x?.color ?? "var(--dot-neutral)"}>{x?.name ?? ""}</span>{/if}
+      {#if dev.on && t.user_agent}<span class="muted has" title="User agent: {uaName(t.user_agent, s.settings.user_agents)}"><Icon name="idcard" size={14} /></span>{/if}
+      {#if dev.on && x?.dns_server}<span class="muted has" title="DNS server: {dnsName(x.dns_server)}"><Icon name="server" size={14} /></span>{/if}
+      {#if x?.temporary}<span class="muted has" title="Private tab"><Icon name="private" size={14} /></span>{/if}
     </button>
     <button class="icon-btn mini" tabindex="-1" aria-label="Close {tabTitle(t)}" onclick={() => closeWithUndo([t.id])}><Icon name="x" size={13} /></button>
   </li>

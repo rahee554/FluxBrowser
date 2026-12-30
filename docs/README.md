@@ -6,7 +6,7 @@ some use the former name DotLane.
 | Topic | Doc |
 |---|---|
 | Using Flux | [../README.md](../README.md) |
-| Developer Mode and agent control | [../README-dev.md](../README-dev.md), [EDITIONS.md](EDITIONS.md) |
+| Developer Mode and AI Agent Control | [../README-dev.md](../README-dev.md), [EDITIONS.md](EDITIONS.md) |
 | Agents and MCP | [MCP.md](MCP.md) |
 | Architecture | [../ARCHITECTURE.md](../ARCHITECTURE.md) |
 | IPC contract (binding) | [IPC.md](IPC.md) |

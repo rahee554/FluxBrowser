@@ -15,6 +15,32 @@ Session fields (planned, per [IPC](IPC.md)):
 - `temporary` (persistent or temporary)
 - Tab references and status are derived, not stored on the session
 
+## Profiles (OD-028)
+
+A profile is a session with a workspace of its own (`Session.space`). Status: see
+[FEATURE_INVENTORY](audit/FEATURE_INVENTORY.md) section 2.9.
+
+- Shared by all profiles: bookmarks, history, settings. Own to each profile: tabs, cookies, sign-ins, site data, user agent.
+- Main is the profile of the tabs that have none. It has a colour (orange by default, `Settings.interface.main_color`)
+  and a picture (`main_avatar`).
+- Create and edit in Manage profiles, a window over the page. Developer Mode is not needed.
+- A tab of a profile can be shown among the Main tabs (`tabs_to_main`). It keeps its own sign-ins there.
+- **Secret profile:** at most one. It has a PIN or password of 4 to 128 characters and starts locked after every start.
+  It locks by hand or after `lock_after_min` minutes.
+- While it is locked its tabs show "Locked tab", with no address, title or icon. Commands that name one are refused
+  (exceptions in [IPC](IPC.md#profiles-od-028-od-030-behaviour-docssession_managementmd)). Its tabs never enter history,
+  closed tabs or bookmarks. Agents, the automation API and the MCP server do not see it.
+- `notify_locked` sets whether its pages notify while it is locked. Its folder is sealed only when Flux closes, because
+  the pages stay loaded (see the limits below).
+- A forgotten PIN cannot be reset. The profile can only be deleted.
+- Encryption of the profile folder: [SECURITY](SECURITY.md#encryption-at-rest-od-030).
+
+Limits, told to the user (full text in [OD-028](decisions/OD-028-profiles.md)):
+
+- Notifications that a site sends through its service worker are shown by WebView2. Flux gets no event for them, so they
+  can show over the lock. The profile's switches do not reach them.
+- After a start nothing notifies until the profile was unlocked once.
+
 ## Modes for a new tab
 
 | Mode | IPC `mode` | Behavior |
@@ -43,4 +69,4 @@ Session fields (planned, per [IPC](IPC.md)):
 
 - Profile isolation is per WebView2 profile name inside one environment. This has been checked at the POC
   level only; the manual isolation test in DEVELOPMENT.md is the acceptance check.
-- Proxy and user-agent per session are in the product goal but not designed here yet.
+- Profile user agent: see Profiles above. Proxy per session: see [NETWORK](NETWORK.md).

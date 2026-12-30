@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { ui, closeMenu } from "./ui.svelte";
   import { send } from "./ipc.svelte";
   import MenuList from "./MenuList.svelte";
@@ -19,6 +20,13 @@
     box.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
     return () => ro.disconnect();
   });
+  // A right-click beside an open menu opens the menu of what is there, instead of only closing this one.
+  async function next(e: MouseEvent) {
+    e.preventDefault(); closeMenu();
+    await tick();
+    const { clientX, clientY } = e;
+    document.elementFromPoint(clientX, clientY)?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY, button: 2 }));
+  }
   function escape() {
     const back = ui.menu?.opener;
     closeMenu();
@@ -30,7 +38,7 @@
 <svelte:window onblur={() => window.ipc && closeMenu()} onresize={closeMenu} />
 {#if ui.menu}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="backdrop" onpointerdown={closeMenu} oncontextmenu={(e) => { e.preventDefault(); closeMenu(); }}></div>
+  <div class="backdrop" onpointerdown={(e) => e.button !== 2 && closeMenu()} oncontextmenu={next}></div>
   {#key ui.menu}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="host" bind:this={box} style:left="{pos.x}px" style:top="{pos.y}px" onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); escape(); } else if (e.key === "Tab") { e.preventDefault(); escape(); } }}>

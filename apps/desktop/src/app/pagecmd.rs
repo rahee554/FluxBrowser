@@ -15,10 +15,12 @@ impl App {
             return d.close();
         }
         self.devtools_watch();
-        // One in its own window only comes to the front: no window opens that this tab would be remembered for.
-        if !self.views.docks.iter().any(|d| d.tab == id && d.alive()) {
-            self.devtools_for = Some((id.to_string(), Instant::now()));
+        // One in its own window only comes to the front.
+        let own = |d: &&devdock::DevWin| d.tab == id && d.alive();
+        if let Some(d) = self.views.docks.iter().find(own) {
+            return d.front();
         }
+        self.devtools_for = Some((id.to_string(), Instant::now()));
         match self.views.get(id) {
             Some(v) => platform::open_devtools(v),
             None => self.toast("info", "Tab is not loaded; activate it first"),
@@ -34,7 +36,9 @@ impl App {
     /// Hear about DevTools windows, also those opened with "Inspect" in the page menu. Nothing while they are off.
     pub(super) fn devtools_watch(&mut self) {
         if self.b.settings.effective().devtools_shortcut {
-            devdock::watch(self.views.browser_pids(), &self.proxy);
+            use tao::platform::windows::WindowExtWindows;
+            let main = (self.b.settings.devtools_side != "window").then(|| self.win.hwnd());
+            devdock::watch(self.views.browser_pids(), main, &self.proxy);
         }
     }
 
@@ -54,8 +58,12 @@ impl App {
         let Some(tab) = asked.or_else(|| self.b.active_tab_id.clone()) else {
             return;
         };
-        self.views.docks.push(devdock::DevWin::new(tab, win));
+        let d = devdock::claim(tab, win);
+        self.views.docks.push(d);
         self.devtools_side();
+        if let Some(d) = self.views.docks.last().filter(|d| !d.docked()) {
+            d.front();
+        }
         self.finish();
     }
 
@@ -85,9 +93,10 @@ impl App {
     // ---------- permission questions ----------
 
     pub(super) fn send_permission_asks(&self) {
-        self.send(&Msg::PermissionAsks {
-            items: &permissions::asks(),
-        });
+        let mut items = permissions::asks();
+        // Behind the lock a question waits; it would name the site.
+        items.retain(|a| !self.b.tab_locked(&a.tab));
+        self.send(&Msg::PermissionAsks { items: &items });
     }
 
     /// Answers "until I close this site" and open questions end with the page they belong to.
@@ -128,7 +137,7 @@ impl App {
 
     pub(super) fn shot_event(&self, id: &str, jpeg: Option<Vec<u8>>) {
         // Another tab may be on screen by now; the picture was still taken of this one.
-        if let Some(j) = jpeg.filter(|_| self.b.tab(id).is_some()) {
+        if let Some(j) = jpeg.filter(|_| self.b.tab(id).is_some() && !self.b.tab_locked(id)) {
             let rev = crate::assets::set_shot(j);
             self.send(&Msg::TabShot { id, rev });
         }
@@ -162,6 +171,9 @@ impl App {
     /// world of its own that the page cannot reach; it answers this one call and can do nothing else (OD-025).
     pub(super) fn store_refresh(&mut self) {
         let now = self.b.active_tab_id.as_ref().and_then(|id| {
+            if self.b.tab_locked(id) {
+                return None;
+            }
             let t = self.b.tab(id)?;
             let ext = crate::ext::parse_store_input(&t.url)
                 .filter(|_| crate::ext::is_store_page(&t.url))?;
@@ -239,7 +251,7 @@ impl App {
             .tabs
             .iter()
             // Nothing of a private tab is written to disk.
-            .filter(|t| !self.b.session(&t.session_id).is_some_and(|s| s.temporary))
+            .filter(|t| !self.b.session(&t.session_id).is_some_and(|s| s.discreet()))
             .filter_map(|t| {
                 let min = if t.keep_awake { Some(0) } else { t.sleep_after };
                 Some((t.id.as_str(), min?))

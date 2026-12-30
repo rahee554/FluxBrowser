@@ -51,6 +51,7 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (k @ 0x31..=0x39, true, false, false) => TABS[(k - 0x31) as usize],   // Ctrl+1..9
         (k @ 0x61..=0x69, true, false, false) => TABS[(k - 0x61) as usize], // the same on the number pad
         (0x4E, true, true, false) => "new_temp",                            // Ctrl+Shift+N
+        (0x4C, true, true, false) => "lock_profile",                        // Ctrl+Shift+L
         (0x53, true, true, false) => "new_same",                            // Ctrl+Shift+S
         (0x4B, true, true, false) => "duplicate",                           // Ctrl+Shift+K
         (0x50, true, true, false) => "pin",                                 // Ctrl+Shift+P
@@ -99,6 +100,30 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (0x4D, true, true, false) => "device_mode", // Ctrl+Shift+M
         _ => return None,
     })
+}
+
+/// Whether the user works in the window `hwnd`, in a page of it too.
+pub fn in_front(hwnd: isize) -> bool {
+    // SAFETY: takes nothing and gives a handle that is only compared.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize == hwnd
+}
+
+/// Time since the last key press or mouse movement anywhere in Windows.
+pub fn idle_time() -> std::time::Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut i = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `i` is a live, correctly sized out-struct; GetTickCount takes nothing.
+    let ms = unsafe {
+        if !GetLastInputInfo(&mut i).as_bool() {
+            return std::time::Duration::MAX; // unknown: counts as away
+        }
+        GetTickCount().wrapping_sub(i.dwTime)
+    };
+    std::time::Duration::from_millis(ms.into())
 }
 
 fn down(vk: i32) -> bool {
@@ -175,6 +200,7 @@ pub fn hook_page(
         hook_keys(&controller, proxy.clone(), false)?;
         // Id of the navigation that began last. Rc: all handlers run on this thread.
         let latest = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let broken = std::rc::Rc::new(std::cell::Cell::new(0u64));
 
         let wv = controller.CoreWebView2()?;
         let (p, t) = (proxy.clone(), tab.clone());
@@ -191,14 +217,15 @@ pub fn hook_page(
         )?;
         if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
             let (p, t) = (proxy.clone(), tab.clone());
-            let latest = latest.clone();
+            let (latest, broken) = (latest.clone(), broken.clone());
             wv2.add_DOMContentLoaded(
                 &DOMContentLoadedEventHandler::create(Box::new(move |_, args| {
                     let mut id = 0u64;
                     if let Some(a) = args {
                         a.NavigationId(&mut id)?;
                     }
-                    if id == latest.get() {
+                    // The engine's error page is no page: that load ends with its error, below.
+                    if id == latest.get() && id != broken.get() {
                         let _ = p.send_event(Ev::Ready(t.clone()));
                     }
                     Ok(())
@@ -235,8 +262,23 @@ pub fn hook_page(
             })),
             &mut token,
         )?;
+        // In tabs agents work in, frames keep to the sites the user allows (app/guard.rs).
+        let t = tab.clone();
+        wv.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    let mut s = windows::core::PWSTR::null();
+                    a.Uri(&mut s)?;
+                    if !crate::app::guard::frame_ok(&t, &take_pwstr(s)) {
+                        a.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         // Best effort: an older WebView2 runtime without one of these still browses.
-        hook_loads(&wv, &tab, &proxy, latest)?;
+        hook_loads(&wv, &tab, &proxy, latest, broken)?;
         let _ = hook_audio(&wv, &tab, &proxy);
         let (p, t) = (proxy.clone(), tab.clone());
         let _ = wv.add_WindowCloseRequested(
@@ -368,33 +410,86 @@ fn has_internet() -> bool {
     }
 }
 
-/// The end of a page load, and `Tab.error`: a new navigation clears it, a failed one sets it. Only the latest navigation
-/// (`latest`, its id) counts: the end of a page that was already replaced must not bring its address back.
+/// What the end of a navigation does to `Tab.error`: `Some(None)` clears it, `Some(Some(e))` sets it, `None` leaves it.
+/// `landed`: a document came, also one of the engine's own (certificate warning). Without one (Stop, a download) the view
+/// still shows what it had, and after a failed load that is Edge's error page: ours must stay in front of it.
+fn settled(ok: bool, landed: bool, failed: Option<LoadError>) -> Option<Option<LoadError>> {
+    match failed {
+        _ if ok => Some(None),
+        Some(e) => Some(Some(e)),
+        None if landed => Some(None),
+        None => None,
+    }
+}
+
+/// The start and end of a page load, and `Tab.error`. A failed load sets it. It goes when another document arrives, not when a
+/// navigation starts: until then the view still holds Edge's error page, which showed for a moment on "Try again". Only the
+/// latest navigation (`latest`, its id) counts: the end of a page that was already replaced must not bring its address back.
 fn hook_loads(
     wv: &ICoreWebView2,
     tab: &str,
     px: &EventLoopProxy<Ev>,
     latest: std::rc::Rc<std::cell::Cell<u64>>,
+    broken: std::rc::Rc<std::cell::Cell<u64>>,
 ) -> windows_core::Result<()> {
     let (p1, t1, l1) = (px.clone(), tab.to_string(), latest.clone());
     let (p2, t2) = (px.clone(), tab.to_string());
+    let (p3, t3, l3) = (px.clone(), tab.to_string(), latest.clone());
+    // The navigation whose document came last.
+    let landed = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let landed3 = landed.clone();
     let mut tk = 0i64;
     // SAFETY: `wv` is a live COM reference on the UI thread; out-params are live locals and the handlers
-    // own what they capture (the Rc is only touched on this thread).
+    // own what they capture (the Rcs are only touched on this thread).
     unsafe {
         wv.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 if let Some(args) = args {
+                    let url = pwstr(|s| args.Uri(s));
+                    // The handler of the view (webviews.rs) stops these.
+                    if !crate::webviews::allowed_nav(&url) {
+                        return Ok(());
+                    }
+                    let mut id = 0u64;
+                    args.NavigationId(&mut id)?;
+                    // An agent works in this tab, and the user did not allow that site: the page that is there stays.
+                    if !crate::app::guard::nav_ok(&t1, id, &url) {
+                        args.SetCancel(true)?;
+                        let _ = p1.send_event(Ev::Kept(t1.clone(), url));
+                        return Ok(());
+                    }
                     if let Some(wv) = wv {
-                        let url = pwstr(|s| args.Uri(s));
                         if let Err(e) = crate::ua::starting(&wv, &t1, &url) {
                             tracing::warn!("user agent not set: {e}");
                         }
                     }
-                    let mut id = 0u64;
-                    args.NavigationId(&mut id)?;
                     l1.set(id);
-                    let _ = p1.send_event(Ev::LoadError(t1.clone(), None));
+                    // The user expects the spinner now. The end of the load comes from below, which knows whether it
+                    // still is the current one.
+                    let _ = p1.send_event(Ev::Load(t1.clone(), true, url));
+                    let _ = p1.send_event(Ev::LoadStart(t1.clone()));
+                }
+                Ok(())
+            })),
+            &mut tk,
+        )?;
+        wv.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let (mut id, mut bad) = (0u64, windows_core::BOOL(0));
+                    args.NavigationId(&mut id)?;
+                    args.IsErrorPage(&mut bad)?;
+                    crate::app::guard::nav_in(&t3, id);
+                    if bad.as_bool() {
+                        broken.set(id);
+                    }
+                    if id == l3.get() {
+                        landed3.set(id);
+                        // An error page waits for the end of the navigation, which says what went wrong.
+                        if !bad.as_bool() {
+                            let _ = p3.send_event(Ev::LoadError(t3.clone(), None));
+                        }
+                    }
                 }
                 Ok(())
             })),
@@ -408,28 +503,37 @@ fn hook_loads(
                 let (mut id, mut ok) = (0u64, windows_core::BOOL(0));
                 args.NavigationId(&mut id)?;
                 args.IsSuccess(&mut ok)?;
+                if ok.as_bool() {
+                    crate::app::guard::nav_in(&t2, id); // a page kept in memory may come back without ContentLoading
+                }
+                crate::app::guard::nav_done(&t2, id);
                 if id != latest.get() {
                     return Ok(());
                 }
                 let mut s = windows::core::PWSTR::null();
                 wv.Source(&mut s)?;
                 let done = Ev::Load(t2.clone(), false, take_pwstr(s));
-                if ok.as_bool() {
-                    let _ = p2.send_event(done);
-                    return Ok(());
+                let mut failed = None;
+                if !ok.as_bool() {
+                    let mut st = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                    args.WebErrorStatus(&mut st)?;
+                    let mut http = 0i32;
+                    if let Ok(a2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                        let _ = a2.HttpStatusCode(&mut http);
+                    }
+                    failed = load_error(st, http, has_internet);
+                    if failed.is_some() {
+                        tracing::info!("page load failed: status {}", st.0);
+                    }
                 }
-                let mut st = COREWEBVIEW2_WEB_ERROR_STATUS(0);
-                args.WebErrorStatus(&mut st)?;
-                let mut http = 0i32;
-                if let Ok(a2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
-                    let _ = a2.HttpStatusCode(&mut http);
+                // Cleared before the end of the load, which writes the history; set after it, which takes the visit out.
+                let mut evs = vec![done];
+                if let Some(e) = settled(ok.as_bool(), landed.get() == id, failed) {
+                    let at = usize::from(e.is_some());
+                    evs.insert(at, Ev::LoadError(t2.clone(), e));
                 }
-                if let Some(e) = load_error(st, http, has_internet) {
-                    tracing::info!("page load failed: status {}", st.0);
-                    let _ = p2.send_event(done);
-                    let _ = p2.send_event(Ev::LoadError(t2.clone(), Some(e)));
-                } else {
-                    let _ = p2.send_event(done);
+                for e in evs {
+                    let _ = p2.send_event(e);
                 }
                 Ok(())
             })),
@@ -662,36 +766,133 @@ fn flag(f: impl FnOnce(*mut windows_core::BOOL) -> windows_core::Result<()>) -> 
 
 /// Put text on the clipboard.
 pub fn copy_text(text: &str) -> bool {
+    put_clipboard(text, &[])
+}
+
+/// Put a password on the clipboard, kept out of the clipboard history, the cloud and clipboard watchers.
+/// Returns the number of the clipboard's content, for `clear_clipboard_if`.
+pub fn copy_secret(text: &str) -> Option<u32> {
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    let hidden = [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+    ];
+    // SAFETY: no arguments.
+    put_clipboard(text, &hidden).then(|| unsafe { GetClipboardSequenceNumber() })
+}
+
+/// Empty the clipboard if it still holds what had the number `seq`.
+pub fn clear_clipboard_if(seq: u32) {
+    use windows::Win32::System::DataExchange::*;
+    // SAFETY: no pointers; an opened clipboard is always closed.
+    unsafe {
+        if GetClipboardSequenceNumber() == seq && OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// The text, and each of `zeroed` as a format whose value is a zero DWORD.
+fn put_clipboard(text: &str, zeroed: &[&str]) -> bool {
     use windows::Win32::System::{DataExchange::*, Memory::*};
     const CF_UNICODETEXT: u32 = 13;
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // SAFETY: the memory block is as large as `wide`, is written only while locked, and belongs to the system
-    // after a successful SetClipboardData (freed here when that fails). An opened clipboard is always closed.
-    unsafe {
-        if OpenClipboard(None).is_err() {
-            return false;
-        }
-        let ok = (|| {
-            EmptyClipboard().ok()?;
-            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
-            let at = GlobalLock(mem) as *mut u16;
+    let mut wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: each memory block is as large as what is copied into it, is written only while locked, and belongs
+    // to the system after a successful SetClipboardData (freed here when that fails). An opened clipboard is
+    // always closed. The format names are owned HSTRINGs that live through the call.
+    let ok = unsafe {
+        let set = |format: u32, data: &[u8]| {
+            let mem = GlobalAlloc(GMEM_MOVEABLE, data.len()).ok()?;
+            let at = GlobalLock(mem) as *mut u8;
             if !at.is_null() {
-                at.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+                at.copy_from_nonoverlapping(data.as_ptr(), data.len());
                 let _ = GlobalUnlock(mem);
-                if SetClipboardData(
-                    CF_UNICODETEXT,
-                    Some(windows::Win32::Foundation::HANDLE(mem.0)),
-                )
-                .is_ok()
+                if SetClipboardData(format, Some(windows::Win32::Foundation::HANDLE(mem.0))).is_ok()
                 {
                     return Some(());
                 }
             }
             let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
             None
+        };
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let ok = (|| {
+            EmptyClipboard().ok()?;
+            // Before the text: a watcher must not see the text without them.
+            for name in zeroed {
+                let f = RegisterClipboardFormatW(&windows::core::HSTRING::from(*name));
+                if f == 0 {
+                    return None;
+                }
+                set(f, &0u32.to_ne_bytes())?;
+            }
+            let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
+            set(CF_UNICODETEXT, bytes)
         })();
         let _ = CloseClipboard();
         ok.is_some()
+    };
+    wide.fill(0);
+    std::hint::black_box(&wide);
+    ok
+}
+
+/// What Windows Hello said.
+pub enum Hello {
+    Yes,
+    /// Cancelled or failed.
+    No,
+    /// This computer or account has no such check.
+    Unavailable,
+}
+
+/// Ask Windows to check that it is the user, over the window `hwnd`. `done` runs on another thread.
+pub fn hello(hwnd: isize, message: &str, done: impl FnOnce(Hello) + Send + 'static) {
+    use windows::Security::Credentials::UI::{
+        UserConsentVerificationResult as Said, UserConsentVerifier,
+    };
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+    /// The call for a window returns the same kind of operation as the one for an app without windows. Taking
+    /// the type from that one saves a dependency on the crate that names it.
+    fn for_window<T: windows::core::Interface>(
+        _like: impl FnOnce(&windows::core::HSTRING) -> windows::core::Result<T>,
+        hwnd: isize,
+        message: &str,
+    ) -> windows::core::Result<T> {
+        let interop = windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+        // SAFETY: `hwnd` is the live main window (the caller runs on its thread); the HSTRING is an owned
+        // temporary that lives through the call. `T` is the interface asked for, checked by the system.
+        unsafe {
+            interop.RequestVerificationForWindowAsync(
+                HWND(hwnd as _),
+                &windows::core::HSTRING::from(message),
+            )
+        }
+    }
+    let like = |m: &windows::core::HSTRING| UserConsentVerifier::RequestVerificationAsync(m);
+    let op = for_window(like, hwnd, message);
+    match op {
+        Ok(op) => {
+            std::thread::spawn(move || {
+                done(match op.join() {
+                    Ok(Said::Verified) => Hello::Yes,
+                    Ok(
+                        Said::DeviceNotPresent
+                        | Said::NotConfiguredForUser
+                        | Said::DisabledByPolicy,
+                    ) => Hello::Unavailable,
+                    _ => Hello::No,
+                })
+            });
+        }
+        Err(e) => {
+            tracing::warn!("Windows Hello is not available: {e}");
+            done(Hello::Unavailable);
+        }
     }
 }
 
@@ -702,6 +903,149 @@ fn menu_text(sel: &str) -> String {
         format!("{}…", one.chars().take(30).collect::<String>())
     } else {
         one
+    }
+}
+
+/// Changes the native menu that is about to open (see `hook_page_menu`).
+fn page_menu(
+    wv: &ICoreWebView2,
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+    tab: &str,
+    px: &EventLoopProxy<Ev>,
+) -> windows_core::Result<()> {
+    // SAFETY: as in `hook_page_menu`: everything is borrowed or owned for this synchronous call on the UI thread.
+    unsafe {
+        let env: ICoreWebView2Environment9 = wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+        let (items, target) = (args.MenuItems()?, args.ContextMenuTarget()?);
+        let count = || {
+            let mut n = 0u32;
+            items.Count(&mut n).map(|()| n)
+        };
+        let name = |i: u32| {
+            let it = items.GetValueAtIndex(i)?;
+            let mut k = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+            it.Kind(&mut k)?;
+            windows_core::Result::Ok((pwstr(|s| it.Name(s)), k))
+        };
+        for i in (0..count()?).rev() {
+            let (n, k) = name(i)?;
+            let useless = match n.as_str() {
+                "openLinkInNewWindow" => true, // there is one window: it would be a tab as well
+                "moreTools" => true,
+                // Edge's "Import passwords". "Writing direction" has the same name, as a submenu.
+                "other" => k == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                _ => false,
+            };
+            if useless {
+                items.RemoveValueAtIndex(i)?;
+            }
+        }
+        // Position of a native item, or the end.
+        let at = |want: &str| -> windows_core::Result<u32> {
+            let n = count()?;
+            for i in 0..n {
+                if name(i)?.0 == want {
+                    return Ok(i);
+                }
+            }
+            Ok(n)
+        };
+        let line = |at: u32| -> windows_core::Result<()> {
+            let sep = env.CreateContextMenuItem(
+                &windows::core::HSTRING::new(),
+                None,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+            )?;
+            items.InsertValueAtIndex(at, &sep)
+        };
+        let add = |at: u32, label: &str, act: PageMenu| -> windows_core::Result<()> {
+            let item = env.CreateContextMenuItem(
+                &windows::core::HSTRING::from(label),
+                None,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            )?;
+            let (p, t, mut tk) = (px.clone(), tab.to_string(), 0i64);
+            item.add_CustomItemSelected(
+                &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                    let _ = p.send_event(Ev::PageMenu(t.clone(), act.clone()));
+                    Ok(())
+                })),
+                &mut tk,
+            )?;
+            items.InsertValueAtIndex(at, &item)
+        };
+        let opens =
+            |u: &str| crate::webviews::allowed_nav(u) && u.to_ascii_lowercase().starts_with("http");
+        let (link, editable) = (
+            flag(|b| target.HasLinkUri(b)),
+            flag(|b| target.IsEditable(b)),
+        );
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
+        target.Kind(&mut kind)?;
+        // The same command with the name people know from Chrome.
+        let rename = |native: &str, label: &str, url: &str| -> windows_core::Result<()> {
+            let i = at(native)?;
+            if i < count()? && !url.is_empty() {
+                items.RemoveValueAtIndex(i)?;
+                add(i, label, PageMenu::Copy(url.into()))?;
+            }
+            Ok(())
+        };
+        if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+            let src = pwstr(|s| target.SourceUri(s));
+            rename("copyImageLocation", "Copy image address", &src)?;
+            if opens(&src) {
+                add(
+                    at("saveImageAs")?,
+                    "Open image in new tab",
+                    PageMenu::Open(src),
+                )?;
+            }
+        }
+        if link {
+            let url = pwstr(|s| target.LinkUri(s));
+            rename("copyLinkLocation", "Copy link address", &url)?;
+            if opens(&url) {
+                add(0, "Open link in new tab", PageMenu::Open(url.clone()))?;
+                add(1, "Open link in private tab", PageMenu::OpenPrivate(url))?;
+                line(2)?;
+            }
+        }
+        let selected = flag(|b| target.HasSelection(b));
+        if selected && !editable {
+            let sel = pwstr(|s| target.SelectionText(s));
+            let q: String = sel.trim().chars().take(500).collect();
+            if !q.is_empty() {
+                let label = format!("Search the web for “{}”", menu_text(&q).replace('&', "&&"));
+                // After the copy commands, as in Chrome.
+                let copy = at("copy")?;
+                let next = at("copyLinkToHighlight")?;
+                let end = count()?;
+                let pos = if next < end {
+                    next + 1
+                } else {
+                    (copy + 1).min(end)
+                };
+                add(pos, &label, PageMenu::Search(q))?;
+            }
+        }
+        if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE && !link && !selected && !editable {
+            let page = pwstr(|s| target.PageUri(s));
+            if opens(&page) {
+                let i = at("inspectElement")?;
+                add(i, "View page source", PageMenu::Source)?;
+            }
+        }
+        // No separator at an end or beside another one.
+        let mut below = true;
+        for i in (0..count()?).rev() {
+            let sep = name(i)?.1 == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
+            if sep && (below || i == 0) {
+                items.RemoveValueAtIndex(i)?;
+            }
+            below = sep;
+        }
+        Ok(())
     }
 }
 
@@ -724,142 +1068,10 @@ fn hook_page_menu(
                 let (Some(wv), Some(args)) = (wv, args) else {
                     return Ok(());
                 };
-                let env: ICoreWebView2Environment9 =
-                    wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
-                let (items, target) = (args.MenuItems()?, args.ContextMenuTarget()?);
-                let count = || {
-                    let mut n = 0u32;
-                    items.Count(&mut n).map(|()| n)
-                };
-                let name = |i: u32| {
-                    let it = items.GetValueAtIndex(i)?;
-                    let mut k = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
-                    it.Kind(&mut k)?;
-                    windows_core::Result::Ok((pwstr(|s| it.Name(s)), k))
-                };
-                for i in (0..count()?).rev() {
-                    let (n, k) = name(i)?;
-                    let useless = match n.as_str() {
-                        "openLinkInNewWindow" => true, // there is one window: it would be a tab as well
-                        "moreTools" => true,
-                        // Edge's "Import passwords". "Writing direction" has the same name, as a submenu.
-                        "other" => k == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                        _ => false,
-                    };
-                    if useless {
-                        items.RemoveValueAtIndex(i)?;
-                    }
-                }
-                // Position of a native item, or the end.
-                let at = |want: &str| -> windows_core::Result<u32> {
-                    let n = count()?;
-                    for i in 0..n {
-                        if name(i)?.0 == want {
-                            return Ok(i);
-                        }
-                    }
-                    Ok(n)
-                };
-                let line = |at: u32| -> windows_core::Result<()> {
-                    let sep = env.CreateContextMenuItem(
-                        &windows::core::HSTRING::new(),
-                        None,
-                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-                    )?;
-                    items.InsertValueAtIndex(at, &sep)
-                };
-                let add = |at: u32, label: &str, act: PageMenu| -> windows_core::Result<()> {
-                    let item = env.CreateContextMenuItem(
-                        &windows::core::HSTRING::from(label),
-                        None,
-                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                    )?;
-                    let (p, t, mut tk) = (px.clone(), tab.clone(), 0i64);
-                    item.add_CustomItemSelected(
-                        &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                            let _ = p.send_event(Ev::PageMenu(t.clone(), act.clone()));
-                            Ok(())
-                        })),
-                        &mut tk,
-                    )?;
-                    items.InsertValueAtIndex(at, &item)
-                };
-                let opens = |u: &str| {
-                    crate::webviews::allowed_nav(u) && u.to_ascii_lowercase().starts_with("http")
-                };
-                let (link, editable) = (
-                    flag(|b| target.HasLinkUri(b)),
-                    flag(|b| target.IsEditable(b)),
-                );
-                let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
-                target.Kind(&mut kind)?;
-                // The same command with the name people know from Chrome.
-                let rename = |native: &str, label: &str, url: &str| -> windows_core::Result<()> {
-                    let i = at(native)?;
-                    if i < count()? && !url.is_empty() {
-                        items.RemoveValueAtIndex(i)?;
-                        add(i, label, PageMenu::Copy(url.into()))?;
-                    }
-                    Ok(())
-                };
-                if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
-                    let src = pwstr(|s| target.SourceUri(s));
-                    rename("copyImageLocation", "Copy image address", &src)?;
-                    if opens(&src) {
-                        add(
-                            at("saveImageAs")?,
-                            "Open image in new tab",
-                            PageMenu::Open(src),
-                        )?;
-                    }
-                }
-                if link {
-                    let url = pwstr(|s| target.LinkUri(s));
-                    rename("copyLinkLocation", "Copy link address", &url)?;
-                    if opens(&url) {
-                        add(0, "Open link in new tab", PageMenu::Open(url.clone()))?;
-                        add(1, "Open link in private tab", PageMenu::OpenPrivate(url))?;
-                        line(2)?;
-                    }
-                }
-                let selected = flag(|b| target.HasSelection(b));
-                if selected && !editable {
-                    let sel = pwstr(|s| target.SelectionText(s));
-                    let q: String = sel.trim().chars().take(500).collect();
-                    if !q.is_empty() {
-                        let label =
-                            format!("Search the web for “{}”", menu_text(&q).replace('&', "&&"));
-                        // After the copy commands, as in Chrome.
-                        let copy = at("copy")?;
-                        let next = at("copyLinkToHighlight")?;
-                        let end = count()?;
-                        let pos = if next < end {
-                            next + 1
-                        } else {
-                            (copy + 1).min(end)
-                        };
-                        add(pos, &label, PageMenu::Search(q))?;
-                    }
-                }
-                if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE
-                    && !link
-                    && !selected
-                    && !editable
-                {
-                    let page = pwstr(|s| target.PageUri(s));
-                    if opens(&page) {
-                        let i = at("inspectElement")?;
-                        add(i, "View page source", PageMenu::Source)?;
-                    }
-                }
-                // No separator at an end or beside another one.
-                let mut below = true;
-                for i in (0..count()?).rev() {
-                    let sep = name(i)?.1 == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
-                    if sep && (below || i == 0) {
-                        items.RemoveValueAtIndex(i)?;
-                    }
-                    below = sep;
+                // An error handed back to WebView2 would cost the whole menu: then it opens as it is.
+                let done = page_menu(&wv, &args, &tab, &px);
+                if let Err(e) = done {
+                    tracing::warn!("page menu not completed: {e}");
                 }
                 Ok(())
             })),
@@ -1238,6 +1450,17 @@ pub fn set_devtools_view(view: &WebView, on: bool) {
     }
 }
 
+/// Pages get no way to send Flux a message. Nothing listens to page views anyway; this takes the way itself out.
+pub fn no_messages(view: &WebView) {
+    // SAFETY: as in `set_devtools_view`; both setters take plain bools.
+    unsafe {
+        if let Ok(s) = view.webview().Settings() {
+            let _ = s.SetIsWebMessageEnabled(false);
+            let _ = s.SetAreHostObjectsAllowed(false);
+        }
+    }
+}
+
 /// Open the DevTools window of a page view (caller checked Developer Mode).
 pub fn open_devtools(view: &WebView) {
     set_devtools_view(view, true);
@@ -1456,6 +1679,22 @@ mod tests {
     use super::map_shortcut as m;
 
     #[test]
+    fn an_error_stays_until_a_document_replaces_it() {
+        use super::settled;
+        use crate::model::LoadError::Refused;
+        // "Try again" fails again: set anew, never cleared in between.
+        assert_eq!(settled(false, true, Some(Refused)), Some(Some(Refused)));
+        assert_eq!(settled(false, false, Some(Refused)), Some(Some(Refused)));
+        // Stop, or a download from an error page: the view still holds Edge's error page.
+        assert_eq!(settled(false, false, None), None);
+        // A certificate warning is a page of the engine that must be seen.
+        assert_eq!(settled(false, true, None), Some(None));
+        assert_eq!(settled(true, true, None), Some(None));
+        // Back from the page cache: no ContentLoading, but it worked.
+        assert_eq!(settled(true, false, None), Some(None));
+    }
+
+    #[test]
     fn load_errors_map_to_tab_error() {
         use super::load_error;
         use crate::model::LoadError;
@@ -1517,6 +1756,7 @@ mod tests {
         is(cs(0x21), "move_left");
         is(cs(0x22), "move_right");
         is(cs(0x4E), "new_temp");
+        is(cs(0x4C), "lock_profile");
         is(c(0x44), "bookmark");
         is(cs(0x4B), "duplicate");
         is(cs(0x42), "toggle_bookmarks_bar");

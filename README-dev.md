@@ -1,4 +1,4 @@
-# Flux: Developer Mode and agent control
+# Flux: Developer Mode and AI Agent Control
 
 For the public browser, see [README.md](README.md). There is one browser: `flux.exe`. Developer Mode is a Settings
 switch, off by default. It never removes or changes a public feature. Decision: [OD-021](docs/decisions/OD-021-one-browser-agent-control.md).
@@ -25,15 +25,16 @@ Developer Mode is off.
 | Request rules | Network request rules. |
 | Cookie tools | Cookie tools for a tab's session. |
 | User agent per tab | Per-tab user agent and proxy. |
+| DNS server per tab | One tab asks another DNS server, with cookies of its own. |
 | Isolated sessions | A tab with its own cookies, storage and sign-ins (each session is its own WebView2 profile). |
 | Load unpacked extensions | Load an unpacked extension folder. |
-| Agent control | Local automation API and MCP access. See below. |
+| AI Agent Control | Local automation API and MCP access. See below. |
 
 Settings keys for each switch: see `apps/desktop/src/model.rs`.
 
-## Agent control
+## AI Agent Control
 
-Agent control is `developer.agent_control`. It is off by default.
+AI Agent Control is `developer.agent_control`. It is off by default.
 
 - **On:** the browser starts a local automation API on `127.0.0.1` on a random port. Each run gets a new random
   token. The port and token are written to `<data root>\automation.json`. Every command is logged once (no values)
@@ -46,7 +47,7 @@ Agent control is `developer.agent_control`. It is off by default.
 ## MCP server (for AI agents)
 
 The MCP server is the same exe, run with `--mcp` (stdio). It is a thin bridge to the automation API.
-Agent control must be on first.
+AI Agent Control must be on first.
 
 Claude Code setup:
 
@@ -70,7 +71,7 @@ Page content returned to an agent is untrusted data.
 
 ```powershell
 $env:FLUX_DATA_DIR = "C:\temp\flux-test"
-$env:FLUX_AUTOMATION = "1"    # this profile starts with Developer Mode and Agent control on
+$env:FLUX_AUTOMATION = "1"    # this profile starts with Developer Mode and AI Agent Control on
 flux.exe
 ```
 
@@ -82,7 +83,7 @@ An old `%LOCALAPPDATA%\DotlaneDev` folder from the earlier two-build setup is no
 
 ```powershell
 scripts\dev.ps1                 # debug build and UI watcher
-scripts\dev.ps1 -Automation -DataDir <folder>   # agent control on, separate data folder
+scripts\dev.ps1 -Automation -DataDir <folder>   # AI Agent Control on, separate data folder
 cd ui; npm run build; cd ..     # UI build to ui/dist
 ```
 

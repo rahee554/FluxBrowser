@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const RING: usize = 2000;
 pub const CONSOLE_RING: usize = 500;
+/// Most characters of one previewed object or uncaught error.
+const TEXT_CAP: usize = 4000;
 pub const BODY_CAP: usize = 5 * 1024 * 1024;
 /// CDP events forwarded to the event loop for every page view.
 pub const CDP_EVENTS: &[&str] = &[
@@ -19,6 +21,7 @@ pub const CDP_EVENTS: &[&str] = &[
     "Network.requestServedFromCache",
     "Fetch.requestPaused",
     "Runtime.consoleAPICalled",
+    "Runtime.exceptionThrown",
     "Log.entryAdded",
     // Page control for agents (agentcmd.rs)
     "Target.attachedToTarget",
@@ -27,6 +30,8 @@ pub const CDP_EVENTS: &[&str] = &[
     "Page.javascriptDialogClosed",
     "Page.frameNavigated",
     "Input.dragIntercepted",
+    // Pictures of a recorded tab (momentcmd.rs)
+    "Page.screencastFrame",
 ];
 
 /// Headers redacted from HAR output (and automation replies) unless secrets are requested.
@@ -93,6 +98,8 @@ pub struct TabNet {
     pub console: VecDeque<ConsoleMsg>,
     /// Console messages not yet streamed to the UI.
     pub console_out: Vec<ConsoleMsg>,
+    /// Messages pushed so far, also those the ring has dropped.
+    pub pushed: u64,
     seq: u32,
 }
 
@@ -143,6 +150,14 @@ impl TabNet {
 
     pub fn get(&self, id: &str) -> Option<&Rec> {
         self.recs.iter().rev().find(|r| r.e.req_id == id)
+    }
+
+    /// Drop what the newest requests sent, those of the last `secs` seconds.
+    pub fn forget_bodies(&mut self, secs: f64) {
+        let from = self.recs.back().map_or(0.0, |r| r.ts) - secs;
+        for r in self.recs.iter_mut().rev().take_while(|r| r.ts >= from) {
+            r.post = None;
+        }
     }
 
     pub fn clear(&mut self) {
@@ -347,9 +362,25 @@ impl TabNet {
             self.console_out.push(m.clone());
         }
         self.console.push_back(m);
+        self.pushed += 1;
     }
 
-    /// Console events: `Runtime.consoleAPICalled`, `Log.entryAdded`.
+    /// What was written since `pushed` was `from`, one line each; "" when nothing was. Bounded.
+    pub fn console_since(&self, from: u64) -> String {
+        let new = self
+            .pushed
+            .saturating_sub(from)
+            .min(self.console.len() as u64) as usize;
+        let lines: Vec<_> = self
+            .console
+            .iter()
+            .skip(self.console.len() - new)
+            .map(|m| format!("{}: {}", m.level, m.text))
+            .collect();
+        bounded(lines.join("\n"))
+    }
+
+    /// Console events: `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`, `Log.entryAdded`.
     pub fn console_event(&mut self, method: &str, p: &Value, now: i64) {
         let m = match method {
             "Runtime.consoleAPICalled" => {
@@ -367,7 +398,7 @@ impl TabNet {
                     .map(|a| match a.get("value") {
                         Some(Value::String(s)) => s.clone(),
                         Some(v) => v.to_string(),
-                        None => a["description"].as_str().unwrap_or("").to_string(),
+                        None => preview(a),
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -380,6 +411,28 @@ impl TabNet {
                         .map(String::from),
                 }
             }
+            "Runtime.exceptionThrown" => {
+                let d = &p["exceptionDetails"];
+                let head = d["text"].as_str().unwrap_or("Uncaught");
+                // An Error's description has its stack; a thrown value has only itself.
+                let ex = &d["exception"];
+                let what = match ex.get("value") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(v) => v.to_string(),
+                    None => preview(ex),
+                };
+                let top = &d["stackTrace"]["callFrames"][0];
+                let at = d["url"].as_str().or_else(|| top["url"].as_str());
+                ConsoleMsg {
+                    ts: now,
+                    level: "error".into(),
+                    text: bounded(format!("{head} {what}").trim_end().to_string()),
+                    // CDP counts lines from 0.
+                    url: at
+                        .filter(|u| !u.is_empty())
+                        .map(|u| format!("{u}:{}", d["lineNumber"].as_u64().unwrap_or(0) + 1)),
+                }
+            }
             "Log.entryAdded" => ConsoleMsg {
                 ts: now,
                 level: level(p["entry"]["level"].as_str().unwrap_or("info")),
@@ -390,6 +443,61 @@ impl TabNet {
         };
         self.push_console(m);
     }
+}
+
+fn bounded(mut t: String) -> String {
+    if let Some((i, _)) = t.char_indices().nth(TEXT_CAP) {
+        t.truncate(i);
+        t.push_str("...[truncated]");
+    }
+    t
+}
+
+/// A logged object with its fields, as far as CDP's preview has them; else its description.
+fn preview(a: &Value) -> String {
+    let description = a["description"].as_str().unwrap_or("");
+    let p = &a["preview"];
+    let array = a["subtype"] == "array" || a["subtype"] == "typedarray";
+    if !p.is_object()
+        || !matches!(
+            a["subtype"].as_str(),
+            None | Some("array" | "typedarray" | "map" | "set")
+        )
+    {
+        return description.to_string();
+    }
+    let value = |v: &Value| {
+        let t = v["value"]
+            .as_str()
+            .or_else(|| v["description"].as_str())
+            .unwrap_or("");
+        match v["type"].as_str() {
+            Some("string") => format!("{t:?}"),
+            _ => t.to_string(),
+        }
+    };
+    let list = |k: &str| p[k].as_array().into_iter().flatten();
+    let mut fields: Vec<String> = list("properties")
+        // A Map or Set says its size here and its content in `entries`.
+        .filter(|_| p["entries"].is_null())
+        .map(|f| match array {
+            true => value(f),
+            false => format!("{}: {}", f["name"].as_str().unwrap_or(""), value(f)),
+        })
+        .collect();
+    fields.extend(list("entries").map(|e| match e.get("key") {
+        Some(k) => format!("{} => {}", value(k), value(&e["value"])),
+        None => value(&e["value"]),
+    }));
+    if p["overflow"] == true {
+        fields.push("...".into());
+    }
+    let inner = fields.join(", ");
+    bounded(match (array, description) {
+        (true, _) => format!("[{inner}]"),
+        (false, "Object") => format!("{{{inner}}}"),
+        (false, d) => format!("{d} {{{inner}}}"),
+    })
 }
 
 fn level(t: &str) -> String {
@@ -463,12 +571,48 @@ pub enum Action {
         set: Headers,
         remove: Vec<String>,
     },
+    /// The answer still comes from the server; only its headers change.
+    ModifyResponse {
+        set: Headers,
+        remove: Vec<String>,
+    },
+    /// A `*` at the end takes over what the `*` at the end of the pattern stood for.
     Redirect {
         url: String,
     },
     Delay {
         ms: u64,
     },
+}
+
+impl Action {
+    /// Acts when the server has answered, not before the request leaves.
+    pub fn on_answer(&self) -> bool {
+        matches!(self, Self::ModifyResponse { .. })
+    }
+}
+
+/// `headers` with some set and some removed; names in any case.
+pub fn change_headers(mut headers: Headers, set: &Headers, remove: &[String]) -> Headers {
+    headers.retain(|(k, _)| {
+        !remove.iter().any(|r| r.eq_ignore_ascii_case(k))
+            && !set.iter().any(|(s, _)| s.eq_ignore_ascii_case(k))
+    });
+    headers.extend(set.iter().cloned());
+    headers
+}
+
+/// Where a redirect rule sends `url`.
+pub fn redirect_to(pattern: &str, to: &str, url: &str) -> String {
+    let (Some(p), Some(t)) = (pattern.strip_suffix('*'), to.strip_suffix('*')) else {
+        return to.to_string();
+    };
+    let end = url
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([url.len()])
+        .find(|i| glob_match(p, &url[..*i]));
+    format!("{t}{}", end.map_or("", |i| &url[i..]))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -478,6 +622,9 @@ pub struct NetRule {
     pub enabled: bool,
     pub pattern: String,
     pub action: Action,
+    /// An agent made it, or changed it last.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 /// `*` = any run, `?` = one char; case-insensitive (same wildcard syntax CDP Fetch patterns use).
@@ -520,22 +667,33 @@ pub fn rule_for<'a>(
     rules: &'a [NetRule],
     tab: &str,
     session: &str,
+    answer: bool,
     url: &str,
 ) -> Option<&'a NetRule> {
     rules
         .iter()
+        .filter(|r| r.action.on_answer() == answer)
         .filter(|r| r.enabled && glob_match(&r.pattern, url))
         .filter_map(|r| scope_rank(&r.scope, tab, session).map(|k| (k, r)))
         .min_by_key(|(k, _)| *k) // min_by_key keeps the first of equals = list order
         .map(|(_, r)| r)
 }
 
+/// Whether an agent has a rule that is on for this tab.
+pub fn agent_rules(rules: &[NetRule], tab: &str, session: &str) -> bool {
+    rules
+        .iter()
+        .any(|r| r.by_agent && r.enabled && scope_rank(&r.scope, tab, session).is_some())
+}
+
 /// Fetch patterns needed for this tab; empty = Fetch stays disabled (no overhead).
-pub fn patterns_for(rules: &[NetRule], tab: &str, session: &str) -> Vec<String> {
+/// `answers` = the ones that wait for the answer of the server.
+pub fn patterns_for(rules: &[NetRule], tab: &str, session: &str, answers: bool) -> Vec<String> {
     let mut v: Vec<String> = vec![];
     for r in rules
         .iter()
-        .filter(|r| r.enabled && scope_rank(&r.scope, tab, session).is_some())
+        .filter(|r| r.enabled && r.action.on_answer() == answers)
+        .filter(|r| scope_rank(&r.scope, tab, session).is_some())
     {
         if !v.contains(&r.pattern) {
             v.push(r.pattern.clone());
@@ -565,8 +723,20 @@ pub fn validate(r: &NetRule) -> Result<(), String> {
         {
             Err("redirect url must be http(s)".into())
         }
+        Action::ModifyHeaders { set, .. } | Action::ModifyResponse { set, .. }
+            if set.iter().any(|(k, v)| !header_ok(k, v)) =>
+        {
+            Err("a header needs a name without spaces and a value on one line".into())
+        }
         _ => Ok(()),
     }
+}
+
+fn header_ok(k: &str, v: &str) -> bool {
+    !k.is_empty()
+        && k.bytes()
+            .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b))
+        && !v.contains(['\r', '\n', '\0'])
 }
 
 // ---------------- conditions ----------------
@@ -629,7 +799,7 @@ impl Conds {
 
 // ---------------- export / copy-as ----------------
 
-fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     SECRET_HEADERS.contains(&name.to_ascii_lowercase().as_str())
 }
 
@@ -835,21 +1005,20 @@ pub fn forbidden_header(name: &str) -> bool {
 /// JS expression `fetch(url, init)` reproducing the request (forbidden headers skipped; cookies ride along
 /// via credentials:'include'). Used for "copy as fetch" and replay.
 pub fn fetch_js(r: &Rec) -> String {
-    let headers: serde_json::Map<String, Value> = r
-        .req_headers
+    fetch_call(&r.e.url, &r.e.method, &r.req_headers, r.post.as_deref())
+}
+
+pub fn fetch_call(url: &str, method: &str, headers: &Headers, post: Option<&str>) -> String {
+    let headers: serde_json::Map<String, Value> = headers
         .iter()
         .filter(|(k, _)| !forbidden_header(k))
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
-    let mut init = json!({"method": r.e.method, "headers": headers, "credentials": "include"});
-    if let Some(p) = r
-        .post
-        .as_ref()
-        .filter(|_| !matches!(r.e.method.as_str(), "GET" | "HEAD"))
-    {
+    let mut init = json!({"method": method, "headers": headers, "credentials": "include"});
+    if let Some(p) = post.filter(|_| !matches!(method, "GET" | "HEAD")) {
         init["body"] = json!(p);
     }
-    format!("fetch({}, {})", json!(r.e.url), init)
+    format!("fetch({}, {})", json!(url), init)
 }
 
 /// Clamp a response body to the 5 MB cap: (text or base64, truncated).
@@ -1177,6 +1346,33 @@ mod tests {
         assert_eq!(t.console.len(), CONSOLE_RING);
     }
 
+    #[test]
+    fn uncaught_errors_and_objects_are_readable() {
+        let mut t = TabNet::default();
+        t.console_event("Runtime.exceptionThrown", &json!({"exceptionDetails":{"text":"Uncaught","url":"http://a/x.js","lineNumber":4,
+            "exception":{"type":"object","subtype":"error","description":"Error: boom\n    at f (http://a/x.js:5:9)","preview":{"properties":[]}}}}), 1);
+        assert_eq!(t.console[0].level, "error");
+        assert_eq!(
+            t.console[0].text,
+            "Uncaught Error: boom\n    at f (http://a/x.js:5:9)"
+        );
+        assert_eq!(t.console[0].url.as_deref(), Some("http://a/x.js:5"));
+        let from = t.pushed;
+        t.console_event("Runtime.consoleAPICalled", &json!({"type":"log","args":[
+            {"type":"object","description":"Object","preview":{"overflow":true,"properties":[
+                {"name":"a","type":"number","value":"1"},{"name":"b","type":"string","value":"x"}]}},
+            {"type":"object","subtype":"array","description":"Array(1)","preview":{"properties":[{"name":"0","type":"number","value":"7"}]}},
+            {"type":"object","subtype":"map","description":"Map(1)","preview":{"properties":[],"entries":[
+                {"key":{"type":"string","description":"k"},"value":{"type":"number","description":"2"}}]}},
+        ]}), 2);
+        assert_eq!(
+            t.console_since(from),
+            "log: {a: 1, b: \"x\", ...} [7] Map(1) {\"k\" => 2}"
+        );
+        assert_eq!(t.console_since(t.pushed), "");
+        assert!(bounded("é".repeat(TEXT_CAP + 1)).ends_with("é...[truncated]"));
+    }
+
     fn rule(id: &str, scope: Scope, pat: &str, on: bool) -> NetRule {
         NetRule {
             id: id.into(),
@@ -1184,6 +1380,7 @@ mod tests {
             enabled: on,
             pattern: pat.into(),
             action: Action::Block,
+            by_agent: false,
         }
     }
 
@@ -1209,17 +1406,72 @@ mod tests {
             rule("other", Scope::Session { id: "S9".into() }, "*", true),
         ];
         let u = "http://a/api/x";
-        assert_eq!(rule_for(&rules, "T1", "S1", u).unwrap().id, "t");
-        assert_eq!(rule_for(&rules, "T2", "S1", u).unwrap().id, "s");
-        assert_eq!(rule_for(&rules, "T2", "S2", u).unwrap().id, "g"); // list order within a scope
-        assert!(rule_for(&rules, "T2", "S2", "http://a/none").is_none());
+        assert_eq!(rule_for(&rules, "T1", "S1", false, u).unwrap().id, "t");
+        assert_eq!(rule_for(&rules, "T2", "S1", false, u).unwrap().id, "s");
+        assert_eq!(rule_for(&rules, "T2", "S2", false, u).unwrap().id, "g"); // list order within a scope
+        assert!(rule_for(&rules, "T2", "S2", false, "http://a/none").is_none());
         // Fetch stays off when nothing applies; patterns are de-duplicated.
-        assert!(patterns_for(&rules[4..5], "T2", "S1").is_empty());
-        assert!(patterns_for(&rules[5..], "T2", "S1").is_empty());
+        assert!(patterns_for(&rules[4..5], "T2", "S1", false).is_empty());
+        assert!(patterns_for(&rules[5..], "T2", "S1", false).is_empty());
         assert_eq!(
-            patterns_for(&rules, "T1", "S1"),
+            patterns_for(&rules, "T1", "S1", false),
             vec!["*/api/*".to_string()]
         );
+    }
+
+    #[test]
+    fn a_redirect_can_keep_the_rest_of_the_address() {
+        let to = |p, t| redirect_to(p, t, "https://api.a.com/v1/x?y=1");
+        assert_eq!(
+            to("*://api.a.com/*", "http://localhost:3000/*"),
+            "http://localhost:3000/v1/x?y=1"
+        );
+        assert_eq!(
+            to("https://api.a.com/v1/*", "http://localhost/v2/*"),
+            "http://localhost/v2/x?y=1"
+        );
+        assert_eq!(
+            to("*api.a.com*", "http://localhost/one"),
+            "http://localhost/one"
+        );
+    }
+
+    #[test]
+    fn answer_rules_wait_for_the_answer() {
+        let mut r = rule("a", Scope::Global, "*/x", true);
+        r.action = Action::ModifyResponse {
+            set: vec![("X-A".into(), "1".into())],
+            remove: vec!["CSP".into()],
+        };
+        assert!(validate(&r).is_ok());
+        let l = [r.clone()];
+        assert!(patterns_for(&l, "t", "s", false).is_empty());
+        assert_eq!(patterns_for(&l, "t", "s", true).len(), 1);
+        assert!(rule_for(&l, "t", "s", false, "http://h/x").is_none());
+        assert!(rule_for(&l, "t", "s", true, "http://h/x").is_some());
+        let h = change_headers(
+            vec![
+                ("x-a".into(), "0".into()),
+                ("csp".into(), "q".into()),
+                ("B".into(), "2".into()),
+            ],
+            &vec![("X-A".into(), "1".into())],
+            &["CSP".into()],
+        );
+        assert_eq!(
+            h,
+            vec![
+                ("B".to_string(), "2".to_string()),
+                ("X-A".into(), "1".into())
+            ]
+        );
+        for (k, v) in [("a b", "1"), ("", "1"), ("a", "1\r\nb: 2"), ("a:", "1")] {
+            r.action = Action::ModifyResponse {
+                set: vec![(k.into(), v.into())],
+                remove: vec![],
+            };
+            assert!(validate(&r).is_err(), "{k}");
+        }
     }
 
     #[test]

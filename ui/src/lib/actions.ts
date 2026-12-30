@@ -1,19 +1,24 @@
 import { app, colourName, groupOf, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
-import { send } from "./ipc.svelte";
+import { copyText, send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
 import type { BarButton, ExtInfo, Group, Tab } from "./types";
 import { hint } from "./shortcuts";
+import { isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
+import { uaName } from "./uas";
+import { DNS_SERVERS, dnsName, okServer } from "./dns";
 
 let batch = { n: 0, at: 0, id: 0 };
 /** Close with an undo toast (reopen_closed once per closed tab); closes within 4s merge into one toast. */
 export function closeWithUndo(ids: string[]) {
   if (!ids.length) return;
+  // Tabs of the secret profile are not remembered, so there is nothing to undo.
+  const kept = app.s.tabs.filter((t) => ids.includes(t.id) && !secretOf(sessionOf(app.s, t.session_id))).length;
   send({ cmd: "close_tabs", ids });
   ui.selection = [];
   const now = Date.now();
   if (now - batch.at < 4000) dismissToast(batch.id); else batch.n = 0;
-  const n = (batch.n += ids.length);
+  const n = (batch.n += kept);
   // One closed tab is easy to reopen (Ctrl+Shift+T): no message for it.
   if (n < 2) { batch = { n, at: now, id: 0 }; return; }
   const id = toast(`${n} tabs closed`, "info", {
@@ -104,15 +109,46 @@ const ASLEEP = ["suspended", "unloaded", "frozen", "idle", "trimmed"];
 export const openIsolated = (t: Tab) => send({ cmd: "new_tab", mode: "isolated", url: t.url });
 
 /** The Developer Mode part of the tab menu: only what is switched on. */
-function devTabItems(t: Tab, ids: string[], sfx: string): MenuItem[] {
+function devTabItems(t: Tab, ids: string[], sfx: string, web: boolean): MenuItem[] {
+  const picked = app.s.tabs.filter((x) => ids.includes(x.id));
   const items: MenuItem[] = [
-    ...(feat("isolated_accounts") ? [{ label: "New tab in this session", icon: "user", run: () => send({ cmd: "new_tab", mode: "existing", session_id: t.session_id, group_id: t.group_id ?? undefined }) },
+    ...(web && feat("isolated_accounts") ? [{ label: "New tab in this session", icon: "user", run: () => send({ cmd: "new_tab", mode: "existing", session_id: t.session_id, group_id: t.group_id ?? undefined }) },
       { label: "Open page in a new isolated session", icon: "plus-session", run: () => openIsolated(t) }] : []),
-    ...(feat("per_tab_ua") ? [{ label: "User agent…" + sfx, icon: "globe", run: () => uaDialog(ids) }] : []),
-    ...(feat("responsive_toolbar") ? [{ label: "Emulate device…" + sfx, icon: "device", run: () => { ui.deviceIds = ids; ui.device = true; } }] : []),
-    ...(dev.on && feat("devtools_shortcut") ? [{ label: "Open DevTools", icon: "code", hint: hint("devtools"), run: () => send({ cmd: "devtools", id: t.id }) }] : []),
+    ...(feat("per_tab_ua") ? [{ label: "User agent…" + sfx, icon: "idcard", run: () => uaDialog(ids) },
+      ...(picked.some((x) => x.user_agent) ? [{ label: "Clear user agent" + sfx, icon: "x", run: () => clearUa(ids) }] : [])] : []),
+    ...(feat("per_tab_dns") ? [{ label: "DNS server" + sfx, icon: "server", sub: dnsItems(ids) }] : []),
+    ...(web && feat("responsive_toolbar") ? [{ label: "Emulate device…" + sfx, icon: "device", run: () => { ui.deviceIds = ids; ui.device = true; } }] : []),
+    ...(web && dev.on && feat("devtools_shortcut") ? [{ label: "Open DevTools", icon: "code", hint: hint("devtools"), run: () => send({ cmd: "devtools", id: t.id }) }] : []),
   ];
   return items.length ? [...items, { sep: true }] : [];
+}
+
+const clearUa = (ids: string[]) => send({ cmd: "set_user_agent", scope: "tabs", ids, user_agent: null });
+/** Menu of the user agent mark on a tab. */
+export const uaItems = (t: Tab): MenuItem[] => [
+  { label: uaName(t.user_agent, app.s.settings.user_agents), disabled: true },
+  { label: "Change user agent…", icon: "idcard", run: () => uaDialog([t.id]) },
+  { label: "Clear user agent", icon: "x", run: () => clearUa([t.id]) },
+];
+
+function setDns(ids: string[], server: string | null) {
+  const was = app.s.tabs.filter((t) => ids.includes(t.id)).map((t) => ({ id: t.id, dns: sessionOf(app.s, t.session_id)?.dns_server ?? null }));
+  if (was.every((x) => x.dns === server)) return;
+  send({ cmd: "set_tab_dns", ids, server });
+  const priv = app.s.tabs.filter((t) => ids.includes(t.id)).every((t) => sessionOf(app.s, t.session_id)?.temporary);
+  toast(priv ? (server ? `This private tab asks ${dnsName(server)} now. It starts fresh.` : "This private tab uses the normal DNS server again. It starts fresh.") : server ? `This tab asks ${dnsName(server)} now. It has cookies and sign-ins of its own.` : "This tab uses the normal DNS server again, with your usual sign-ins.", "info",
+    { label: "Undo", run: () => was.forEach((x) => send({ cmd: "set_tab_dns", ids: [x.id], server: x.dns })) });
+}
+/** Another DNS server for these tabs. It belongs to a whole browser process, so they get one of their own. */
+export function dnsItems(ids: string[]): MenuItem[] {
+  const now = app.s.tabs.filter((t) => ids.includes(t.id)).map((t) => sessionOf(app.s, t.session_id)?.dns_server ?? "");
+  const row = (label: string, server: string): MenuItem => ({ label, checked: now.every((x) => x === server), run: () => setDns(ids, server || null) });
+  const own = [...new Set(now)].filter((x) => x && !DNS_SERVERS.some((k) => k[0] === x));
+  return [row("As in other tabs", ""), { sep: true }, ...DNS_SERVERS.map(([v, n]) => row(n, v)), ...own.map((x) => row(dnsName(x), x)), { sep: true },
+    { label: "Another server…", icon: "edit", run: () => confirmDialog({
+      title: "DNS server for this tab", message: "The DNS-over-HTTPS address from your provider. The tab opens again with cookies and sign-ins of its own.",
+      input: { value: own[0] ?? "", placeholder: "https://dns.example.com/dns-query" }, confirm: "Use",
+      onOk: (v) => (okServer(v) ? setDns(ids, v) : toast("That is not a DNS-over-HTTPS address. It starts with https://", "error")) }) }];
 }
 
 /** How long a tab may stay in the background before it is put to sleep. */
@@ -139,6 +175,7 @@ export function removeExt(e: ExtInfo) {
 }
 
 export function tabMenu(t: Tab): MenuItem[] {
+  if (t.locked) return lockedTabMenu(t, () => send({ cmd: "close_tabs", ids: [t.id] }));
   const ids = targetIds(t);
   const many = ids.length > 1;
   const sfx = many ? ` (${ids.length})` : "";
@@ -146,14 +183,16 @@ export function tabMenu(t: Tab): MenuItem[] {
   const strip = visibleTabs(app.s), at = strip.indexOf(t);
   const g = groupOf(app.s, t.group_id);
   const web = picked.some((x) => /^https?:/i.test(x.url));
-  const muted = picked.every((x) => x.muted), pinned = picked.every((x) => x.pinned);
+  const muted = picked.every((x) => x.muted), pinned = picked.every((x) => x.pinned), bare = picked.every((x) => x.icon_only);
   const others = strip.filter((x) => !ids.includes(x.id) && !x.pinned), right = strip.slice(at + 1).filter((x) => !ids.includes(x.id) && !x.pinned);
   return [
     { label: "New tab to the right", icon: "plus", run: () => newTabNextTo(t) },
     { sep: true },
+    ...profileTabItems(picked, sfx),
     { label: "Reload" + sfx, hint: many ? undefined : hint("reload"), icon: "reload", run: () => send({ cmd: "reload_tabs", ids }) },
     { label: "Duplicate" + sfx, hint: many ? undefined : hint("duplicate"), icon: "copy", run: () => send({ cmd: "duplicate_tabs", ids }) },
     { label: (pinned ? "Unpin" : "Pin") + sfx, hint: many ? undefined : hint("pin"), icon: "pin", run: () => { send({ cmd: "pin_tabs", ids, pinned: !pinned }); ui.selection = []; } },
+    ...(app.s.settings.tab_mode === "dots" || pinned ? [] : [{ label: (bare ? "Show the title" : "Show icon only") + sfx, icon: "icononly", run: () => { send({ cmd: "icon_tabs", ids, icon_only: !bare }); ui.selection = []; } }]),
     { label: (muted ? "Unmute" : "Mute") + sfx, hint: many ? undefined : hint("mute"), icon: muted ? "speaker" : "muted", run: () => send({ cmd: "mute_tabs", ids, muted: !muted }) },
     ...(many ? [] : [{ label: "Rename…", icon: "edit", run: () => renameTabDialog(t) }]),
     { label: "Add to group", icon: "layers", sub: groupItems(ids, true).slice(0, -1) },
@@ -166,7 +205,7 @@ export function tabMenu(t: Tab): MenuItem[] {
       { label: "Sleep timer" + sfx, icon: "clock", sub: sleepItems(picked, ids) },
       { sep: true },
     ] : []),
-    ...(web ? devTabItems(t, ids, sfx) : []),
+    ...devTabItems(t, ids, sfx, web),
     { label: "Close" + sfx, icon: "x", hint: many ? undefined : hint("close_tab"), run: () => closeWithUndo(ids) },
     { label: "Close other tabs", disabled: !others.length, run: () => closeWithUndo(others.map((x) => x.id)) },
     { label: "Close tabs to the right", disabled: !right.length, run: () => closeWithUndo(right.map((x) => x.id)) },
@@ -210,12 +249,26 @@ export function barMenu(): MenuItem[] {
   ];
 }
 
+/** Right-click where nothing has a menu of its own: the new tab page, Settings, a panel. */
+export function anyMenu(first: MenuItem[] = []): MenuItem[] {
+  const sel = String(getSelection() ?? "").trim();
+  return [
+    ...(sel ? [{ label: "Copy", icon: "copy", hint: "Ctrl+C", run: () => void copyText(sel) }, { sep: true }] : []),
+    { label: "New tab", icon: "plus", hint: hint("new_tab"), run: () => newTab() },
+    { label: "New private tab", icon: "private", hint: hint("new_temp"), run: () => send({ cmd: "new_tab", mode: "temporary" }) },
+    { label: "Reopen closed tab", icon: "undo", hint: hint("reopen_closed"), disabled: !app.s.recently_closed.length, run: () => send({ cmd: "reopen_closed" }) },
+    { sep: true },
+    ...first,
+    { label: "Settings", icon: "gear", run: () => openSettings() },
+  ];
+}
+
 export function newTabModeItems(): MenuItem[] {
   const act = app.s.tabs.find((t) => t.id === app.s.active_tab_id);
   return [
     { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "shared", session_id: act.session_id }) },
     { label: "New isolated tab", icon: "plus-session", run: () => send({ cmd: "new_tab", mode: "isolated" }) },
-    { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) },
+    { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary && !isLocked(s)).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) },
     { sep: true },
     { label: "New private tab", icon: "private", hint: hint("new_temp"), run: () => send({ cmd: "new_tab", mode: "temporary" }) },
   ];
@@ -234,9 +287,10 @@ export function bulkNavigate(ids: string[]) {
 
 /** Set User-Agent for the given tabs (empty = clear). Highest precedence below tab net conditions. */
 export function uaDialog(ids: string[]) {
+  const now = [...new Set(app.s.tabs.filter((t) => ids.includes(t.id)).map((t) => t.user_agent ?? ""))];
   confirmDialog({
     title: `User agent for ${ids.length === 1 ? "this tab" : `${ids.length} tabs`}`, message: "Leave it empty to use the normal one.",
-    input: { value: "", placeholder: "Mozilla/5.0 …" }, ua: true, confirm: "Apply",
+    input: { value: now.length === 1 ? now[0] : "", placeholder: "Mozilla/5.0 …" }, ua: true, confirm: "Apply",
     onOk: (ua) => send({ cmd: "set_user_agent", scope: "tabs", ids, user_agent: ua || null }),
   });
 }

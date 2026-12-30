@@ -178,7 +178,7 @@ fn built_in(name: &str, tab: &str, a: &Value) -> Option<Out> {
             }))),
         }
     };
-    let steps = |v: Value| run_steps(&json!({"tab_id":tab,"steps":v})).and_then(text);
+    let steps = |v: Value| run_steps(&json!({"tab_id":tab,"steps":v}));
     Some(match name {
         "log_in" => log_in(tab, a),
         "search" => s(a, "text").and_then(|t| {
@@ -376,11 +376,20 @@ pub fn call(a: &Value) -> Out {
             if !missing.is_empty() {
                 return Err(format!("the script needs args: {}", missing.join(", ")));
             }
+            // A value pasted into code would be run as code.
+            let pasted = own["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|s| s["tool"] == "eval_js" && !holes(&s["args"]["script"]).is_empty());
+            if pasted {
+                return Err("an eval_js script takes no {{name}}: pass the value as \"args\":\"{{name}}\" and read `args`".into());
+            }
             let steps = put(&own["steps"], &map);
-            text(do_steps(
+            do_steps(
                 &json!({ "tab_id": tab }),
                 crate::check_steps(&steps, MAX_SHOTS)?,
-            )?)
+            )
         }
         x => Err(format!(
             "unknown action '{x}' (list, show, run, save, delete)"

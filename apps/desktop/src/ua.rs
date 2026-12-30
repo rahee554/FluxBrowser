@@ -90,6 +90,8 @@ struct Now {
     tabs: HashMap<String, String>,
     /// Tabs whose user agent CDP sets: it must not be overwritten here.
     fixed: HashSet<String>,
+    /// Tabs of a profile whose user agent is fixed: no rule for a site changes it.
+    strict: HashSet<String>,
     /// Changed for the navigation that runs now. The setting comes too late for its first request, so the request
     /// hook (shield/webview.rs) writes the header.
     late: HashMap<String, String>,
@@ -110,13 +112,19 @@ pub fn retain(alive: impl Fn(&str) -> bool) {
     NOW.with_borrow_mut(|n| {
         n.tabs.retain(|t, _| alive(t));
         n.fixed.retain(|t| alive(t));
+        n.strict.retain(|t| alive(t));
         n.late.retain(|t, _| alive(t));
     });
 }
 
-/// `fixed` = the tab has a stronger one of its own over CDP.
-pub fn set_tab(tab: &str, ua: Option<String>, fixed: bool) {
+/// `fixed` = the tab has a stronger one of its own over CDP. `strict` = rules for sites do not count.
+pub fn set_tab(tab: &str, ua: Option<String>, fixed: bool, strict: bool) {
     NOW.with_borrow_mut(|n| {
+        if strict {
+            n.strict.insert(tab.into());
+        } else {
+            n.strict.remove(tab);
+        }
         match ua {
             Some(u) => _ = n.tabs.insert(tab.into(), u),
             None => _ = n.tabs.remove(tab),
@@ -132,9 +140,10 @@ pub fn set_tab(tab: &str, ua: Option<String>, fixed: bool) {
 
 /// What a page at `url` in a tab without an override of its own is told: the rule for the site, else `rest`, else
 /// WebView2's own. For a page that is open while a choice changes.
-pub fn now(url: &str, rest: Option<&str>) -> Option<String> {
+pub fn now(url: &str, rest: Option<&str>, strict: bool) -> Option<String> {
     NOW.with_borrow(|n| {
         for_url(&n.sites, url)
+            .filter(|_| !strict)
             .or(rest)
             .map(String::from)
             .or_else(|| n.normal.clone())
@@ -162,6 +171,7 @@ pub fn starting(wv: &ICoreWebView2, tab: &str, url: &str) -> windows_core::Resul
         let want = NOW.with_borrow_mut(|n| {
             let normal = n.normal.get_or_insert_with(|| has.clone()).clone();
             for_url(&n.sites, url)
+                .filter(|_| !n.strict.contains(tab))
                 .map(String::from)
                 .or_else(|| n.tabs.get(tab).cloned())
                 .unwrap_or(normal)

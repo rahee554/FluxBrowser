@@ -62,6 +62,9 @@ pub struct Tab {
     pub favicon: Option<String>,
     pub state: TabState,
     pub pinned: bool,
+    /// Drawn as its icon alone. Unlike a pinned tab it stays where it is and closes like any other.
+    #[serde(default)]
+    pub icon_only: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     #[serde(default)]
@@ -72,6 +75,9 @@ pub struct Tab {
     /// The request interceptor is on in this tab: how many requests wait.
     #[serde(default)]
     pub net_held: Option<u32>,
+    /// User agent set for this tab alone (filled from the tab's conditions when sent to the UI, never saved).
+    #[serde(default)]
+    pub user_agent: Option<String>,
     #[serde(default)]
     pub net_conditions_active: bool,
     #[serde(default)]
@@ -99,6 +105,9 @@ pub struct Tab {
     /// The main document did not load (filled from `Browser::errors` when sent to the UI).
     #[serde(default, skip_deserializing)]
     pub error: Option<LoadError>,
+    /// Behind the lock of the secret profile: everything else about the tab is left out (`Browser::mask`).
+    #[serde(default, skip_deserializing)]
+    pub locked: bool,
     pub last_active_at: i64,
 }
 
@@ -145,6 +154,132 @@ pub struct Session {
     /// Shields override for this session: None = follow the global switch.
     #[serde(default)]
     pub shields: Option<bool>,
+    /// DNS-over-HTTPS server of this session's tabs; like a proxy it needs a WebView2 environment of its own.
+    #[serde(default)]
+    pub dns_server: Option<String>,
+    /// Made for tabs with a DNS server of their own: the session they came from and go back to.
+    #[serde(default)]
+    pub home: Option<String>,
+    /// Set when the session is a profile the user made (OD-028).
+    #[serde(default)]
+    pub space: Option<ProfileSpace>,
+}
+
+/// What makes a session a profile: tabs of its own, rules of its own, and for the secret one a lock.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProfileSpace {
+    /// Its tabs live in this workspace, unless they were brought to the main one.
+    pub workspace_id: String,
+    /// The user agent was chosen for good: nothing else sets one, and it cannot be changed later.
+    #[serde(default)]
+    pub ua_fixed: bool,
+    /// Sites in it may show notifications.
+    #[serde(default = "yes")]
+    pub notify: bool,
+    /// One of `AVATARS`; None = the first letter of the name.
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub secret: Option<SecretSpace>,
+}
+
+/// The lock of the secret profile. The password itself is only kept as a hash, outside the state (secretcmd.rs).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SecretSpace {
+    /// Its pages stay open behind the lock, so that they can still say that something is new.
+    #[serde(default)]
+    pub notify_locked: bool,
+    /// Lock after this many minutes without use; 0 = only by hand and when Flux closes.
+    #[serde(default)]
+    pub lock_after_min: u32,
+    /// Switched off: locked, and shown nowhere but in Settings.
+    #[serde(default)]
+    pub disabled: bool,
+    /// Never read from disk: every start begins locked.
+    #[serde(skip_deserializing, default = "yes")]
+    pub locked: bool,
+}
+
+/// Changes to a profile; `None` = as it was.
+#[derive(Default, Debug)]
+pub struct ProfileUpdate {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub user_agent: Option<Option<String>>,
+    pub ua_fixed: Option<bool>,
+    pub notify: Option<bool>,
+    pub notify_locked: Option<bool>,
+    pub lock_after_min: Option<u32>,
+    /// Empty = the letter again.
+    pub avatar: Option<String>,
+}
+
+/// The pictures a profile can have. The interface draws them (Avatar.svelte), so both lists are the same.
+pub const AVATARS: &[&str] = &[
+    "cat",
+    "fox",
+    "bear",
+    "panda",
+    "owl",
+    "penguin",
+    "frog",
+    "robot",
+    "astronaut",
+    "ninja",
+    "ghost",
+    "work",
+    "study",
+    "game",
+    "coffee",
+    "leaf",
+    "rocket",
+    "cart",
+    "music",
+];
+
+/// Empty = none. Anything the interface cannot draw is refused.
+pub fn valid_avatar(a: &str) -> Result<Option<String>, String> {
+    match a {
+        "" => Ok(None),
+        a if AVATARS.contains(&a) => Ok(Some(a.into())),
+        _ => Err("Unknown picture".into()),
+    }
+}
+
+pub const LOCK_AFTER_MAX: u32 = 24 * 60;
+
+impl ProfileSpace {
+    /// Stored options that cannot be read. An unlocked secret profile must never come out of that.
+    pub fn unreadable() -> Self {
+        Self {
+            workspace_id: String::new(),
+            ua_fixed: true,
+            notify: false,
+            avatar: None,
+            secret: Some(SecretSpace {
+                notify_locked: false,
+                lock_after_min: 0,
+                disabled: false,
+                locked: true,
+            }),
+        }
+    }
+}
+
+impl Session {
+    pub fn secret(&self) -> Option<&SecretSpace> {
+        self.space.as_ref()?.secret.as_ref()
+    }
+    pub fn locked(&self) -> bool {
+        self.secret().is_some_and(|s| s.locked)
+    }
+    /// Leaves no trace in lists that are kept: history, closed tabs, bookmarks, zoom, snapshots.
+    pub fn discreet(&self) -> bool {
+        self.temporary || self.secret().is_some()
+    }
+    pub fn ua_fixed(&self) -> bool {
+        self.space.as_ref().is_some_and(|p| p.ua_fixed)
+    }
 }
 
 /// Bracketed IPv6, dotted IPv4, or a hostname (labels of [A-Za-z0-9-], not starting/ending with '-').
@@ -206,6 +341,34 @@ pub struct NamedUa {
 pub const MAX_NAMED_UAS: usize = 20;
 
 /// Trim, check and de-duplicate (names are case-insensitive) a saved User-Agent list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+}
+
+/// They are sent to the interface with every change of the state, so all of them together stay small.
+fn valid_snippets(mut list: Vec<Snippet>) -> Result<Vec<Snippet>, String> {
+    if list.len() > 100 || list.iter().map(|s| s.code.len()).sum::<usize>() > 64 * 1024 {
+        return Err("Saved scripts: at most 100, and 64 KB together".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for s in &mut list {
+        s.name = s.name.trim().to_string();
+        let plain =
+            !s.id.is_empty() && s.id.len() <= 32 && s.id.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !plain || !ids.insert(s.id.clone()) {
+            return Err("invalid script id".into());
+        }
+        if !(1..=60).contains(&s.name.chars().count()) || s.name.chars().any(char::is_control) {
+            return Err("The name of a script must have 1 to 60 characters".into());
+        }
+    }
+    Ok(list)
+}
+
 pub fn valid_named_uas(list: Vec<NamedUa>) -> Result<Vec<NamedUa>, String> {
     if list.len() > MAX_NAMED_UAS {
         return Err(format!("at most {MAX_NAMED_UAS} user agents"));
@@ -259,6 +422,8 @@ pub enum SessionMode {
     Shared,
     Existing,
     Temporary,
+    /// The user's own session in the main tabs, whichever tab is in front (agents).
+    Main,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -324,6 +489,12 @@ pub struct Settings {
     /// Saved User-Agents the user can pick from (Settings > User agents).
     #[serde(default)]
     pub user_agents: Vec<NamedUa>,
+    /// Scripts the user keeps (developer dock, Scripts).
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
+    /// What AI agents may do (app/guard.rs, OD-033).
+    #[serde(default)]
+    pub agent_rules: AgentRules,
     /// Sites that always get a user agent of their own (ua.rs).
     #[serde(default)]
     pub site_user_agents: Vec<crate::ua::SiteUa>,
@@ -346,6 +517,10 @@ pub struct DeveloperSettings {
     pub load_unpacked_extensions: bool,
     /// Per-tab and per-session user agent (the public global UA is not gated).
     pub per_tab_ua: bool,
+    /// Another DNS server for single tabs (OD-027).
+    pub per_tab_dns: bool,
+    /// Kept scripts, page check, fresh start of a site, local servers.
+    pub page_tools: bool,
     /// Request rules (block, mock, modify headers, redirect, delay).
     pub request_rules: bool,
     /// Programs on this computer may drive the browser (automation.rs, OD-021).
@@ -375,6 +550,8 @@ impl DeveloperSettings {
             cookie_tools: false,
             load_unpacked_extensions: false,
             per_tab_ua: false,
+            per_tab_dns: false,
+            page_tools: false,
             request_rules: false,
             agent_control: false,
             debug_port: false,
@@ -395,6 +572,8 @@ impl DeveloperSettings {
             cookie_tools: true,
             load_unpacked_extensions: true,
             per_tab_ua: true,
+            per_tab_dns: true,
+            page_tools: true,
             request_rules: true,
             agent_control: true,
             debug_port: false,
@@ -414,11 +593,51 @@ impl Default for DeveloperSettings {
             cookie_tools: false,
             load_unpacked_extensions: false,
             per_tab_ua: false,
+            per_tab_dns: true,
+            page_tools: true,
             request_rules: true,
             agent_control: false,
             debug_port: false,
         }
     }
+}
+
+/// The user's rules for AI agents. Only the user can change them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct AgentRules {
+    /// Only the sites below; otherwise every site.
+    pub only: bool,
+    /// `host` (with what is under it) or `host:port`.
+    pub sites: Vec<String>,
+    /// Ask the user before a step that pays, sends or deletes, and before scripts run on a site.
+    pub ask: bool,
+    /// Agents may work in the user's own sessions, where the user is signed in.
+    pub signed_in: bool,
+    /// The user's sessions agents may use all the same (ids). They count while `signed_in` is off.
+    pub sessions: Vec<String>,
+}
+
+impl Default for AgentRules {
+    fn default() -> Self {
+        Self {
+            only: false,
+            sites: vec![],
+            ask: false,
+            signed_in: true,
+            sessions: vec![],
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRulesPatch {
+    pub sessions: Option<Vec<String>>,
+    pub only: Option<bool>,
+    pub sites: Option<Vec<String>>,
+    pub ask: Option<bool>,
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone)]
@@ -432,6 +651,8 @@ pub struct DeveloperPatch {
     pub cookie_tools: Option<bool>,
     pub load_unpacked_extensions: Option<bool>,
     pub per_tab_ua: Option<bool>,
+    pub per_tab_dns: Option<bool>,
+    pub page_tools: Option<bool>,
     pub request_rules: Option<bool>,
     pub agent_control: Option<bool>,
     pub debug_port: Option<bool>,
@@ -603,10 +824,17 @@ pub struct InterfaceSettings {
     pub density: String,
     /// Widest tab, px.
     pub tab_width: u32,
-    /// "full" or "less".
+    /// "full" (unless Windows shows no animations), "always" or "less".
     pub motion: String,
     /// Picture card when the pointer rests on a tab.
     pub tab_preview: bool,
+    /// Where messages appear on the page: "top_right", "top", "bottom_left" and so on.
+    pub toast_place: String,
+    /// "short", "normal" or "long".
+    pub toast_stay: String,
+    /// Colour (`#rrggbb`) and picture (one of `AVATARS`) of the main tabs; the other profiles have theirs.
+    pub main_color: String,
+    pub main_avatar: Option<String>,
     pub hidden: Vec<String>,
 }
 
@@ -618,6 +846,10 @@ impl Default for InterfaceSettings {
             tab_width: 240,
             motion: "full".into(),
             tab_preview: true,
+            toast_place: "top_right".into(),
+            toast_stay: "normal".into(),
+            main_color: "#f26b21".into(),
+            main_avatar: None,
             hidden: vec![],
         }
     }
@@ -631,6 +863,11 @@ pub struct InterfacePatch {
     pub tab_width: Option<u32>,
     pub motion: Option<String>,
     pub tab_preview: Option<bool>,
+    pub toast_place: Option<String>,
+    pub toast_stay: Option<String>,
+    pub main_color: Option<String>,
+    /// Empty = none.
+    pub main_avatar: Option<String>,
     pub hidden: Option<Vec<String>>,
 }
 
@@ -644,7 +881,24 @@ impl InterfaceSettings {
                 ["square", "soft", "round"].as_slice(),
             ),
             (&mut n.density, p.density, &["compact", "normal", "roomy"]),
-            (&mut n.motion, p.motion, &["full", "less"]),
+            (&mut n.motion, p.motion, &["full", "always", "less"]),
+            (
+                &mut n.toast_place,
+                p.toast_place,
+                &[
+                    "top_left",
+                    "top",
+                    "top_right",
+                    "bottom_left",
+                    "bottom",
+                    "bottom_right",
+                ],
+            ),
+            (
+                &mut n.toast_stay,
+                p.toast_stay,
+                &["short", "normal", "long"],
+            ),
         ] {
             if let Some(v) = v {
                 if !ok.contains(&v.as_str()) {
@@ -660,6 +914,12 @@ impl InterfaceSettings {
             h.sort();
             h.dedup();
             n.hidden = h;
+        }
+        if let Some(c) = p.main_color {
+            n.main_color = valid_hex(&c).ok_or("Unknown colour")?;
+        }
+        if let Some(a) = p.main_avatar {
+            n.main_avatar = valid_avatar(&a)?;
         }
         n.tab_width = p.tab_width.unwrap_or(n.tab_width).clamp(120, 360);
         n.tab_preview = p.tab_preview.unwrap_or(n.tab_preview);
@@ -729,6 +989,8 @@ impl Default for Settings {
             user_agent: None,
             user_agents: Vec::new(),
             site_user_agents: Vec::new(),
+            snippets: Vec::new(),
+            agent_rules: AgentRules::default(),
             cache: Default::default(),
             memory_saver: Default::default(),
         }
@@ -774,6 +1036,9 @@ pub struct SettingsPatch {
     /// Replaces the whole saved list (names unique, at most 20).
     pub user_agents: Option<Vec<NamedUa>>,
     pub site_user_agents: Option<Vec<crate::ua::SiteUa>>,
+    /// Replaces the whole list.
+    pub snippets: Option<Vec<Snippet>>,
+    pub agent_rules: Option<AgentRulesPatch>,
     pub cache: Option<CachePatch>,
     pub memory_saver: Option<SaverPatch>,
 }
@@ -903,6 +1168,8 @@ impl Settings {
                 .load_unpacked_extensions
                 .unwrap_or(t.load_unpacked_extensions);
             t.per_tab_ua = d.per_tab_ua.unwrap_or(t.per_tab_ua);
+            t.per_tab_dns = d.per_tab_dns.unwrap_or(t.per_tab_dns);
+            t.page_tools = d.page_tools.unwrap_or(t.page_tools);
             t.request_rules = d.request_rules.unwrap_or(t.request_rules);
             t.agent_control = d.agent_control.unwrap_or(t.agent_control);
             t.debug_port = d.debug_port.unwrap_or(t.debug_port);
@@ -921,6 +1188,24 @@ impl Settings {
         }
         if let Some(l) = p.site_user_agents {
             self.site_user_agents = crate::ua::valid_sites(l)?;
+        }
+        if let Some(l) = p.snippets {
+            self.snippets = valid_snippets(l)?;
+        }
+        if let Some(r) = p.agent_rules {
+            let t = &mut self.agent_rules;
+            if let Some(l) = r.sites {
+                t.sites = crate::app::guard::valid_sites(l)?;
+            }
+            if let Some(l) = r.sessions {
+                if l.len() > 100 || l.iter().any(|s| s.len() > 64) {
+                    return Err("at most 100 sessions".into());
+                }
+                t.sessions = l;
+            }
+            t.only = r.only.unwrap_or(t.only);
+            t.ask = r.ask.unwrap_or(t.ask);
+            t.signed_in = r.signed_in.unwrap_or(t.signed_in);
         }
         if let Some(l) = p.user_agents {
             self.user_agents = valid_named_uas(l)?;
@@ -1213,6 +1498,9 @@ pub struct AgentView {
     /// Tabs under an agent's control: "working", or "paused" when the user took the tab over.
     #[serde(default)]
     pub tabs: std::collections::BTreeMap<String, String>,
+    /// The name of the agent that used such a tab last. Only for the user.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: std::collections::BTreeMap<String, String>,
 }
 
 pub fn new_id() -> String {
@@ -1318,5 +1606,50 @@ b"
             r#"{"user_agents":[{"name":"x","ua":"y","z":1}]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn kept_scripts_validate() {
+        let s = |id: &str, name: &str, len: usize| Snippet {
+            id: id.into(),
+            name: name.into(),
+            code: "x".repeat(len),
+        };
+        let ok = valid_snippets(vec![s("a1", " Links ", 5), s("b2", "Links", 0)]).unwrap();
+        assert_eq!(ok[0].name, "Links");
+        for bad in [
+            vec![s("", "n", 1)],
+            vec![s("a-1", "n", 1)],
+            vec![s("a", "n", 1), s("a", "m", 1)],
+            vec![s("a", "  ", 1)],
+            vec![s("a", &"n".repeat(61), 1)],
+            vec![s("a", "n\nm", 1)],
+            vec![s("a", "n", 40_000), s("b", "m", 40_000)],
+            (0..101).map(|i| s(&format!("i{i}"), "n", 1)).collect(),
+        ] {
+            assert!(valid_snippets(bad).is_err());
+        }
+        // Settings of an older Flux have none, and the switch is off with Developer Mode.
+        let old: Settings = serde_json::from_str("{}").unwrap_or_default();
+        assert!(old.snippets.is_empty() && !DeveloperSettings::none().page_tools);
+    }
+    #[test]
+    fn agent_rules_change_one_at_a_time() {
+        let mut s = Settings::default();
+        assert!(s.agent_rules.signed_in && s.agent_rules.sessions.is_empty());
+        let mut set = |j: &str| {
+            let p: SettingsPatch = serde_json::from_str(j).map_err(|e| e.to_string())?;
+            s.apply(p).map(|_| s.agent_rules.clone())
+        };
+        set(r#"{"agent_rules":{"signed_in":false}}"#).unwrap();
+        let r = set(r#"{"agent_rules":{"sessions":["a","b"]}}"#).unwrap();
+        assert!(!r.signed_in && !r.only && r.sessions == ["a", "b"]);
+        let many = serde_json::json!({"agent_rules": {"sessions": vec!["a"; 101]}}).to_string();
+        assert!(set(&many).is_err());
+        assert!(set(r#"{"agent_rules":{"all":true}}"#).is_err());
+        // A refused change leaves the rest as it was, and rules of an older Flux open no session.
+        assert_eq!(set("{}").unwrap().sessions.len(), 2);
+        let old: AgentRules = serde_json::from_str(r#"{"only":true}"#).unwrap();
+        assert!(old.only && old.sessions.is_empty());
     }
 }

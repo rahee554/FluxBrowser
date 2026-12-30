@@ -35,7 +35,7 @@
     <h3>Network throttling</h3>
     <div class="seg" role="radiogroup" aria-label="Throttling preset" use:radios>
       {#each PRESETS as p}
-        <button role="radio" aria-checked={c.preset === p.id} class:on={c.preset === p.id} title={p.hint} onclick={() => apply({ preset: p.id })}>{p.label}</button>
+        <button role="radio" aria-checked={c.preset === p.id} title={p.hint} onclick={() => apply({ preset: p.id })}>{p.label}</button>
       {/each}
     </div>
     <p class="hint">{PRESETS.find((p) => p.id === c.preset)?.hint}. Applies to this tab only.</p>
@@ -72,10 +72,7 @@
   .wrap { padding: 12px 14px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-content: start; gap: 14px 24px; }
   h3 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-faint); font-weight: 600; }
   section { display: flex; flex-direction: column; gap: 6px; }
-  .seg { display: inline-flex; align-self: flex-start; padding: 2px; gap: 2px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); flex-wrap: wrap; }
-  .seg button { height: 24px; padding: 0 12px; border-radius: 6px; color: var(--text-muted); font-size: 12px; }
-  .seg button:hover { color: var(--text); }
-  .seg button.on { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px light-dark(#0f101a1f, #00000066), 0 0 0 1px var(--border); }
+  .seg { align-self: flex-start; flex-wrap: wrap; }
   .hint { margin: 0; font-size: 12px; color: var(--text-faint); }
   .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-muted); }

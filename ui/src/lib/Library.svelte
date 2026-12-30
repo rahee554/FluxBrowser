@@ -83,7 +83,7 @@
   header { display: flex; align-items: center; justify-content: space-between; }
   .tabs { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius); background: var(--surface-2); }
   .tabs button { height: 28px; padding: 0 14px; border-radius: var(--radius-sm); color: var(--text-muted); }
-  .tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border-strong); }
+  .tabs button[aria-selected="true"] { background: var(--pick); color: var(--text); box-shadow: 0 1px 2px light-dark(#0f101a26, #00000040); }
   .tabs button:focus-visible { box-shadow: var(--focus); }
   .bar { display: flex; gap: 8px; }
   ul { list-style: none; margin: 0 -6px 0 0; padding: 0 6px 0 0; overflow-y: auto; flex: 1; }

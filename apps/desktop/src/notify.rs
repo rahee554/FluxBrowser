@@ -2,6 +2,7 @@
 //! (`NotificationReceived`); we show it natively, and report shown/clicked/closed back so the page's
 //! handlers run. Service-worker notifications are not raised to the host and keep WebView2's own popup,
 //! as do private tabs (a Windows toast would be written to the Action Center). Content is never logged.
+//! A profile can switch its notifications off, and the secret one has a rule of its own while it is locked (OD-028).
 use crate::Ev;
 use std::{cell::RefCell, collections::HashMap};
 use tao::event_loop::EventLoopProxy;
@@ -22,6 +23,26 @@ const AUMID: &str = "Flux.Browser";
 /// Kept toasts; the oldest is forgotten beyond this.
 const MAX_OPEN: u32 = 50;
 
+/// What becomes of the notifications of a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Full,
+    /// Only that there is one: no site, no text.
+    Discreet,
+    Off,
+}
+
+/// The rule for a session as it is now.
+pub fn rule(s: &crate::model::Session) -> Show {
+    let Some(p) = &s.space else { return Show::Full };
+    match &p.secret {
+        _ if !p.notify => Show::Off,
+        Some(x) if x.disabled || (x.locked && !x.notify_locked) => Show::Off,
+        Some(x) if x.locked => Show::Discreet,
+        _ => Show::Full,
+    }
+}
+
 struct Open {
     tab: String,
     session: String,
@@ -34,6 +55,31 @@ thread_local! {
     /// UI thread only (COM objects).
     static OPEN: RefCell<HashMap<u32, Open>> = RefCell::new(HashMap::new());
     static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Session id -> rule, for profiles.
+    static RULES: RefCell<HashMap<String, Show>> = RefCell::new(HashMap::new());
+}
+
+/// Bring the rules in line with the profiles. Called before any view is made.
+pub fn set_rules(sessions: &[crate::model::Session]) {
+    RULES.set(rules(sessions));
+}
+
+/// A session made from a profile for a DNS server follows the profile.
+fn rules(sessions: &[crate::model::Session]) -> HashMap<String, Show> {
+    let of = |s: &crate::model::Session| match &s.home {
+        Some(h) => sessions.iter().find(|p| p.id == *h).map(rule),
+        None => Some(rule(s)),
+    };
+    sessions
+        .iter()
+        .filter(|s| s.space.is_some() || s.home.is_some())
+        .filter_map(|s| Some((s.id.clone(), of(s)?)))
+        .collect()
+}
+
+#[cfg(test)]
+pub fn show_of(sessions: &[crate::model::Session], id: &str) -> Show {
+    rules(sessions).get(id).copied().unwrap_or(Show::Full)
 }
 
 /// Name the process so its windows and toasts are grouped as Flux.
@@ -113,13 +159,15 @@ fn text(f: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> String {
 }
 
 /// Show the notifications of a (non-private) tab as Windows toasts. `icon`: where the app icon is kept.
+/// `profile`: the session is a profile, so it must have a rule; without one nothing is shown.
 pub fn hook(
     view: &WebView,
-    (tab, session): (&str, &str),
+    (tab, session, profile): (&str, &str, bool),
     icon: std::path::PathBuf,
     proxy: EventLoopProxy<Ev>,
 ) {
-    if crate::portable_root().is_some() {
+    let portable = crate::portable_root().is_some();
+    if portable && !profile {
         return; // needs an entry in the registry; a portable copy leaves none, so WebView2 shows its own popup
     }
     let Ok(wv) = view.webview().cast::<ICoreWebView2_24>() else {
@@ -129,16 +177,35 @@ pub fn hook(
     let mut token = 0i64;
     let handler = NotificationReceivedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
+        let known = RULES.with_borrow(|r| r.get(&session).copied());
+        let show_as = known.unwrap_or(if profile { Show::Off } else { Show::Full });
+        if show_as == Show::Off || (portable && show_as == Show::Discreet) {
+            // Taken over and dropped, so that WebView2 does not show it either.
+            // SAFETY: `args` is the live COM object of the running event on the UI thread.
+            return unsafe { args.SetHandled(true) };
+        }
+        if portable {
+            return Ok(()); // WebView2's own popup
+        }
         register(&icon);
         // SAFETY: `args` and the notification are live COM objects on the UI thread; out-params are live.
         let (origin, web) = unsafe { (text(|s| args.SenderOrigin(s)), args.Notification()?) };
         // SAFETY: as above.
         let (title, body) = unsafe { (text(|s| web.Title(s)), text(|s| web.Body(s))) };
+        let discreet = show_as == Show::Discreet;
         // WebView2 ignores the reports of a notification that was not taken over first.
         // SAFETY: as above.
         unsafe { args.SetHandled(true)? };
-        show((&tab, &session), &origin, &title, &body, web, &proxy).or_else(|e| {
+        let xml = if discreet {
+            toast_xml("Flux", "New notification. Unlock to see it.", "")
+        } else {
+            toast_xml(&title, &body, &origin)
+        };
+        show((&tab, &session), &origin, &xml, web, &proxy).or_else(|e| {
             tracing::warn!("toast not shown: {e}");
+            if discreet {
+                return Ok(()); // WebView2's popup would show the text
+            }
             // WebView2's own popup shows it instead.
             // SAFETY: as above.
             unsafe { args.SetHandled(false) }
@@ -154,15 +221,14 @@ pub fn hook(
 fn show(
     (tab, session): (&str, &str),
     origin: &str,
-    title: &str,
-    body: &str,
+    text: &str,
     web: ICoreWebView2Notification,
     proxy: &EventLoopProxy<Ev>,
 ) -> windows_core::Result<()> {
     let id = NEXT.get().wrapping_add(1);
     NEXT.set(id);
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(toast_xml(title, body, origin)))?;
+    xml.LoadXml(&HSTRING::from(text))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     // The WinRT callbacks run on another thread: they only post an event.
     let p = proxy.clone();
@@ -200,8 +266,13 @@ fn show(
     unsafe {
         let _ = web.ReportShown();
     }
+    // Forgotten ones are taken down: nobody could do it later, and their text would stay in the Action Center.
+    let old: Vec<u32> = OPEN.with_borrow(|m| {
+        let old = m.keys().filter(|k| id.wrapping_sub(**k) >= MAX_OPEN);
+        old.copied().collect()
+    });
+    old.into_iter().for_each(close);
     OPEN.with_borrow_mut(|m| {
-        m.retain(|k, _| id.wrapping_sub(*k) < MAX_OPEN);
         m.insert(
             id,
             Open {
@@ -248,6 +319,15 @@ pub fn close(id: u32) {
     }
 }
 
+/// Take down the toasts of a session, whose text could still be read in the Action Center.
+pub fn close_session(session: &str) {
+    let ids: Vec<u32> = OPEN.with_borrow(|m| {
+        let of = m.iter().filter(|(_, o)| o.session == session);
+        of.map(|(id, _)| *id).collect()
+    });
+    ids.into_iter().for_each(close);
+}
+
 /// Exit: a click could no longer reach any page, so the toasts are taken down.
 pub fn clear_all() {
     if OPEN.with_borrow_mut(|m| m.drain().count()) > 0 {
@@ -258,6 +338,31 @@ pub fn clear_all() {
 
 #[cfg(test)]
 mod tests {
+    use super::Show;
+    use crate::model::ProfileSpace;
+
+    #[test]
+    fn rules_of_a_locked_profile() {
+        let mut b = crate::browser::Browser::default();
+        let id = b.create_session("a", None, false, 1).unwrap();
+        let mut s = b.session(&id).unwrap().clone();
+        assert_eq!(super::rule(&s), Show::Full);
+        let mut p = ProfileSpace::unreadable();
+        let mut is = |notify, locked, notify_locked, disabled| {
+            p.notify = notify;
+            let x = p.secret.as_mut().unwrap();
+            (x.locked, x.notify_locked, x.disabled) = (locked, notify_locked, disabled);
+            s.space = Some(p.clone());
+            super::rule(&s)
+        };
+        assert_eq!(is(true, false, false, false), Show::Full);
+        assert_eq!(is(false, false, true, false), Show::Off);
+        assert_eq!(is(true, true, false, false), Show::Off);
+        assert_eq!(is(true, true, true, false), Show::Discreet);
+        assert_eq!(is(false, true, true, false), Show::Off);
+        assert_eq!(is(true, true, true, true), Show::Off);
+    }
+
     #[test]
     fn toast_text_cannot_inject_markup() {
         let x = super::toast_xml("<a b=\"1\">&'", "x\u{0}y", "https://a.com/");

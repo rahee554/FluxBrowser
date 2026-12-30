@@ -35,8 +35,9 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 - **Suspension exemptions.** Tabs that must stay live (for example, pinned tabs) are not suspended.
 - **Persistence.** State writes are debounced. A corrupt database is moved aside (`flux.db.corrupt-<ts>`)
   and a fresh one is created. The chrome recovers after a crash.
-- **No secrets in code or SQLite.** Cookies and passwords stay in WebView2 profile storage. SQLite holds
-  metadata only. `.env` is local and never committed.
+- **No secrets in code or SQLite, with one exception.** Cookies stay in WebView2 profile storage. Saved passwords are
+  sealed in `flux.db` (OD-031 amended rule; CLAUDE.md still says no secrets in SQLite, see the report). Everything else in
+  SQLite is metadata or sealed (see [Encryption at rest](#encryption-at-rest-od-030)). `.env` is local and never committed.
 - **Downloads** go to the user's Downloads folder. (Verified by the manual check in
   [DEVELOPMENT.md](DEVELOPMENT.md), not by automated test.)
 - **Developer features** are in the public binary but off until Developer Mode and the matching toggle are on
@@ -72,9 +73,45 @@ to 9231) without a password.
   list of open pages has no such check; an extension that may read every site can probably read it.
 - Agents cannot change the switch. `FLUX_DEBUG_PORT=1` works only in a separate agent profile and is never saved.
 
+## Encryption at rest (OD-030)
+
+| Data | How | Who can read it |
+|---|---|---|
+| Private tabs | Nothing is written (InPrivate). | - |
+| Secret profile folder | Sealed while locked (`vault.rs`): X25519 and ChaCha20-Poly1305. The private key is wrapped with Argon2id from the PIN, then DPAPI. | The PIN holder, as this Windows user. |
+| Secret profile tab addresses in `flux.db` | Sealed to the same key. | As above. |
+| `flux.db` rows: tabs, history, bookmarks, closed tabs, site zoom, settings | `crypt.rs`: ChaCha20-Poly1305, key wrapped by DPAPI. | Programs of this Windows user. |
+| Saved passwords in `flux.db` | Sealed per login (`logins.rs`), with its own key wrapped by DPAPI. Also in a portable copy. | Programs of this Windows user. |
+| Cookie values of ordinary profiles | By WebView2, key wrapped by DPAPI. | Programs of this Windows user. |
+| Site storage, cache and history files of ordinary profiles | **Not encrypted by Flux.** WebView2 writes them and has no switch. ENC-3 is BLOCKED until the owner chooses. | Anyone who can read the folder. |
+
+- A portable copy keeps the rows of `flux.db` plain, because a DPAPI key does not open on another computer. Saved passwords
+  are the exception (their key is also DPAPI-wrapped, so they open only on the computer and for the user that saved them).
+- "Only Flux can decrypt it" is not possible for data that opens without a password: every program of the same Windows
+  user can ask Windows for the same key. The secret profile is the exception, because its key needs the PIN.
+- A short PIN holds off a person at the keyboard, not a program. A longer password is the protection against that.
+- While Flux runs, addresses of locked tabs are in memory. While the secret profile is unlocked its files are readable.
+- Deleted plain files may be recovered with special tools. BitLocker or device encryption covers that.
+- If Windows cannot open the database key (another user, a reset account), the file is kept under a new name and Flux
+  starts empty and says so. An older Flux cannot read the encrypted `flux.db`.
+
+Full reasoning and the open limits: [OD-030](decisions/OD-030-encryption-at-rest.md).
+
+## Page tools and run_script (OD-032)
+
+- **Page tools** (`developer.page_tools`, Developer Mode; refused for locked tabs). `snippet_run` runs the user's own code in
+  the page, as the DevTools console does (256 KB, 30 s). `page_check` reads the page in an isolated world. `site_reset`
+  clears cookies, storage and service workers of one origin in this session. `local_servers` lists listening ports on this
+  computer. Code: `app/toolcmd.rs`. Commands: [IPC](IPC.md#page-tools-switch-developerpage_tools-refused-for-locked-tabs).
+- **`run_script`** (MCP). The script runs in a hidden helper view with an in-memory profile, no network, no IPC, no address
+  bar, and no way to call Flux. The helper asks Flux for each step and cannot start one itself. Each step is an ordinary
+  agent command, so the switches, refusals and private and secret tab rules apply. A run ends after 60 s (at most 300 s),
+  and at once when the user pauses agents or turns agent control off. Settings, extensions, saved passwords, session
+  export and import, and data deletion are not on the list. Code: `app/scriptcmd.rs`, `crates/flux-mcp/src/run.rs`.
+
 ## Automation API
 
-Off by default. Turn it on with the Agent control switch under Developer Mode (`developer.agent_control`). It runs in the
+Off by default. Turn it on with the AI Agent Control switch under Developer Mode (`developer.agent_control`). It runs in the
 same binary, `flux.exe`. `FLUX_AUTOMATION=1` works only with `FLUX_DATA_DIR` set to another folder ([EDITIONS.md](EDITIONS.md), OD-021). When off there is no listener, no `automation.json`, and open connections are refused.
 
 - Binds 127.0.0.1 on a random port. Every request needs a per-run random token, compared in constant time.

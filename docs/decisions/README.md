@@ -34,6 +34,13 @@ section 5 are carried here with their old numbers.
 | [OD-024](OD-024-flux-browser-public-release.md) | Flux Browser: new name and logo, public repository, release 0.1.0 | Owner chat 2026-12-25 (quoted in the record) | REL-1 | APPROVED 2026-12-25 |
 | [OD-025](OD-025-browser-control-round.md) | DevTools docked and Inspect for everyone, own permission prompt, button on the store page, DNS, user agent rules, request interceptor, owner pushes to `main` | Owner chat 2026-12-25 (quoted in the record) | UI-5 | APPROVED 2026-12-25 |
 | [OD-026](OD-026-updates-and-portable.md) | Automatic updates from GitHub releases and a portable copy, before code signing | Owner chat 2026-12-25 (quoted) | REL-8 | APPROVED 2026-12-25 (owner chat); signing stays open in OD-004 |
+| [OD-027](OD-027-private-and-tab-dns.md) | Private tabs use WebView2 InPrivate; DNS server per tab; answer headers and resending in the interceptor | Owner chat 2026-12-25 (quoted) | SES-9, NET-2, DEV-6 | APPROVED 2026-12-25 (owner chat) |
+| [OD-028](OD-028-profiles.md) | Profiles, and a secret profile behind a PIN | Owner chat 2026-12-29 (quoted) | PROF-1..4 | APPROVED 2026-12-29 (owner chat) |
+| [OD-029](OD-029-tor-windows.md) | Private windows over Tor, as in Brave | Run `tor.exe` as a child process, downloaded on first use; only if the leak test TOR-1 passes | TOR-1..7 | PROPOSED: owner asked 2026-12-29 (chat) to plan it for later |
+| [OD-030](OD-030-encryption-at-rest.md) | Encryption of browsing data on disk | Owner chat 2026-12-29 (quoted) | ENC-1..4 | APPROVED 2026-12-29 (owner chat); means chosen by the implementer |
+| [OD-031](OD-031-password-manager.md) | Password manager of its own | Owner chat 2026-12-29 (quoted) | PWD-1..6 | APPROVED 2026-12-29 (owner chat); defaults open to change |
+| [OD-032](OD-032-agent-scripts.md) | Scripts for agents: one tool runs a whole test in a hidden helper, each step an ordinary agent command | Owner chat 2026-12-29 (quoted in the record) | SCR-1..4 | APPROVED 2026-12-29 as a feature; security review before release |
+| [OD-033](OD-033-tools-for-agents-and-people.md) | Seven tools for people who build with AI agents | Owner chat 2026-12-30 (quoted in the record) | AIT-1..7 | APPROVED 2026-12-30 (owner chat); means chosen by the implementer |
 
 ## Doc conflicts (fix the lower-authority doc)
 

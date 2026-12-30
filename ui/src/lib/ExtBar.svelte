@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, activeTab, newTab, openSettings } from "./store.svelte";
+  import { app, activeTab, sessionOf, newTab, openSettings } from "./store.svelte";
   import { ui, menuAt } from "./ui.svelte";
   import { cutout, leaveRow, send } from "./ipc.svelte";
   import { extItems, removeExt } from "./actions";
@@ -8,7 +8,9 @@
 
   const exts = $derived(app.s.extensions ?? []);
   const tab = $derived(activeTab(app.s));
-  const off = (e: ExtInfo) => !e.enabled || (!!tab && e.off_sessions.includes(tab.session_id));
+  // WebView2 runs no extension in a private tab.
+  const priv = $derived(!!tab && !!sessionOf(app.s, tab.session_id)?.temporary);
+  const off = (e: ExtInfo) => !e.enabled || priv || (!!tab && e.off_sessions.includes(tab.session_id));
   // An extension that is off has no place in the toolbar.
   const pinned = $derived(exts.filter((e) => e.pinned && !off(e)));
 
@@ -49,6 +51,7 @@
     <div class="pop popup" role="dialog" aria-label="Extensions" use:cutout={exts.length}>
       <header><b>Extensions</b><button class="btn quiet" onclick={() => { list = false; newTab("https://chromewebstore.google.com/"); }}>Get more</button></header>
       {#if exts.length}
+        {#if priv}<p class="muted">Extensions do not run in private tabs. Shields do.</p>{/if}
         <ul>
           {#each exts as e (e.id)}
             <li class:off={!e.enabled}>

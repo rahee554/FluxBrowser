@@ -46,6 +46,43 @@ The `adblock` crate is MPL-2.0.
 - Flux asks GitHub for a new version of itself at start and every 6 hours (`Settings.auto_update`, on by default; docs/AUTO_UPDATE.md). No identifier is sent.
 - The net log flags blocked requests with a boolean, not the list name (the engine does not keep per-list attribution).
 
+## Saved passwords (OD-031)
+
+Flux keeps passwords itself. The engine's password saving stays off. Setting: `privacy.password_manager`, on by default.
+Status: see [FEATURE_INVENTORY](audit/FEATURE_INVENTORY.md) section 2.4.
+
+| Topic | Behaviour |
+|---|---|
+| Saving | Only after a click on the save question. "Never" stores the site so that it is not offered again. |
+| Filling | A click on the offer fills the login. A page load fills nothing, so a hidden field gets nothing. |
+| Matching | The same address first. Another subdomain of the same site second, only between https pages (Public Suffix List). |
+| Profiles | Each profile has its own passwords. Private tabs use their profile's passwords and never save. The secret profile's passwords need its PIN. |
+| Showing, copying, exporting | Ask Windows Hello, or the PIN of the secret profile. An export is a plain CSV with every password in it. |
+| Agents | Cannot list, read, save or fill passwords. An agent cannot read a page into which a password was filled until that page's next document. |
+| Storage | Each login is sealed in `flux.db`, also in a portable copy. See [SECURITY](SECURITY.md#encryption-at-rest-od-030). |
+
+Limits:
+
+- Programs of the same Windows user can ask Windows for the key, as with other browsers' older stores.
+- A portable copy's passwords open only on the computer and for the user that saved them.
+- Login fields inside frames of another site are not filled yet (PWD-4, PLANNED in [REGISTRY](tasks/REGISTRY.md)).
+- Import reads the CSV files of Chrome, Edge and Firefox. Wire format: [IPC](IPC.md#saved-passwords-od-031-behaviour-docsprivacymd).
+
+## Developer Mode tools for agents and people (OD-033)
+
+All of it is off unless Developer Mode is on. It is kept in memory only and is gone when Flux closes.
+
+| Data | What is kept | Who sees it |
+|---|---|---|
+| Recording of a tab | Only after it is started for that tab. Clicks, loads, errors, requests, small pictures. Typed text is not listed, but a picture shows the page as it was. Never private tabs or the secret profile. Nothing while the page holds a password Flux filled in | You, and agents that may use the tab |
+| Point and ask | Your wish, the element (HTML, text, styles), a picture of it, the address | You, and agents that may use the page. Not offered in the secret profile |
+| Save points | Live sign-in: cookies, local and session storage, address of one site | Values are never shown. Yours and an agent's are separate |
+| Comparison pictures | A picture and measurements of a page | Whoever made them |
+| Agent log | Command names, tabs, errors. At most 300 lines | You |
+
+Recording takes clicks, errors and requests also from a page with a filled password; only pictures are left out.
+Agent limits: [MCP.md](MCP.md#safety-rules).
+
 ## Compared with Brave
 
 | | Brave | Flux |
@@ -57,6 +94,6 @@ The `adblock` crate is MPL-2.0.
 | HTTPS upgrade | Yes | Yes (rules above) |
 | Fingerprint farbling and randomization | Yes | No |
 | Chromium-level hardening and patches | Yes, own builds | No: uses the system WebView2 (Edge) runtime as shipped by Microsoft |
-| Tor windows | Yes | No |
+| Tor windows | Yes | No (planned for later, [OD-029](decisions/OD-029-tor-windows.md)) |
 | Update cadence | Own releases | Engine security depends on Microsoft's WebView2 runtime updates; filter lists refresh every 24 hours |
 | Per-session isolated profiles with their own proxy | No | Yes (Flux's core feature) |

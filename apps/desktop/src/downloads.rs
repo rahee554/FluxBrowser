@@ -245,8 +245,20 @@ pub fn ext_end(id: u32) {
     LIST.with_borrow_mut(|l| l.retain(|i| i.view.id != id));
 }
 
-pub fn list() -> Vec<View> {
-    LIST.with_borrow(|l| l.iter().map(|i| i.view.clone()).collect())
+/// `hide` = tabs whose downloads must not be told about now.
+pub fn list(hide: impl Fn(&str, bool) -> bool) -> Vec<View> {
+    LIST.with_borrow(|l| {
+        let shown = l.iter().filter(|i| !hide(&i.tab, i.private));
+        shown.map(|i| i.view.clone()).collect()
+    })
+}
+
+/// The tab a download came from, and whether that was a private one.
+pub fn of(id: u32) -> Option<(String, bool)> {
+    LIST.with_borrow(|l| {
+        let i = l.iter().find(|i| i.view.id == id)?;
+        Some((i.tab.clone(), i.private))
+    })
 }
 
 /// Forget finished entries. The files stay.
@@ -261,6 +273,11 @@ pub fn forget_private() -> bool {
         l.retain(|i| !i.private || !i.view.state.ended());
         l.len() != n
     })
+}
+
+/// Is anything still coming in?
+pub fn running() -> bool {
+    LIST.with_borrow(|l| l.iter().any(|i| !i.view.state.ended()))
 }
 
 /// An unfinished download already has this name. The file itself appears only at the end.
@@ -399,14 +416,14 @@ mod tests {
         assert!(view_closed(|_| false).is_empty());
         assert!(!forget_private());
         clear();
-        let v = list();
+        let v = list(|_, _| false);
         assert_eq!(
             (v[0].received, v[0].total, v[0].kind),
             (5, Some(10), What::Extension)
         );
         assert!(act(id, Action::Open).is_err());
         assert!(act(id, Action::Cancel).is_ok() && stop.load(Ordering::Relaxed));
-        assert!(list().is_empty());
+        assert!(list(|_, _| false).is_empty());
     }
 
     #[test]

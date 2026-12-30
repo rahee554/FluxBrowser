@@ -50,7 +50,8 @@ fn instance_name(root: &Path) -> String {
 }
 
 /// Call on the main thread (a mutex is owned by a thread) before anything touches the data root.
-pub fn acquire(root: &Path) -> Start {
+/// `quiet`: leave the window of the other instance where it is.
+pub fn acquire(root: &Path, quiet: bool) -> Start {
     let _ = std::fs::create_dir_all(root); // so it canonicalizes; a failure surfaces later
     let name = HSTRING::from(instance_name(root));
     // SAFETY: `name` is a NUL-terminated string that outlives the call; no security attributes. The
@@ -75,7 +76,9 @@ pub fn acquire(root: &Path) -> Start {
             }
         }
         if let Some(w) = find_window(&name) {
-            activate(w);
+            if !quiet {
+                activate(w);
+            }
             return Start::AlreadyRunning;
         }
         if Instant::now() >= end {

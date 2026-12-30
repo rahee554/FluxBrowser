@@ -9,15 +9,17 @@ export type CookieFormat = "netscape" | "json";
 export interface Tab {
   id: string; workspace_id: string; group_id: string | null; session_id: string;
   url: string; title: string; custom_title: string | null; favicon: string | null;
-  state: TabState; pinned: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
+  state: TabState; pinned: boolean; /** Drawn as its icon alone, where it stands. */ icon_only?: boolean; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
   zoom?: number | null;
   /** The request interceptor is on: how many requests wait. */ net_held?: number | null;
-  net_capture?: boolean; net_conditions_active?: boolean;
+  /** User agent set for this tab alone. */ user_agent?: string | null;
+  net_capture?: boolean; net_conditions_active?: boolean; net_conditions?: { preset: string; disable_cache: boolean; user_agent: string | null } | null;
   shield_blocked?: number; // requests Shields blocked on the page now loaded
   emulation?: Emulation | null;
   audible?: boolean; muted?: boolean;
   error?: LoadError | null; // the page could not be loaded: the chrome draws ErrorPage
   sleep_after?: number | null; // minutes in the background until it sleeps; null = as the memory saver says
+  locked?: boolean; // of the locked secret profile: only id, place and pinned are true
   keep_awake?: boolean; thumb?: string; // docs/MEMORY.md; thumb = data URL, idle only
 }
 export interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean }
@@ -26,7 +28,12 @@ export interface Session {
   created_at: number; last_used_at: number;
   user_agent?: string | null; proxy?: string | null;
   shields?: boolean | null; // Shields override for this session; null = follow global
+  /** Made for tabs with a DNS server of their own: that server, and the session they came from. */ dns_server?: string | null; home?: string | null;
+  space?: ProfileSpace | null; // a profile: a session with tabs of its own
 }
+export interface ProfileSpace { workspace_id: string; /** The user agent can never be changed again. */ ua_fixed: boolean; notify: boolean; /** A picture of Avatar.svelte; none = the first letter. */ avatar?: string | null; secret: SecretSpace | null }
+/** The lock of the secret profile. `disabled` = shown only in Settings. */
+export interface SecretSpace { notify_locked: boolean; /** 0 = only by hand. */ lock_after_min: number; disabled: boolean; locked: boolean }
 export interface Workspace { id: string; name: string }
 export interface Settings {
   theme: "system" | "light" | "dark"; tab_mode: "normal" | "compact" | "dots";
@@ -38,10 +45,12 @@ export interface Settings {
   cache?: CacheSettings; memory_saver?: MemorySaverSettings; // docs/EDITIONS.md
   user_agent?: string | null; // global default User-Agent (below session and tab UA)
   site_user_agents?: { site: string; ua: string }[]; // sites that always get this User-Agent
+  snippets?: Snippet[];       // scripts of the user (dock, Scripts)
   user_agents?: NamedUa[];    // saved User-Agents (Settings > User agents); at most 20, names unique
   developer_mode?: boolean;   // Developer Mode master switch (off by default)
   /** Developer sub-settings. Each one is a separate tool; all are ignored while developer_mode is off. */
   developer?: DeveloperSettings;
+  agent_rules?: AgentRules;
   startup?: "restore" | "new_tab"; // which tabs open when Flux starts
   page_background?: string;        // see background.ts: "theme" | "#rrggbb" | "grad:…" | "wall:…" | "image"
   glass?: boolean;                 // liquid glass look (default on)
@@ -61,14 +70,19 @@ export interface UpdateView { current: string; copy: "installed" | "portable" | 
 export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session";
 export interface InterfaceSettings {
   corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy"; tab_width: number;
-  motion: "full" | "less"; tab_preview: boolean; hidden: BarButton[];
+  motion: "full" | "always" | "less"; tab_preview: boolean;
+  /** Where messages appear on the page, and for how long. */ toast_place: "top_left" | "top" | "top_right" | "bottom_left" | "bottom" | "bottom_right"; toast_stay: "short" | "normal" | "long";
+  /** Of the main tabs; the other profiles have theirs. */ main_color: string; main_avatar: string | null; hidden: BarButton[];
 }
 /** A request or an answer that waits in the interceptor. */
 export interface HeldItem { request_id: string; url: string; method: string; type: string; stage: "request" | "response"; status: number | null; since: number }
+/** A request that went through the interceptor, kept to look at, send again or make a rule of. */
+export interface PastItem { request_id: string; url: string; method: string; type: string; status: number | null; outcome: "passed" | "changed" | "answered" | "dropped"; since: number }
 export interface HeldEdit { url?: string; method?: string; headers?: [string, string][]; body?: string; status?: number }
 export type InterceptReq =
   | { action: "on"; pattern: string; responses: boolean; all: boolean } | { action: "off" } | { action: "list" }
   | { action: "get"; request_id: string } | { action: "continue"; request_id?: string; edit?: HeldEdit } | { action: "abort"; request_id?: string }
+  | { action: "resend"; request_id: string; edit?: HeldEdit } | { action: "clear" }
   | { action: "respond"; request_id: string; status: number; headers: [string, string][]; body: string };
 export interface NewTabSettings { search: boolean; clock: boolean; bookmarks: boolean; visited: boolean; recent: boolean; dim: number }
 export type DevtoolsSide = "right" | "bottom" | "left" | "window";
@@ -84,9 +98,36 @@ export interface MemorySaverSettings { mode: "off" | "balanced" | "max" | "custo
 export interface ShieldList { id: string; enabled: boolean; name?: string; last_updated?: number | null; rules?: number; error?: string | null }
 export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: ShieldList[] }
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
-  strip_params: boolean; webrtc_protect: boolean; gpc: boolean; password_save: boolean }
+  strip_params: boolean; webrtc_protect: boolean; gpc: boolean; password_save: boolean; /** Flux saves and fills in passwords. */ password_manager: boolean }
+export interface Snippet { id: string; name: string; code: string }
+export interface SnippetResult { type: "snippet_result"; tab_id: string; ok: boolean; value: string; logs: { level: string; text: string }[]; ms: number }
+export interface PageCheck { type: "page_check"; tab_id: string; url: string; error?: string; facts: { label: string; value: string; level: "good" | "warn" | "bad" | "info" }[];
+  items: { group: "access" | "page" | "speed"; level: "bad" | "warn"; text: string; help: string; at: number[]; count: number }[] }
+/** What agents may do (OD-033). `only`: nothing but `sites`. */
+export interface AgentRules { only: boolean; sites: string[]; ask: boolean; signed_in: boolean; /** Sessions they may use while `signed_in` is off. */ sessions: string[] }
+export type AgentRisk = "act" | "script" | "request" | "data";
+export interface AgentAsk { ask: number; agent: string; site: string; kind: AgentRisk; what: string; tab_id: string | null; title: string | null }
+export interface AgentInfo { id: string; name: string; since: number; last: number; doing: string; count: number; paused: boolean; active: boolean;
+  tabs: { id: string; title: string; url: string; favicon: string | null; hidden: boolean; state: string | null }[] }
+export interface AgentDid { at: number; agent: string; cmd: string; tab_id: string | null; error: string | null; title: string | null }
+/** Point and ask. */
+export interface Picked { what: string; source: string; selector: string; picture: string | null }
+export interface AskItem { id: number; tab_id: string; url: string; title: string; note: string; what: string; source: string; state: "waiting" | "taken" | "done"; by: string; reply: string; at: number }
+export interface MomentEvent { at: number; kind: "click" | "typed" | "key" | "sent" | "load" | "loaded" | "error" | "warn" | "log" | "request" | "failed"; text: string }
+export interface Moment { type: "moment"; tab_id: string; on: boolean; now: number; events: MomentEvent[]; frames: { at: number; jpeg: string }[] }
+export interface PageCompare { type: "page_compare"; tab_id: string; error: string | null;
+  result: { text: string; url?: string; changed?: boolean; percent?: number; regions?: { x: number; y: number; w: number; h: number; what: string }[]; better?: string[]; worse?: string[]; picture?: string | null; before_at?: number } | null }
+export interface PageSpeed { type: "page_speed"; tab_id: string; error: string | null;
+  result: { url: string; facts: PageCheck["facts"]; items: { what: string; cost: string; fix: string; at: string[] }[] } | null }
+export interface SavePoint { id: number; name: string; url: string; at: number; cookies: number; stored: number }
+export interface LocalServer { port: number; process: string; pid: number; open: boolean }
+/** A saved password without the password. `scope`: "" = the main tabs, else a profile. */
+export interface Login { id: string; scope: string; origin: string; username: string; created: number; changed: number; used: number; never: boolean }
+export interface LoginOffer { tab_id: string; rect: { x: number; y: number; w: number; h: number }; insecure: boolean; items: { id: string; scope: string; username: string; origin: string; exact: boolean }[] }
+export interface LoginAsk { ask: number | null; tab_id: string; origin: string; username: string; update: boolean }
 /** set_settings payload: shields/privacy are partial, lists need only { id, enabled }. */
-export type SettingsPatch = Omit<Partial<Settings>, "new_tab" | "interface" | "shields" | "privacy" | "cache" | "memory_saver" | "developer"> & {
+export type SettingsPatch = Omit<Partial<Settings>, "new_tab" | "interface" | "shields" | "privacy" | "cache" | "memory_saver" | "developer" | "agent_rules"> & {
+  agent_rules?: Partial<AgentRules>;
   interface?: Partial<InterfaceSettings>;
   new_tab?: Partial<NewTabSettings>;
   cache?: Partial<CacheSettings>; memory_saver?: Partial<MemorySaverSettings>; developer?: Partial<DeveloperSettings>;
@@ -114,6 +155,7 @@ export interface DeveloperSettings {
   cookie_tools: boolean;
   load_unpacked_extensions: boolean;
   per_tab_ua: boolean;
+  page_tools: boolean; per_tab_dns: boolean;
   request_rules: boolean;
   /** Programs on this computer may drive Flux (docs/MCP.md). */
   agent_control: boolean;
@@ -149,7 +191,7 @@ export interface State {
   window?: { maximized: boolean; focused: boolean; fullscreen?: boolean };
   net_rules?: NetRule[];
   /** Set while agent control is on: this program (for the setup command), and whether an agent is working now. */
-  agent?: { exe: string; active: boolean; tabs?: Record<string, AgentMark> } | null;
+  agent?: { exe: string; active: boolean; tabs?: Record<string, AgentMark>; /** Who works in them. */ names?: Record<string, string> } | null;
   /** Tabs whose DevTools are docked beside the page. */
   devtools?: string[];
   /** The debugging port that is open in this run. */
@@ -169,7 +211,7 @@ export type Cmd =
   | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean }
   | { cmd: "agent_pause"; id: string; paused: boolean }
   | { cmd: "window_size"; width: number; height: number }
-  | { cmd: "update_check" } | { cmd: "update_install" }
+  | { cmd: "update_check" } | { cmd: "update_install" } | { cmd: "restart" }
   | { cmd: "close_tabs"; ids: string[] }
   | { cmd: "reopen_closed" }
   | { cmd: "activate_tab"; id: string }
@@ -191,6 +233,7 @@ export type Cmd =
   | { cmd: "move_tab"; id: string; index: number; group_id?: string | null }
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
+  | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean }
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }
@@ -246,6 +289,7 @@ export type Cmd =
   | { cmd: "ext_options"; id: string }
   | { cmd: "cookie_delete"; session_id: string; name: string; domain: string; path: string }
   | { cmd: "set_emulation"; ids: string[]; emulation: EmuReq | null }
+  | { cmd: "set_tab_dns"; ids: string[]; server: string | null }
   | { cmd: "set_user_agent"; scope: "all" | "tabs" | "session"; ids?: string[]; session_id?: string; user_agent?: string | null }
   | { cmd: "session_export"; id: string; path?: string; passphrase?: string; plaintext?: boolean;
       include?: { cookies?: boolean; tabs?: boolean } }
@@ -257,6 +301,38 @@ export type Cmd =
   | { cmd: "keep_awake"; id: string; on: boolean }
   | { cmd: "free_memory_now" } | { cmd: "clear_cache_keep_logins" }
   | { cmd: "end_process"; pid: number } | { cmd: "task_manager"; on: boolean }
+  // profiles (OD-028); all but switch, tabs_to_main and lock are answered with `profile_result`
+  | { cmd: "profile_create"; name: string; color: string | null; user_agent: string | null; ua_fixed: boolean; notify: boolean; avatar: string | null;
+      secret: { password: string; notify_locked: boolean; lock_after_min: number } | null }
+  | { cmd: "profile_update"; id: string; name?: string; color?: string; user_agent?: string | null; ua_fixed?: boolean; notify?: boolean; notify_locked?: boolean; lock_after_min?: number; /** "" = the first letter. */ avatar?: string }
+  | { cmd: "profile_switch"; id: string | null }
+  | { cmd: "tabs_to_main"; ids: string[]; main: boolean }
+  | { cmd: "profile_lock" }
+  | { cmd: "profile_unlock"; password: string; open: boolean }
+  | { cmd: "profile_disable"; password: string }
+  | { cmd: "profile_password"; old: string; new: string }
+  // page tools (docs/IPC.md)
+  | { cmd: "snippet_run"; id: string; code: string }
+  | { cmd: "page_check" | "site_reset"; id: string }
+  | { cmd: "page_check_show"; id: string; at: number }
+  | { cmd: "local_servers" }
+  | { cmd: "ask_pick"; id: string } | { cmd: "moment_get"; id: string; since?: number } | { cmd: "ask_pick_end" | "asks_list" | "points_list" | "agents_list" }
+  | { cmd: "ask_send"; note: string } | { cmd: "ask_delete"; ask: number }
+  | { cmd: "moment_rec"; id: string; on: boolean }
+  | { cmd: "page_compare"; id: string; action: "before" | "after" | "forget"; reload: boolean } | { cmd: "page_speed"; id: string; reload: boolean }
+  | { cmd: "point_save"; id: string; name: string | null } | { cmd: "point_restore"; id: string; point: number } | { cmd: "point_delete"; point: number }
+  // agents (OD-033)
+  | { cmd: "agent_answer"; ask: number; ok: boolean; always: boolean } | { cmd: "agent_stop"; agent: string; paused: boolean } | { cmd: "agent_show"; id: string }
+  // saved passwords (OD-031)
+  | { cmd: "logins_list" }
+  | { cmd: "login_fill"; tab_id: string; scope: string; login_id: string }
+  | { cmd: "login_save"; ask: number; answer: "save" | "never" | "no"; username?: string }
+  | { cmd: "login_put"; scope: string; login_id?: string; url: string; username: string; password?: string }
+  | { cmd: "login_delete"; scope: string; login_id: string }
+  | { cmd: "login_reveal"; scope: string; login_id: string; pin?: string; sure?: boolean }
+  | { cmd: "login_copy"; scope: string; login_id: string; pin?: string; sure?: boolean }
+  | { cmd: "logins_import"; scope: string }
+  | { cmd: "logins_export"; scope: string; pin?: string; sure?: boolean }
   | { cmd: "pick_file"; purpose: "export" | "import"; filters?: { name: string; extensions: string[] }[] };
 
 export type NetPreset = "none" | "offline" | "slow3g" | "fast3g" | "4g" | "custom";
@@ -267,10 +343,10 @@ export interface NetEntry {
 }
 export type NetRuleAction =
   | { kind: "block" } | { kind: "mock"; status: number; headers: [string, string][]; body: string }
-  | { kind: "modify_headers"; set: [string, string][]; remove: string[] }
+  | { kind: "modify_headers" | "modify_response"; set: [string, string][]; remove: string[] }
   | { kind: "redirect"; url: string } | { kind: "delay"; ms: number };
 export type RuleScope = { kind: "global" } | { kind: "session"; id: string } | { kind: "tab"; id: string };
-export interface NetRule { id: string; scope: RuleScope; enabled: boolean; pattern: string; action: NetRuleAction }
+export interface NetRule { id: string; scope: RuleScope; enabled: boolean; pattern: string; action: NetRuleAction; by_agent?: boolean }
 export interface Cookie {
   name: string; value: string; domain: string; path: string; expires: number | null;
   http_only: boolean; secure: boolean; same_site: "Strict" | "Lax" | "None" | null;
@@ -302,9 +378,21 @@ export type Msg =
   | { type: "shortcut"; action: string }
   | { type: "confirm_external"; id: string; url: string }
   | { type: "file_picked"; purpose: "export" | "import"; path: string | null }
+  | { type: "profile_result"; ok: boolean; error?: string | null }
+  | SnippetResult | PageCheck
+  | { type: "local_servers"; items: LocalServer[] }
+  | { type: "agent_ask"; ask: AgentAsk | null } | { type: "agents"; items: AgentInfo[]; log: AgentDid[] }
+  | { type: "ask_picked"; tab_id: string; picked: Picked | null } | { type: "asks"; items: AskItem[] }
+  | Moment | PageCompare | PageSpeed | { type: "save_points"; items: SavePoint[] }
+  | { type: "logins"; items: Login[]; error?: string }
+  | ({ type: "login_offer" } & LoginOffer)
+  | ({ type: "login_ask" } & LoginAsk)
+  | { type: "login_revealed"; login_id: string; password: string }
+  | { type: "login_result"; op: string; ok: boolean; error?: string; need?: "sure" | "pin"; added?: number; updated?: number; skipped?: number }
   | { type: "toast"; level: "info" | "error"; text: string }
   | { type: "net_batch"; tab_id: string; entries: NetEntry[] }
-  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[] }
+  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[]; log: PastItem[] }
+  | { type: "net_resent"; tab_id: string; request_id: string; error?: string; status?: number; headers?: [string, string][]; body?: string; truncated?: boolean; binary?: boolean }
   | { type: "net_held_detail"; tab_id: string; request_id: string; headers: [string, string][]; body: string | null; binary?: boolean; no_body?: boolean; truncated?: boolean }
   | ({ type: "net_detail" } & NetDetail)
   | { type: "cookies"; session_id: string; cookies: Cookie[] }

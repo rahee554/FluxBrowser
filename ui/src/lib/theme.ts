@@ -1,6 +1,6 @@
 // Accent colour (Settings.accent). Any colour the user picks is made darker for the light theme and lighter for the
 // dark one until text and icons in it are readable, and the window's own surfaces take a light tint of it.
-export const ACCENTS: [string, string][] = [["default", "Blue"], ["#7c5cdb", "Violet"], ["#c2478f", "Pink"], ["#c9503c", "Red"], ["#b06f12", "Amber"], ["#3c8a4c", "Green"], ["#1f8580", "Teal"], ["#6b7482", "Grey"]];
+export const ACCENTS: [string, string][] = [["default", "Colour of the profile"], ["#4f7fe0", "Blue"], ["#7c5cdb", "Violet"], ["#c2478f", "Pink"], ["#c9503c", "Red"], ["#b06f12", "Amber"], ["#3c8a4c", "Green"], ["#1f8580", "Teal"], ["#6b7482", "Grey"]];
 
 const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const hex = (c: number[]) => "#" + c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");

@@ -7,6 +7,9 @@ use crate::model::*;
 const MAX_CLOSED: usize = 25;
 pub const BLANK: &str = "about:blank";
 /// An empty tab with a view of its own, opened for a moment to reach a session that has no page (sessionio.rs).
+/// The space of tabs agents keep out of sight (OD-033). No workspace has this id, so nothing that picks or lists the
+/// tabs of a workspace finds them; they are not saved.
+pub const AGENT_SPACE: &str = "agents";
 pub const HELPER: &str = "about:blank#helper";
 /// The Settings page: a tab whose content the chrome draws. It has no native webview (webviews.rs `sync`).
 pub const SETTINGS: &str = "about:settings";
@@ -40,6 +43,9 @@ pub struct Browser {
     /// Tabs whose main document did not load (Tab.error). Runtime only: restored tabs start clean.
     pub errors: std::collections::BTreeMap<String, LoadError>,
 }
+
+/// Answer to everything that needs the secret profile while it is locked.
+pub const LOCKED: &str = "The secret profile is locked. Unlock it first";
 
 /// History is capped; the oldest entries drop off.
 pub const HISTORY_MAX: usize = 2000;
@@ -105,6 +111,10 @@ impl Browser {
         b.history = s.history;
         b.site_zoom = s.site_zoom;
         b.settings.migrate();
+        // Every start begins locked, whatever was written down.
+        if let Some(s) = b.secret_mut() {
+            s.locked = true;
+        }
         for t in &mut b.tabs {
             t.state = TabState::Unloaded;
             t.can_go_back = false;
@@ -132,6 +142,7 @@ impl Browser {
         if !b.workspaces.iter().any(|w| w.id == b.active_workspace_id) {
             b.active_workspace_id = b.workspaces[0].id.clone();
         }
+        b.repair_spaces();
         if !b.active_tab_id.as_ref().is_some_and(|id| {
             b.tab(id)
                 .is_some_and(|t| t.workspace_id == b.active_workspace_id)
@@ -148,7 +159,7 @@ impl Browser {
     pub fn zoom_persists(&self, tab_id: &str) -> bool {
         self.tab(tab_id)
             .and_then(|t| self.session(&t.session_id))
-            .is_some_and(|s| !s.temporary)
+            .is_some_and(|s| !s.discreet())
     }
 
     /// Only web pages are bookmarked or recorded in history (no internal, file or data pages).
@@ -164,8 +175,8 @@ impl Browser {
             return Err("Only web pages can be bookmarked".into());
         }
         // Private (temporary-session) pages never reach disk, bookmarks included (SEC-03).
-        if !self.session(&t.session_id).is_some_and(|s| !s.temporary) {
-            return Err("Pages in temporary sessions can't be bookmarked".into());
+        if !self.session(&t.session_id).is_some_and(|s| !s.discreet()) {
+            return Err("Private and secret pages can't be bookmarked".into());
         }
         let url = stored_url(&t.url);
         // Only small inline images: a bookmark must not carry a large or remote-looking icon.
@@ -213,7 +224,7 @@ impl Browser {
         if !Self::is_web_url(&t.url) {
             return;
         }
-        let recordable = self.session(&t.session_id).is_some_and(|s| !s.temporary);
+        let recordable = self.session(&t.session_id).is_some_and(|s| !s.discreet());
         if !recordable {
             return;
         }
@@ -359,6 +370,9 @@ impl Browser {
             user_agent: None,
             proxy: None,
             shields: None,
+            dns_server: None,
+            home: None,
+            space: None,
         });
         self.dirty = true;
         id
@@ -401,11 +415,15 @@ impl Browser {
                     .transpose()
             })
             .transpose()?;
+        let fixed = self.owner_profile(id).is_some_and(Session::ua_fixed);
         let s = self
             .sessions
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or("Unknown session")?;
+        if ua.is_some() && fixed {
+            return Err("The user agent of this profile was fixed when it was made".into());
+        }
         if let Some(n) = name {
             if n.trim().is_empty() {
                 return Err("Session name is empty".into());
@@ -415,11 +433,18 @@ impl Browser {
         if color.is_some() {
             s.color = color;
         }
-        if let Some(u) = ua {
-            s.user_agent = u;
-        }
-        if let Some(p) = px {
-            s.proxy = p;
+        // Sessions made from this one for a DNS server follow it: a tab must not lose its proxy there.
+        for s in self
+            .sessions
+            .iter_mut()
+            .filter(|s| s.id == id || s.home.as_deref() == Some(id))
+        {
+            if let Some(u) = &ua {
+                s.user_agent = u.clone();
+            }
+            if let Some(p) = &px {
+                s.proxy = p.clone();
+            }
         }
         self.dirty = true;
         Ok(())
@@ -436,9 +461,12 @@ impl Browser {
 
     /// Closes dependent tabs (not added to recently closed), removes the session, queues profile deletion.
     pub fn delete_session(&mut self, id: &str, now: i64) -> R<()> {
-        if self.session(id).is_none() {
-            return Err("Unknown session".into());
-        }
+        let space = self
+            .session(id)
+            .ok_or("Unknown session")?
+            .space
+            .as_ref()
+            .map(|p| p.workspace_id.clone());
         let ids: Vec<String> = self
             .tabs
             .iter()
@@ -447,6 +475,20 @@ impl Browser {
             .collect();
         self.close_inner(&ids, false, now);
         self.remove_session(id);
+        // What was made from it for a DNS server goes with a profile: it holds the same sign-ins.
+        let made = |s: &&Session| space.is_some() && s.home.as_deref() == Some(id);
+        let made: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(made)
+            .map(|s| s.id.clone())
+            .collect();
+        for x in made {
+            self.delete_session(&x, now)?;
+        }
+        if let Some(ws) = space {
+            self.drop_workspace(&ws, now)?;
+        }
         Ok(())
     }
 
@@ -456,6 +498,22 @@ impl Browser {
         session_id: Option<&str>,
         now: i64,
     ) -> R<String> {
+        if mode == Some(SessionMode::Main) {
+            return Ok(match self.main_session() {
+                Some(s) => s.id.clone(),
+                None => self.add_session("Session 1".into(), None, false, now),
+            });
+        }
+        // Where a profile lives, every new tab is that profile's: no other session gets in by accident.
+        if let Some(p) = self.space_owner(&self.active_workspace_id) {
+            match mode {
+                Some(SessionMode::Temporary) if p.secret().is_some() => {
+                    return Err("The secret profile already keeps no history".into());
+                }
+                Some(SessionMode::Temporary | SessionMode::Existing) => {}
+                _ => return Ok(p.id.clone()),
+            }
+        }
         // Product rule: without Developer Mode every normal tab shares one profile (OD-001, option A).
         let accounts = self.settings.effective().isolated_accounts;
         let mode = mode.filter(|m| accounts || *m != SessionMode::Isolated);
@@ -479,25 +537,36 @@ impl Browser {
                     .as_deref()
                     .and_then(|id| self.tab(id))
                     .map(|t| t.session_id.clone())
+                    // Another DNS server is for the tabs it was chosen for, not for the next new one.
+                    .map(|s| self.home_of(&s).unwrap_or(s))
+                    // Nor is the profile of a tab that was brought here.
+                    .filter(|s| self.session(s).is_some_and(|s| s.space.is_none()))
                     // A normal new tab never lands in a private session just because one is in front.
                     .filter(|s| accounts || self.session(s).is_some_and(|s| !s.temporary));
                 match active.or_else(|| {
                     self.sessions
                         .iter()
                         .rev()
-                        .find(|s| !s.temporary)
+                        .find(|s| !s.temporary && s.home.is_none() && s.space.is_none())
                         .map(|s| s.id.clone())
                 }) {
                     Some(id) => Ok(id),
                     None => Ok(self.add_session("Session 1".into(), None, false, now)),
                 }
             }
-            SessionMode::Isolated => Ok(self.add_numbered_session(now)),
+            SessionMode::Main | SessionMode::Isolated => Ok(self.add_numbered_session(now)),
             SessionMode::Temporary => {
                 let n = self.sessions.iter().filter(|s| s.temporary).count() + 1;
                 Ok(self.add_session(format!("Temporary {n}"), None, true, now))
             }
         }
+    }
+
+    /// The first session of the main tabs: the one a Flux without Developer Mode has.
+    pub fn main_session(&self) -> Option<&Session> {
+        self.sessions
+            .iter()
+            .find(|s| !s.temporary && s.home.is_none() && s.space.is_none())
     }
 
     /// "Session 3" in a colour of its own: the first free number, so that no two look the same.
@@ -512,6 +581,91 @@ impl Browser {
             .unwrap_or(1);
         let color = SESSION_COLOURS[(n - 1) % SESSION_COLOURS.len()];
         self.add_session(format!("Session {n}"), Some(color.into()), false, now)
+    }
+
+    /// The session the tabs of `id` came from, when `id` was made for a DNS server of their own.
+    fn home_of(&self, id: &str) -> Option<String> {
+        let home = self.session(id)?.home.clone()?;
+        self.session(&home)
+            .or_else(|| {
+                self.sessions
+                    .iter()
+                    .find(|s| !s.temporary && s.home.is_none() && s.space.is_none())
+            })
+            .map(|s| s.id.clone())
+    }
+
+    /// Give a tab a DNS server of its own, or None for the normal one. A server belongs to a whole browser
+    /// environment, so the tab moves to a session made for it and its cookies start empty; tabs with the same
+    /// server and the same origin share that session. A private tab keeps its session, which is its own anyway.
+    /// Returns the environment change of a session that kept its tabs: (session, what it was).
+    pub fn set_tab_dns(
+        &mut self,
+        id: &str,
+        server: Option<&str>,
+        now: i64,
+    ) -> R<Option<(String, Session)>> {
+        if server.is_some_and(|s| !crate::dns::valid_server(s)) {
+            return Err("the DNS server must be an https:// address (DNS over HTTPS)".into());
+        }
+        let sid = self.tab(id).ok_or("unknown tab")?.session_id.clone();
+        let cur = self.session(&sid).ok_or("Unknown session")?.clone();
+        if cur.dns_server.as_deref() == server {
+            return Ok(None);
+        }
+        // It would move the tab to a session without the lock.
+        if cur.secret().is_some() {
+            return Err("Tabs of the secret profile use the DNS server of all tabs".into());
+        }
+        self.dirty = true;
+        if cur.temporary {
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+                s.dns_server = server.map(String::from);
+            }
+            return Ok(Some((sid, cur)));
+        }
+        let home = self.home_of(&sid).unwrap_or(sid);
+        let proxy = self.session(&home).and_then(|s| s.proxy.clone());
+        let to = match server {
+            None => home,
+            Some(srv) => {
+                let has = self
+                    .sessions
+                    .iter()
+                    .find(|s| {
+                        s.home.as_ref() == Some(&home)
+                            && s.dns_server.as_deref() == Some(srv)
+                            && s.proxy == proxy
+                    })
+                    .map(|s| s.id.clone());
+                match has {
+                    Some(s) => s,
+                    None => {
+                        let host = srv.trim_start_matches("https://");
+                        let host = host.split(['/', '?', '{']).next().unwrap_or(host);
+                        let color = self
+                            .session(&home)
+                            .and_then(|s| s.color.clone())
+                            .or_else(|| Some(SESSION_COLOURS[5 % SESSION_COLOURS.len()].into()));
+                        let new = self.add_session(format!("DNS: {host}"), color, false, now);
+                        let from = self.session(&home).cloned();
+                        if let (Some(s), Some(h)) =
+                            (self.sessions.iter_mut().find(|s| s.id == new), from)
+                        {
+                            (s.proxy, s.user_agent, s.shields) = (h.proxy, h.user_agent, h.shields);
+                            s.dns_server = Some(srv.into());
+                            s.home = Some(home);
+                        }
+                        new
+                    }
+                }
+            }
+        };
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.session_id = to;
+            t.thumb = None;
+        }
+        Ok(None)
     }
 
     /// Temporary sessions with no tabs left are deleted (profile queued for deletion).
@@ -532,10 +686,20 @@ impl Browser {
     /// A link from `from` in a private tab. It keeps that session's proxy, user agent and shields, so a page
     /// cannot get a request sent around the proxy.
     pub fn open_private(&mut self, from: &str, url: &str, now: i64) -> R<String> {
+        if self.tab(from).is_some_and(|t| self.is_secret_tab(t)) {
+            return Err("The secret profile already keeps no history".into());
+        }
         let src = self
             .tab(from)
             .and_then(|t| self.session(&t.session_id))
-            .map(|s| (s.proxy.clone(), s.user_agent.clone(), s.shields))
+            .map(|s| {
+                (
+                    s.proxy.clone(),
+                    s.user_agent.clone(),
+                    s.shields,
+                    s.dns_server.clone(),
+                )
+            })
             .ok_or("no such tab")?;
         let id = self.new_tab(Some(url), Some(SessionMode::Temporary), None, None, now)?;
         let sid = self.tab(&id).map(|t| t.session_id.clone());
@@ -544,7 +708,7 @@ impl Browser {
             .iter_mut()
             .find(|s| Some(&s.id) == sid.as_ref())
         {
-            (s.proxy, s.user_agent, s.shields) = src;
+            (s.proxy, s.user_agent, s.shields, s.dns_server) = src;
         }
         Ok(id)
     }
@@ -562,6 +726,38 @@ impl Browser {
         Ok(id)
     }
 
+    /// A link or popup of `from`: beside it, in its session and its workspace. A tab the user cannot see now
+    /// (in another profile) never pulls them there: what it opens waits behind it.
+    pub fn open_linked(&mut self, from: &str, url: &str, background: bool, now: i64) -> R<String> {
+        let t = self.tab(from).ok_or("Unknown tab")?;
+        let (sid, ws, group) = (
+            t.session_id.clone(),
+            t.workspace_id.clone(),
+            t.group_id.clone(),
+        );
+        if self.tab_locked(from) {
+            return Err(LOCKED.into());
+        }
+        let id = self.add_tab(
+            Some(url),
+            Some(SessionMode::Existing),
+            Some(&sid),
+            group.as_deref(),
+            now,
+        )?;
+        let here = ws == self.active_workspace_id;
+        if let Some(t) = self.tab_mut(&id) {
+            t.workspace_id = ws;
+            t.group_id = group;
+        }
+        if background || !here {
+            self.wake(std::slice::from_ref(&id));
+        } else {
+            self.activate(&id, now);
+        }
+        Ok(id)
+    }
+
     /// A new tab that loads behind the current one.
     pub fn open_behind(
         &mut self,
@@ -574,6 +770,41 @@ impl Browser {
         let id = self.add_tab(url, mode, session_id, group_id, now)?;
         self.wake(std::slice::from_ref(&id));
         Ok(id)
+    }
+
+    /// A tab of an agent that the user does not see. Whatever is in front of the user plays no part in it.
+    pub fn open_hidden(
+        &mut self,
+        url: Option<&str>,
+        mode: Option<SessionMode>,
+        session_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        let mode = match mode {
+            Some(SessionMode::Shared) => Some(SessionMode::Main),
+            m => m,
+        };
+        let main = self.main_space();
+        let here = std::mem::replace(&mut self.active_workspace_id, main);
+        let front = self.active_tab_id.take();
+        let id = self.add_tab(url, mode, session_id, None, now);
+        (self.active_workspace_id, self.active_tab_id) = (here, front);
+        let id = id?;
+        if let Some(t) = self.tab_mut(&id) {
+            t.workspace_id = AGENT_SPACE.into();
+        }
+        self.wake(std::slice::from_ref(&id));
+        Ok(id)
+    }
+
+    /// Put a tab from out of sight at the end of workspace `ws`.
+    pub fn unhide(&mut self, id: &str, ws: &str) -> bool {
+        let Some(t) = self.tab_mut(id).filter(|t| t.workspace_id == AGENT_SPACE) else {
+            return false;
+        };
+        t.workspace_id = ws.into();
+        self.dirty = true;
+        true
     }
 
     fn add_tab(
@@ -613,9 +844,11 @@ impl Browser {
         now: i64,
     ) -> String {
         let id = new_id();
+        let workspace_id = self.space_for(&session_id);
+        let group_id = group_id.filter(|_| workspace_id == self.active_workspace_id);
         let tab = Tab {
             id: id.clone(),
-            workspace_id: self.active_workspace_id.clone(),
+            workspace_id,
             group_id: group_id.clone(),
             session_id,
             title: if title.is_empty() {
@@ -628,9 +861,11 @@ impl Browser {
             favicon: None,
             state: TabState::Unloaded,
             pinned: false,
+            icon_only: false,
             can_go_back: false,
             can_go_forward: false,
             net_capture: false,
+            user_agent: None,
             net_held: None,
             zoom: None,
             net_conditions_active: false,
@@ -643,6 +878,7 @@ impl Browser {
             audible: false,
             muted: false,
             error: None,
+            locked: false,
             last_active_at: now,
         };
         let pos = after
@@ -664,7 +900,16 @@ impl Browser {
     pub fn activate(&mut self, id: &str, now: i64) -> bool {
         let Some(t) = self.tab(id) else { return false };
         let ws = t.workspace_id.clone();
+        // Nothing an agent does brings a tab from out of sight to the front; the user can (`unhide`).
+        if ws == AGENT_SPACE {
+            return false;
+        }
         let sid = t.session_id.clone();
+        let locked = self.tab_locked(id);
+        // A locked tab in the main space can be in front and shows the lock; the space behind the lock cannot.
+        if locked && self.space_owner(&ws).is_some_and(Session::locked) {
+            return false;
+        }
         if let Some(prev) = self.active_tab_id.clone() {
             if prev != id {
                 if let Some(p) = self.tab_mut(&prev) {
@@ -682,6 +927,7 @@ impl Browser {
         t.state = match t.state {
             // Drawn by the chrome: there is nothing to load, so it is ready at once.
             _ if is_chrome_page(&t.url) => TabState::Active,
+            s if locked => s,
             TabState::Unloaded | TabState::Suspended | TabState::Idle | TabState::Crashed => {
                 t.thumb = None;
                 TabState::Loading
@@ -714,7 +960,10 @@ impl Browser {
         for id in ids {
             if let Some(i) = self.tabs.iter().position(|t| t.id == *id) {
                 let t = self.tabs.remove(i);
-                if remember && !t.url.starts_with(BLANK) && !t.url.is_empty() {
+                let secret = self.is_secret_tab(&t);
+                let hidden = t.workspace_id == AGENT_SPACE;
+                if remember && !secret && !hidden && !t.url.starts_with(BLANK) && !t.url.is_empty()
+                {
                     self.recently_closed.insert(
                         0,
                         Closed {
@@ -766,7 +1015,12 @@ impl Browser {
         } else {
             self.add_numbered_session(now)
         };
+        let space = self.session(&sid).and_then(|s| s.space.as_ref());
+        let space = space.map(|p| p.workspace_id.clone());
         let id = self.insert_tab(c.url, c.title, sid, None, None, now);
+        if let (Some(ws), Some(t)) = (space, self.tab_mut(&id)) {
+            t.workspace_id = ws; // back among the tabs of its profile
+        }
         self.activate(&id, now);
         Ok(id)
     }
@@ -781,6 +1035,7 @@ impl Browser {
                     nt.workspace_id = t.workspace_id;
                     nt.custom_title = t.custom_title;
                     nt.pinned = false;
+                    nt.icon_only = t.icon_only;
                     nt.emulation = t.emulation;
                 }
                 out.push(n);
@@ -817,8 +1072,8 @@ impl Browser {
     fn activate_if_current(&mut self, id: &str, now: i64) {
         if self.active_tab_id.as_deref() == Some(id) {
             self.activate(id, now);
-        } else if let Some(t) = self.tab_mut(id) {
-            t.state = TabState::Loading;
+        } else {
+            self.wake(&[id.to_string()]);
         }
     }
 
@@ -848,6 +1103,13 @@ impl Browser {
     pub fn pin_tabs(&mut self, ids: &[String], pinned: bool) {
         for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
             t.pinned = pinned;
+        }
+        self.dirty = true;
+    }
+
+    pub fn icon_tabs(&mut self, ids: &[String], icon_only: bool) {
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.icon_only = icon_only;
         }
         self.dirty = true;
     }
@@ -1039,6 +1301,9 @@ impl Browser {
         if !self.workspaces.iter().any(|w| w.id == id) {
             return Err("Unknown workspace".into());
         }
+        if self.space_owner(id).is_some_and(Session::locked) {
+            return Err(LOCKED.into());
+        }
         if let Some(prev) = self.active_tab_id.take() {
             if let Some(p) = self.tab_mut(&prev) {
                 if matches!(p.state, TabState::Active | TabState::Loading) {
@@ -1057,12 +1322,19 @@ impl Browser {
 
     /// Closes the workspace's tabs, drops its groups. The last workspace cannot be deleted.
     pub fn delete_workspace(&mut self, id: &str, now: i64) -> R<()> {
-        if self.workspaces.len() < 2 {
-            return Err("Cannot delete the last workspace".into());
-        }
         if !self.workspaces.iter().any(|w| w.id == id) {
             return Err("Unknown workspace".into());
         }
+        if self.space_owner(id).is_some() {
+            return Err("This workspace belongs to a profile. Delete the profile instead".into());
+        }
+        if self.main_spaces().count() < 2 {
+            return Err("Cannot delete the last workspace".into());
+        }
+        self.drop_workspace(id, now)
+    }
+
+    fn drop_workspace(&mut self, id: &str, now: i64) -> R<()> {
         let ids: Vec<String> = self
             .tabs
             .iter()
@@ -1073,12 +1345,430 @@ impl Browser {
         self.groups.retain(|g| g.workspace_id != id);
         self.workspaces.retain(|w| w.id != id);
         if self.active_workspace_id == id {
-            let next = self.workspaces[0].id.clone();
+            let next = self.main_space();
             self.switch_workspace(&next, now)?;
         }
         self.gc_temporary();
         self.dirty = true;
         Ok(())
+    }
+
+    // ---------- profiles (OD-028) ----------
+
+    /// The profile whose own workspace this is.
+    pub fn space_owner(&self, ws: &str) -> Option<&Session> {
+        self.sessions
+            .iter()
+            .find(|s| s.space.as_ref().is_some_and(|p| p.workspace_id == ws))
+    }
+
+    fn main_spaces(&self) -> impl Iterator<Item = &Workspace> {
+        self.workspaces
+            .iter()
+            .filter(|w| self.space_owner(&w.id).is_none())
+    }
+
+    /// The first workspace that belongs to no profile. There always is one (`repair_spaces`).
+    pub fn main_space(&self) -> String {
+        self.main_spaces()
+            .next()
+            .map_or_else(String::new, |w| w.id.clone())
+    }
+
+    /// Where a new tab of this session goes: the workspace in front, unless that belongs to another profile.
+    fn space_for(&self, sid: &str) -> String {
+        let here = &self.active_workspace_id;
+        let s = self.session(sid);
+        match self.space_owner(here) {
+            Some(p)
+                if p.id != sid
+                    && !s.is_some_and(|s| s.home.as_ref() == Some(&p.id))
+                    && !(p.secret().is_none() && s.is_some_and(|s| s.temporary)) =>
+            {
+                self.main_space()
+            }
+            _ => here.clone(),
+        }
+    }
+
+    /// Every profile has a workspace, there is one without a profile, and nobody starts behind the lock.
+    fn repair_spaces(&mut self) {
+        for i in 0..self.sessions.len() {
+            let name = self.sessions[i].name.clone();
+            let Some(p) = &mut self.sessions[i].space else {
+                continue;
+            };
+            if !self.workspaces.iter().any(|w| w.id == p.workspace_id) {
+                p.workspace_id = new_id();
+                self.workspaces.push(Workspace {
+                    id: p.workspace_id.clone(),
+                    name,
+                });
+            }
+        }
+        if self.main_spaces().next().is_none() {
+            self.workspaces.insert(
+                0,
+                Workspace {
+                    id: new_id(),
+                    name: "Main".into(),
+                },
+            );
+        }
+        if self
+            .space_owner(&self.active_workspace_id)
+            .is_some_and(Session::locked)
+        {
+            self.active_workspace_id = self.main_space();
+        }
+    }
+
+    pub fn secret(&self) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.secret().is_some())
+    }
+
+    pub fn secret_locked(&self) -> bool {
+        self.secret().is_some_and(Session::locked)
+    }
+
+    /// The tab is the secret profile's, wherever it is shown.
+    pub fn is_secret_tab(&self, t: &Tab) -> bool {
+        self.secret().is_some_and(|s| {
+            t.session_id == s.id
+                || s.space
+                    .as_ref()
+                    .is_some_and(|p| p.workspace_id == t.workspace_id)
+        })
+    }
+
+    pub fn tab_locked(&self, id: &str) -> bool {
+        self.secret_locked() && self.tab(id).is_some_and(|t| self.is_secret_tab(t))
+    }
+
+    fn secret_ids(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|t| self.is_secret_tab(t))
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    /// The profile a session belongs to: itself, or the one it was made from for a DNS server.
+    pub fn owner_profile(&self, session: &str) -> Option<&Session> {
+        let s = self.session(session)?;
+        match &s.home {
+            Some(h) => self.session(h),
+            None => Some(s),
+        }
+        .filter(|s| s.space.is_some())
+    }
+
+    fn profile_name(&self, name: &str, of: Option<&str>) -> R<String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 {
+            return Err("Give the profile a name of 1 to 40 characters".into());
+        }
+        let same = |s: &&Session| s.space.is_some() && s.name.eq_ignore_ascii_case(name);
+        if self
+            .sessions
+            .iter()
+            .filter(same)
+            .any(|s| Some(s.id.as_str()) != of)
+        {
+            return Err("There is a profile with this name already".into());
+        }
+        Ok(name.to_string())
+    }
+
+    fn secret_mut(&mut self) -> Option<&mut SecretSpace> {
+        self.sessions
+            .iter_mut()
+            .find_map(|s| s.space.as_mut()?.secret.as_mut())
+    }
+
+    /// A new profile with a workspace of its own. `secret`: at most one, and it begins unlocked.
+    pub fn create_profile(
+        &mut self,
+        name: &str,
+        color: Option<String>,
+        user_agent: Option<String>,
+        mut space: ProfileSpace,
+        now: i64,
+    ) -> R<String> {
+        if space.secret.is_some() && self.secret().is_some() {
+            return Err("There is a secret profile already".into());
+        }
+        let ua = user_agent
+            .filter(|u| !u.trim().is_empty())
+            .map(|u| valid_ua(&u))
+            .transpose()?;
+        let name = self.profile_name(name, None)?;
+        if let Some(s) = &mut space.secret {
+            s.lock_after_min = s.lock_after_min.min(LOCK_AFTER_MAX);
+            (s.locked, s.disabled) = (false, false);
+        }
+        space.avatar = valid_avatar(space.avatar.as_deref().unwrap_or(""))?;
+        space.workspace_id = self.create_workspace(&name)?;
+        let id = self.add_session(name, color, false, now);
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.user_agent = ua;
+            s.space = Some(space);
+        }
+        Ok(id)
+    }
+
+    /// Options that may change later. `ua_fixed` only goes one way.
+    pub fn update_profile(&mut self, id: &str, u: ProfileUpdate) -> R<()> {
+        // Whatever can be refused comes first, so that nothing is half changed.
+        let name = u
+            .name
+            .as_deref()
+            .map(|n| self.profile_name(n, Some(id)))
+            .transpose()?;
+        if let Some(Some(ua)) = &u.user_agent {
+            if !ua.trim().is_empty() {
+                valid_ua(ua)?;
+            }
+        }
+        let s = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or("Unknown profile")?;
+        if s.locked() {
+            return Err(LOCKED.into());
+        }
+        let fixed = s.ua_fixed();
+        let p = s.space.as_mut().ok_or("Unknown profile")?;
+        if fixed && (u.ua_fixed == Some(false) || u.user_agent.is_some()) {
+            return Err("The user agent of this profile was fixed when it was made".into());
+        }
+        if let Some(a) = &u.avatar {
+            p.avatar = valid_avatar(a)?;
+        }
+        if let Some(x) = u.notify {
+            p.notify = x;
+        }
+        if let Some(sec) = &mut p.secret {
+            sec.notify_locked = u.notify_locked.unwrap_or(sec.notify_locked);
+            sec.lock_after_min = u
+                .lock_after_min
+                .unwrap_or(sec.lock_after_min)
+                .min(LOCK_AFTER_MAX);
+        }
+        self.dirty = true;
+        self.update_session(id, name, u.color, u.user_agent, None)?;
+        // Last: the user agent of this very change still counts.
+        if let Some(p) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .and_then(|s| s.space.as_mut())
+        {
+            p.ua_fixed = p.ua_fixed || u.ua_fixed == Some(true);
+        }
+        Ok(())
+    }
+
+    /// Go to a profile's tabs; `None` = the main ones. There is always a tab to look at.
+    pub fn switch_profile(&mut self, id: Option<&str>, now: i64) -> R<()> {
+        let ws = match id {
+            None => self.main_space(),
+            Some(id) => {
+                let p = self.session(id).and_then(|s| s.space.as_ref());
+                p.ok_or("Unknown profile")?.workspace_id.clone()
+            }
+        };
+        self.switch_workspace(&ws, now)?;
+        if self.active_tab_id.is_none() {
+            self.new_tab(None, None, None, None, now)?;
+        }
+        Ok(())
+    }
+
+    /// Bring tabs of a profile to the main tabs, or send them back. They keep their session either way.
+    pub fn move_to_main(&mut self, ids: &[String], main: bool, now: i64) -> R<()> {
+        let mut to = vec![];
+        for id in ids {
+            let t = self.tab(id).ok_or("Unknown tab")?;
+            let home = self.session(&t.session_id).and_then(|s| {
+                let own = s.space.as_ref().map(|p| p.workspace_id.clone());
+                own.or_else(|| {
+                    let h = self.session(s.home.as_ref()?)?;
+                    h.space.as_ref().map(|p| p.workspace_id.clone())
+                })
+            });
+            let home = home.ok_or("This tab belongs to no profile")?;
+            if main && self.tab_locked(id) {
+                return Err(LOCKED.into());
+            }
+            to.push((id.clone(), if main { self.main_space() } else { home }));
+        }
+        let mut left = false;
+        for (id, ws) in &to {
+            let active = self.active_tab_id.as_ref() == Some(id);
+            if let Some(t) = self.tab_mut(id).filter(|t| t.workspace_id != *ws) {
+                t.workspace_id.clone_from(ws);
+                t.group_id = None;
+                left |= active;
+            }
+        }
+        self.dirty = true;
+        match to.last() {
+            Some((id, _)) if main => {
+                self.activate(id, now);
+            }
+            _ if left => self.leave_active(now)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The tab in front is not of the workspace in front any more: show another one.
+    fn leave_active(&mut self, now: i64) -> R<()> {
+        let ws = self.active_workspace_id.clone();
+        self.switch_workspace(&ws, now)?;
+        if self.active_tab_id.is_none() {
+            self.new_tab(None, None, None, None, now)?;
+        }
+        Ok(())
+    }
+
+    /// Lock the secret profile. Its pages are closed, or kept out of sight when they may still notify.
+    pub fn lock_secret(&mut self, now: i64) -> bool {
+        let Some(s) = self.secret_mut().filter(|s| !s.locked) else {
+            return false;
+        };
+        s.locked = true;
+        let keep = s.notify_locked && !s.disabled;
+        let ids = self.secret_ids();
+        let front = self.active_tab_id.clone();
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.thumb = None;
+            if !keep {
+                t.state = TabState::Unloaded;
+                (t.can_go_back, t.can_go_forward, t.audible) = (false, false, false);
+            } else if t.state.is_live() && front.as_ref() == Some(&t.id) {
+                t.state = TabState::Background;
+            }
+        }
+        self.dirty = true;
+        if self
+            .space_owner(&self.active_workspace_id)
+            .is_some_and(Session::locked)
+        {
+            // Cannot fail: the main space is never locked.
+            let _ = self.switch_profile(None, now);
+        }
+        true
+    }
+
+    /// The password was right (checked by the caller). Also switches a disabled profile on again.
+    pub fn unlock_secret(&mut self, now: i64) {
+        let Some(s) = self.secret_mut() else { return };
+        (s.locked, s.disabled) = (false, false);
+        self.dirty = true;
+        if let Some(id) = self.active_tab_id.clone() {
+            self.activate(&id, now); // a tab that waited behind the lock loads now
+        }
+    }
+
+    /// Switch the secret profile off: its tabs go back to it, and it is locked and out of sight.
+    pub fn disable_secret(&mut self, now: i64) -> R<()> {
+        let sid = self
+            .secret()
+            .ok_or("There is no secret profile")?
+            .id
+            .clone();
+        self.lock_secret(now);
+        if let Some(s) = self.secret_mut() {
+            s.disabled = true;
+        }
+        let ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.session_id == sid)
+            .map(|t| t.id.clone())
+            .collect();
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.state = TabState::Unloaded;
+        }
+        self.move_to_main(&ids, false, now)
+    }
+
+    /// What the UI may know about locked tabs: that they are there. For everything sent, never for what is saved.
+    pub fn mask(&self, st: &mut State) {
+        let Some(s) = self.secret().filter(|s| s.locked()) else {
+            return;
+        };
+        let ws = s.space.as_ref().map_or("", |p| p.workspace_id.as_str());
+        for t in &mut st.tabs {
+            if !self.is_secret_tab(t) {
+                continue;
+            }
+            let group_id = t.group_id.take().filter(|_| t.workspace_id != ws);
+            // Written out in full, so that a new field of a tab has to be thought about here.
+            *t = Tab {
+                id: std::mem::take(&mut t.id),
+                workspace_id: std::mem::take(&mut t.workspace_id),
+                group_id,
+                session_id: s.id.clone(),
+                url: String::new(),
+                title: "Locked tab".into(),
+                custom_title: None,
+                favicon: None,
+                state: TabState::Unloaded,
+                pinned: t.pinned,
+                icon_only: t.icon_only,
+                can_go_back: false,
+                can_go_forward: false,
+                net_capture: false,
+                zoom: None,
+                net_held: None,
+                user_agent: None,
+                net_conditions_active: false,
+                net_conditions: None,
+                shield_blocked: 0,
+                emulation: None,
+                keep_awake: false,
+                sleep_after: None,
+                thumb: None,
+                audible: false,
+                muted: false,
+                error: None,
+                locked: true,
+                last_active_at: t.last_active_at,
+            };
+        }
+        st.groups.retain(|g| g.workspace_id != ws);
+        let hidden = self.secret_ids();
+        st.shield_stats.per_tab.retain(|t, _| !hidden.contains(t));
+        for x in st.sessions.iter_mut().filter(|x| x.id == s.id) {
+            (x.user_agent, x.proxy) = (None, None);
+        }
+    }
+
+    /// The state for an agent: the secret profile is not in it, locked or not.
+    pub fn without_secret(&self, st: &mut State) {
+        let Some(s) = self.secret() else { return };
+        let ws = s.space.as_ref().map_or("", |p| p.workspace_id.as_str());
+        let hidden: Vec<String> = self.secret_ids();
+        st.tabs.retain(|t| !hidden.contains(&t.id));
+        st.devtools.retain(|t| !hidden.contains(t));
+        st.shield_stats.per_tab.retain(|t, _| !hidden.contains(t));
+        if let Some(a) = &mut st.agent {
+            a.tabs.retain(|t, _| !hidden.contains(t));
+        }
+        for e in &mut st.extensions {
+            e.off_sessions.retain(|x| *x != s.id);
+        }
+        st.groups.retain(|g| g.workspace_id != ws);
+        st.workspaces.retain(|w| w.id != ws);
+        st.sessions.retain(|x| x.id != s.id);
+        st.active_tab_id.take_if(|t| hidden.contains(t));
+        if st.active_workspace_id == ws {
+            st.active_workspace_id = self.main_space();
+        }
     }
 
     // ---------- lifecycle ----------
@@ -1120,7 +1810,8 @@ impl Browser {
 
     pub fn wake(&mut self, ids: &[String]) -> Vec<String> {
         let mut out = vec![];
-        for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+        let ids: Vec<&String> = ids.iter().filter(|id| !self.tab_locked(id)).collect();
+        for t in self.tabs.iter_mut().filter(|t| ids.contains(&&t.id)) {
             if matches!(
                 t.state,
                 TabState::Unloaded | TabState::Suspended | TabState::Idle | TabState::Crashed
@@ -1150,6 +1841,8 @@ impl Browser {
                     && !(timed && t.sleep_after.is_some())
                     && Some(&t.id) != self.active_tab_id.as_ref()
                     && !playing.contains(&t.id)
+                    // Behind the lock a page only lives on to show notifications; asleep it could not.
+                    && !self.tab_locked(&t.id)
                     && now - t.last_active_at >= 60_000
             })
             .map(|t| (t.last_active_at, t.id.clone()))
@@ -1326,7 +2019,9 @@ impl Browser {
 
     /// The tab shows a native page view (not one of the chrome's own pages, and not an error page).
     pub fn shows_page(&self, id: &str) -> bool {
-        !self.errors.contains_key(id) && self.tab(id).is_some_and(|t| !is_chrome_page(&t.url))
+        !self.errors.contains_key(id)
+            && !self.tab_locked(id)
+            && self.tab(id).is_some_and(|t| !is_chrome_page(&t.url))
     }
 
     pub fn set_crashed(&mut self, id: &str) {
@@ -1572,6 +2267,67 @@ mod tests {
 
     fn b() -> Browser {
         Browser::default()
+    }
+
+    const Q9: &str = "https://dns.quad9.net/dns-query";
+
+    #[test]
+    fn a_tab_with_its_own_dns_server_has_its_own_session() {
+        let mut b = b();
+        let ids: Vec<String> = (0..3)
+            .map(|i| b.new_tab(Some("a.com"), None, None, None, i).unwrap())
+            .collect();
+        let sid = |b: &Browser, i: usize| b.tab(&ids[i]).unwrap().session_id.clone();
+        let home = sid(&b, 0);
+        assert!(b.set_tab_dns(&ids[0], Some("http://x.example"), 5).is_err());
+        assert!(b.set_tab_dns(&ids[0], Some(Q9), 5).unwrap().is_none());
+        assert!(b.set_tab_dns(&ids[1], Some(Q9), 5).unwrap().is_none());
+        // Never the cookies of the normal session; the same server shares one.
+        assert_ne!(sid(&b, 0), home);
+        assert_eq!(sid(&b, 0), sid(&b, 1));
+        assert_eq!(sid(&b, 2), home);
+        let s = b.session(&sid(&b, 0)).unwrap().clone();
+        assert_eq!(
+            (s.dns_server.as_deref(), s.home),
+            (Some(Q9), Some(home.clone()))
+        );
+        // Another server is another session, still of the first one.
+        b.set_tab_dns(&ids[0], Some("https://dns.google/dns-query"), 6)
+            .unwrap();
+        assert_ne!(sid(&b, 0), sid(&b, 1));
+        assert_eq!(b.session(&sid(&b, 0)).unwrap().home.as_ref(), Some(&home));
+        // A new tab beside it is a normal one, and None brings a tab back.
+        b.activate(&ids[0], 7);
+        let n = b.new_tab(Some("b.com"), None, None, None, 8).unwrap();
+        assert_eq!(b.tab(&n).unwrap().session_id, home);
+        b.set_tab_dns(&ids[0], None, 9).unwrap();
+        assert_eq!(sid(&b, 0), home);
+        // A proxy set later on the first session also holds for the one with the DNS server, and one that was
+        // given another proxy is not joined.
+        let px = Some("http://127.0.0.1:9".to_string());
+        b.update_session(&home, None, None, None, Some(px.clone()))
+            .unwrap();
+        let dns = sid(&b, 1);
+        assert_eq!(b.session(&dns).unwrap().proxy, px);
+        b.update_session(&dns, None, None, None, Some(None))
+            .unwrap();
+        b.set_tab_dns(&ids[0], Some(Q9), 10).unwrap();
+        assert_ne!(sid(&b, 0), dns);
+        assert_eq!(b.session(&sid(&b, 0)).unwrap().proxy, px);
+    }
+
+    #[test]
+    fn a_private_tab_keeps_its_session_with_another_dns_server() {
+        let mut b = b();
+        let id = b
+            .new_tab(Some("a.com"), Some(SessionMode::Temporary), None, None, 1)
+            .unwrap();
+        let sid = b.tab(&id).unwrap().session_id.clone();
+        let (changed, was) = b.set_tab_dns(&id, Some(Q9), 2).unwrap().unwrap();
+        assert_eq!((changed, was.dns_server), (sid.clone(), None));
+        assert_eq!(b.tab(&id).unwrap().session_id, sid);
+        let s = b.session(&sid).unwrap();
+        assert!(s.temporary && s.dns_server.as_deref() == Some(Q9));
     }
 
     #[test]

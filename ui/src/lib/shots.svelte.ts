@@ -6,7 +6,7 @@ import type { Tab } from "./types";
 const W = 448, H = 252;
 export const shots = $state<Record<string, { url: string; src: string }>>({});
 export const mem = $state<Record<string, { mb: number; tabs: number }>>({});
-export const shotOf = (t: Tab) => (shots[t.id]?.url === t.url ? shots[t.id].src : t.thumb);
+export const shotOf = (t: Tab) => (t.locked ? undefined : shots[t.id]?.url === t.url ? shots[t.id].src : t.thumb);
 
 let at = 0;
 /** Take a new picture of the page in front, but not over and over. */

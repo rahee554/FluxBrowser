@@ -17,6 +17,7 @@ enables it for that tab. The dock has no Network panel (OD-017): people use WebV
    - `block` url pattern (glob) → fail request
    - `mock` pattern → status, headers, body (inline text/JSON or file)
    - `modify_headers` pattern → set/remove request headers
+   - `modify_response` pattern → set/remove headers of the answer
    - `redirect` pattern → url
    - `delay` pattern → ms
    Implemented with CDP `Fetch.enable` patterns + `Fetch.fulfillRequest/failRequest/continueRequest`.
@@ -58,9 +59,10 @@ interface NetEntry { req_id: string; method: string; url: string; rtype: string;
   mime: string | null; size: number | null; start_ms: number; ttfb_ms: number | null; total_ms: number | null;
   from_cache: boolean; failed: string | null; blocked_by_rule: string | null; mocked_by_rule: string | null; }
 interface NetRule { id: string; scope: { kind: "global" } | { kind: "session"; id: string } | { kind: "tab"; id: string };
-  enabled: boolean; pattern: string; action:
+  enabled: boolean; pattern: string; by_agent?: boolean; // set by Flux: an agent made it or changed it last
+  action:
     | { kind: "block" } | { kind: "mock"; status: number; headers: [string,string][]; body: string }
-    | { kind: "modify_headers"; set: [string,string][]; remove: string[] }
+    | { kind: "modify_headers" | "modify_response"; set: [string,string][]; remove: string[] }
     | { kind: "redirect"; url: string } | { kind: "delay"; ms: number }; }
 interface Cookie { name: string; value: string; domain: string; path: string; expires: number | null;
   http_only: boolean; secure: boolean; same_site: "Strict" | "Lax" | "None" | null; }
@@ -120,7 +122,8 @@ CDP `Fetch` (`requestPaused`, `continueRequest`, `continueResponse`, `fulfillReq
 | What stops | Addresses matching the glob (default `*`). Pages, XHR and fetch; with `all`, every resource type |
 | Request stage | Change address (http or https only), method, headers or body; abort; or answer with `respond` |
 | Response stage | Only with `responses`. Change status, headers or body. Address and method are fixed. Failed requests do not stop |
-| Order with rules | At the request stage rules come first: a request that a rule matches is handled by the rule and does not stop. Rules do not act on responses, so a response can still stop |
+| Order with rules | At the request stage rules come first: a request that a rule matches is handled by the rule and does not stop. `modify_response` rules act on the answer |
+| Seen | The last 100 requests per tab that went through, in memory. Look at one, send it again (`resend`: a `fetch` in its page, with the cookies of the page; CORS applies; in a world the page cannot see, and only while the tab shows the site the request came from or goes to) or make a rule of it |
 | Limit | 200 held per tab. Further requests pass. Edited bodies at most 5 MB |
 | Private windows | Refused |
 | Switch | Developer Mode, Request rules. Turning it off releases everything and turns the interceptor off |
@@ -151,6 +154,17 @@ setting comes too late for the first request.
 Flux writes Chromium's "secure DNS" choice into `EBWebView/Local State` before the first view exists, so a change
 applies after a restart. There is no fall-back: a name the server cannot look up is an error. It is written for the
 default environment only, not for the folders of proxied sessions. Agents cannot change it.
+
+### For one tab
+
+Developer Mode, "DNS server per tab" (`developer.per_tab_dns`, `set_tab_dns`). A DNS server belongs to a whole WebView2
+environment, so the tab moves to a session made for it, with an environment and data folder per pair of proxy and server
+(`webviews.rs` `Env`). It starts without the sign-ins of the other tabs. Tabs from the same session with the same server share
+one. "As in other tabs" brings the tab back to its first session. A private tab stays private and only changes its environment.
+If the server cannot be written before the environment starts, the page does not open: it never falls back to the normal server.
+Agents cannot change it.
+
+A redirect rule whose pattern and address both end with `*` keeps the rest of the address.
 
 ## UI
 Developer panel (bottom dock or right dock, resizable, toggled by devtools button / Ctrl+Shift+E):

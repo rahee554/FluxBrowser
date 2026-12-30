@@ -23,7 +23,7 @@
     ...(feat("dock") ? [{ id: "toggle_dock", label: "Dock", icon: "dock", on: dock.open, off: false }] : []),
     { id: "toggle_sidebar", label: "Sidebar", icon: "sidebar", on: ui.sidebar, off: false },
   ]);
-  const label = $derived(agent?.active ? "Developer Mode. An agent is using Flux now" : agent ? "Developer Mode. Agent control is on" : "Developer Mode");
+  const label = $derived(agent?.active ? "Developer Mode. An agent is using Flux now" : agent ? "Developer Mode. AI Agent Control is on" : "Developer Mode");
   // The first control takes the keyboard when the panel opens.
   const first = (el: HTMLElement) => el.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
 </script>
@@ -68,9 +68,9 @@
   .devb:hover, .devb[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 24%, transparent); }
   .devb.live, .devb.live:hover { background: var(--accent); color: var(--on-accent); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .live .dot { animation: beat 1.2s var(--ease-in-out) infinite alternate; }
+  .live .dot { animation: beat .8s var(--ease-in-out) 6 alternate; }
   @keyframes beat { to { opacity: 0.25; } }
-  @media (prefers-reduced-motion: reduce) { .live .dot { animation: none; } }
+  :global(:root[data-motion="less"]) .live .dot { animation: none !important; }
   .pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 91; width: 296px; padding: 6px; }
   .hd { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 10px; font-size: 13px; }
   .tools { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 0 4px 8px; }

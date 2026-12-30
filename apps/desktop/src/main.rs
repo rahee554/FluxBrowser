@@ -5,13 +5,16 @@ mod app;
 mod assets;
 mod automation;
 mod browser;
+mod compare;
 mod cookie;
+mod crypt;
 mod devdock;
 mod dns;
 mod downloads;
 mod ext;
 mod fetch;
 mod ipc;
+mod logins;
 mod model;
 mod net;
 mod newtab;
@@ -26,6 +29,7 @@ mod single;
 mod store;
 mod ua;
 mod update;
+mod vault;
 mod webviews;
 mod zoom;
 
@@ -112,7 +116,7 @@ fn open_store(
         .to_string_lossy()
         .into_owned();
     let try_open = || -> rusqlite::Result<(store::Store, Option<model::State>)> {
-        let s = store::Store::open(&db)?;
+        let s = store::Store::open(&db, is_portable_data(root))?;
         let st = s.load()?;
         Ok((s, st))
     };
@@ -161,7 +165,7 @@ fn open_store(
             }
         }
     }
-    let s = store::Store::open(&db)
+    let s = store::Store::open(&db, is_portable_data(root))
         .map_err(|e| failed(format!("Flux could not create a new database: {e}.")))?;
     Ok((s, None, true))
 }
@@ -193,6 +197,8 @@ pub enum Ev {
     Crashed(String),
     /// The main document of a tab failed to load, or a new navigation cleared that.
     LoadError(String, Option<model::LoadError>),
+    /// A navigation began in this tab. What it shows stays until the new document arrives.
+    LoadStart(String),
     /// `window.close()` in a page, or an extension closing the tab.
     CloseTab(String),
     /// Page notifications shown as Windows toasts (notify.rs), by toast number.
@@ -200,6 +206,8 @@ pub enum Ev {
     NotificationClosed(u32),
     /// A DevTools window appeared (true) or is gone (devdock.rs).
     Devtools(isize, bool),
+    /// A window that was taken for DevTools before it had a name still has none: give it back.
+    DevtoolsUnnamed(isize),
     /// The open permission questions changed (permissions.rs).
     PermissionAsks,
     /// Picture of a tab for its hover card.
@@ -207,9 +215,16 @@ pub enum Ev {
     /// Site permissions read from the profiles; `None` = something changed, read them again.
     Permissions(Option<Vec<permissions::Item>>),
     NewWindow(String, String),
+    /// A password was checked, or made into a hash (app/profilecmd.rs).
+    Password(Box<app::profilecmd::Checked>),
+    /// The folder of the secret profile is encrypted, or deleted.
+    Vault(app::profilecmd::VaultDone),
     /// An extension opened one of its own pages (welcome, setup): tab it came from, address.
     ExtPage(String, String),
-    BlockedNav(String),
+    /// Tab, address.
+    BlockedNav(String, String),
+    /// A tab with an agent at work was kept from going there.
+    Kept(String, String),
     Shortcut(&'static str),
     Toast(&'static str, String),
     /// Picture of the page behind a menu or message.
@@ -234,6 +249,10 @@ pub enum Ev {
     Cdp(String, String, String, String),
     /// Completion of an async CDP call (continuation id, result json or error).
     CdpDone(u64, Result<String, String>),
+    /// The browser may send the next small picture of a recorded tab (app/momentcmd.rs): tab, session number.
+    CastNext(String, i64),
+    /// A message for the UI that was made on another thread.
+    Say(serde_json::Value),
     /// A `delay` rule elapsed: continue the paused Fetch request (tab id, request id).
     FetchGo(String, String),
     /// A request an agent stopped has waited long enough (tab id, request id).
@@ -387,16 +406,23 @@ pub(crate) fn agent_debug_port(root: &std::path::Path) -> bool {
     agent_profile(root) && std::env::var("FLUX_DEBUG_PORT").as_deref() == Ok("1")
 }
 
-fn is_default_root(root: &std::path::Path) -> bool {
-    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    // The data folder of any portable copy, not only of this one.
-    if root
-        .file_name()
+fn is_data_beside_portable(root: &std::path::Path) -> bool {
+    root.file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("data"))
         && root
             .parent()
             .is_some_and(|p| flux_mcp::portable_root(p).is_some())
-    {
+}
+
+/// Data that may travel to another computer: its database is not tied to this Windows account.
+fn is_portable_data(root: &std::path::Path) -> bool {
+    portable_root().is_some() || is_data_beside_portable(root)
+}
+
+fn is_default_root(root: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // The data folder of any portable copy, not only of this one.
+    if is_data_beside_portable(root) {
         return true;
     }
     // Also the folder this browser does not use at the moment: neither name is ever a test profile.
@@ -419,7 +445,8 @@ fn main() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_root);
     // Before anything writes to the data root (the log included).
-    let guarded = match single::acquire(&root) {
+    let quiet = headless_asked();
+    let guarded = match single::acquire(&root, quiet) {
         single::Start::AlreadyRunning => return,
         single::Start::Run { guarded } => guarded,
     };
@@ -441,16 +468,29 @@ fn main() {
     }
 }
 
+/// `flux.exe --headless`: no window on screen, for agents (docs/MCP.md).
+fn headless_asked() -> bool {
+    std::env::args_os().skip(1).any(|a| a == "--headless")
+        || std::env::var("FLUX_HEADLESS").as_deref() == Ok("1")
+}
+
 fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    // Unpacked beside the database work: the window needs it a little later.
+    let icon = std::thread::spawn(window_icon);
     let data_dir = root.join("WebView2");
     std::fs::create_dir_all(&data_dir)?;
-    let (store, browser, recovered) = open_store(&root).inspect_err(|m| error_box(m))?;
+    let (mut store, browser, recovered) = open_store(&root).inspect_err(|m| error_box(m))?;
+    let key_lost = store.set_aside.take().is_some();
     mark("state loaded");
     let mut browser = browser.unwrap_or_default();
     browser.settings.migrate();
     if agent_profile(&root) {
         browser.settings.developer_mode = true;
         browser.settings.developer = model::DeveloperSettings::all();
+        // The rules of the user, for tests: no agent can set them, and here nobody clicks in Settings.
+        if let Ok(j) = std::env::var("FLUX_AGENT_RULES") {
+            browser.settings.agent_rules = serde_json::from_str(&j)?;
+        }
     }
     let rect: Option<store::WindowRect> = store
         .kv_get("window")
@@ -460,14 +500,22 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
     // Browser arguments are environment-wide: set before the first WebView exists.
     shield::init_args(&browser.settings.privacy);
-    dns::apply(&data_dir, browser.settings.dns_server.as_deref());
+    // Beside the building of the window; finished before the first WebView (below).
+    let dns = {
+        let (dir, server) = (data_dir.clone(), browser.settings.dns_server.clone());
+        std::thread::spawn(move || {
+            if !dns::apply(&dir, server.as_deref()) {
+                dns::NOT_APPLIED.store(server.is_some(), std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+    };
     let el = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = el.create_proxy();
     let mut wb = WindowBuilder::new()
         .with_title(TITLE)
         .with_decorations(false)
         .with_undecorated_shadow(true)
-        .with_window_icon(window_icon())
+        .with_window_icon(icon.join().ok().flatten())
         .with_visible(false) // shown below, once it has its theme and glass
         .with_transparent(true)
         .with_inner_size(PhysicalSize::new(1280u32, 800u32));
@@ -488,8 +536,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     // Without a window on screen, for agents. Never unless agent control is on: nobody could close it.
-    let headless = std::env::var("FLUX_HEADLESS").as_deref() == Ok("1")
-        && browser.settings.effective().agent_control;
+    let headless = headless_asked() && browser.settings.effective().agent_control;
     if headless {
         use tao::platform::windows::WindowBuilderExtWindows;
         wb = wb
@@ -519,7 +566,17 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             win.set_inner_size(PhysicalSize::new(got.width, h));
         }
     }
+    if dns.join().is_err() {
+        let chosen = browser.settings.dns_server.is_some();
+        dns::NOT_APPLIED.store(chosen, std::sync::atomic::Ordering::Relaxed);
+    }
     let mut app = app::App::new(win, glass, proxy, store, browser, data_dir)?;
+    if key_lost {
+        app.startup_toast = Some(
+            "Your saved data belongs to another Windows user or computer and could not be decrypted, so Flux started fresh. The old database was kept beside the new one, with .locked in its name."
+                .into(),
+        );
+    }
     if recovered {
         app.startup_toast = Some(
             "Your saved tabs could not be read, so Flux started fresh. The old database was kept beside the new one, with .corrupt in its name."
@@ -528,6 +585,11 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     if headless {
         app.go_headless();
+    } else if headless_asked() {
+        app.startup_toast = Some(
+            "Flux runs without a window only for agents. Turn on Developer Mode and AI Agent Control first."
+                .into(),
+        );
     }
     app.sync_agents();
     mark("app ready, event loop starting");
@@ -568,15 +630,25 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     // Close every WebView and wait for the WebView2 browser process(es) to exit, so a quick
                     // relaunch does not attach to a half-dead browser holding the user-data-dir.
                     let pids = a.browser_pids();
-                    let update = a.update.pending();
+                    let (update, relaunch) = (a.update.pending(), a.update.relaunch);
+                    let seal = a.last_seal();
                     drop(app.take());
                     let left = platform::wait_exit(&pids, Duration::from_secs(5));
                     tracing::info!(
                         "shutdown took {:?} ({left} browser process(es) still alive)",
                         t.elapsed()
                     );
+                    if let Some(s) = seal {
+                        s.run();
+                    }
                     if let Some(u) = update {
                         update::apply(&root, u);
+                    } else if relaunch {
+                        let start = std::env::current_exe()
+                            .and_then(|p| std::process::Command::new(p).spawn());
+                        if let Err(e) = start {
+                            tracing::error!("could not start again: {e}");
+                        }
                     }
                     *flow = ControlFlow::Exit;
                 } else {
@@ -699,7 +771,7 @@ mod tests {
     #[test]
     fn locked_database_is_waited_for_not_replaced() {
         let root = temp_root("locked");
-        let mut s = store::Store::open(&root.join("flux.db")).unwrap();
+        let mut s = store::Store::open(&root.join("flux.db"), false).unwrap();
         s.save(&browser::Browser::default().state(model::Metrics::default()))
             .unwrap();
         drop(s);

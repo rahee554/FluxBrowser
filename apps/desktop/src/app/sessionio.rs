@@ -29,6 +29,18 @@ pub type Done = Box<dyn FnOnce(&mut App, Result<Value, String>)>;
 #[serde(transparent)]
 pub struct Secret(String);
 
+impl Secret {
+    pub(super) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        crate::crypt::wipe(&mut std::mem::take(&mut self.0).into_bytes());
+    }
+}
+
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[redacted]")
@@ -89,9 +101,9 @@ const VERSION: u32 = 1;
 const MAX_FILE: u64 = 64 << 20;
 const MAX_TABS: usize = 200;
 /// Argon2id cost: 64 MiB, 3 passes, 1 lane (blocks the UI thread ~0.2 s per export/import).
-const KDF_M: u32 = 64 * 1024;
-const KDF_T: u32 = 3;
-const KDF_P: u32 = 1;
+pub(super) const KDF_M: u32 = 64 * 1024;
+pub(super) const KDF_T: u32 = 3;
+pub(super) const KDF_P: u32 = 1;
 const MIN_PASSPHRASE: usize = 8;
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -118,7 +130,7 @@ pub struct SessionFile {
     pub tabs: Vec<String>,
 }
 
-fn kdf(pass: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
+pub(super) fn kdf(pass: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
     let params = Params::new(m, t, p, Some(32)).map_err(|e| e.to_string())?;
     let mut key = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -682,7 +694,7 @@ impl App {
         self.set_seq(tab.clone(), q, 0, 0, move |app, r| k(app, r, tab, helper));
     }
 
-    fn set_seq(
+    pub(super) fn set_seq(
         &mut self,
         tab: String,
         mut q: VecDeque<Cookie>,
@@ -761,14 +773,17 @@ impl App {
         if cookies.is_empty() {
             return done(self, Err("no cookies found in the file".into()));
         }
-        self.set_cookies_raw(&sid, cookies, move |app, r, _, _| {
+        self.set_cookies_raw(&sid.clone(), cookies, move |app, r, _, _| {
             done(
                 app,
                 r.map(|(ok, bad)| {
                     json!({"imported": ok, "failed": bad, "skipped": skipped,
                     "message": format!("Imported {ok} cookies ({bad} rejected, {skipped} unreadable lines)")})
                 }),
-            )
+            );
+            // The cookie panel shows what is there now.
+            let s = sid.clone();
+            app.cookies_list(&sid, None, move |app, r| app.cookies_msg(&s, r));
         });
     }
 
@@ -918,17 +933,14 @@ impl App {
         let sid = match &into {
             Some(sid) => {
                 // Merge into an existing session: provided settings replace the current ones.
-                let old = self
-                    .b
-                    .session(sid)
-                    .map(|s| (s.user_agent.clone(), s.proxy.clone(), s.profile.clone()));
+                let old = self.with_dns_sessions(sid);
                 let r = self
                     .b
                     .update_session(sid, None, color, ua.map(Some), px.map(Some));
                 if let Err(e) = r {
                     return done(self, Err(e));
                 }
-                self.session_net_changed(sid, old);
+                self.sessions_net_changed(old);
                 sid.clone()
             }
             None => {

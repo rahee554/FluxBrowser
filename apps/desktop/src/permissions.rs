@@ -155,7 +155,7 @@ thread_local! {
 /// A site cannot pile up questions.
 const MAX_ASKS: usize = 8;
 
-fn origin_of(url: &str) -> Option<String> {
+pub fn origin_of(url: &str) -> Option<String> {
     let start = url.find("://")? + 3;
     let end = url[start..]
         .find(['/', '?', '#'])

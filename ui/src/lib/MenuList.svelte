@@ -1,6 +1,7 @@
 <script lang="ts">
   import { closeMenu, ui, type MenuItem } from "./ui.svelte";
   import { cutout } from "./ipc.svelte";
+  import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import MenuList from "./MenuList.svelte";
 
@@ -25,7 +26,7 @@
   function pick(it: MenuItem, i: number, key = false) {
     if (it.disabled) return;
     if (it.sub && key && open === i) { el?.nextElementSibling?.querySelector<HTMLElement>("button:not([disabled])")?.focus(); return; } // the pointer opened it
-    if (it.sub) { byKey = key; place(i); open = open === i && !key ? -1 : i; return; }
+    if (it.sub) { byKey = key; place(i); open = i; return; } // the pointer has opened it already: a click must not close it
     // Chosen with the keyboard: it returns to the button that opened the menu, unless the command moves it.
     const back = key || lastKey ? ui.menu?.opener : null;
     closeMenu();
@@ -75,9 +76,10 @@
           aria-expanded={it.sub ? open === i : undefined} data-key={byKey && open === i ? "" : undefined} tabindex="-1"
           class:danger={it.danger} disabled={it.disabled} onclick={(e) => { lastKey = !e.detail; pick(it, i); }}>
           <span class="lead">
-            {#if it.checked}<Icon name="check" size={14} />{:else if it.swatch}<i style:background={it.swatch}></i>{:else if it.icon}<Icon name={it.icon} size={16} />{/if}
+            {#if it.face}<Avatar {...it.face} size={20} />{:else if it.checked}<Icon name="check" size={14} />{:else if it.swatch}<i style:background={it.swatch}></i>{:else if it.icon}<Icon name={it.icon} size={16} />{/if}
           </span>
           <span class="label truncate">{it.label}</span>
+          {#if it.face && it.checked}<Icon name="check" size={14} />{/if}
           {#if it.hint}<span class="hint">{it.hint}</span>{/if}
           {#if it.sub}<Icon name="right" size={14} />{/if}
         </button>
@@ -97,7 +99,7 @@
   .row { position: relative; }
   button { display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 10px 0 8px; border-radius: var(--radius-sm); text-align: left; }
   button:hover:not(:disabled), button:focus, button[aria-expanded="true"] { background: var(--surface-2); box-shadow: none; }
-  button:focus-visible { box-shadow: inset 0 0 0 1px var(--border-input); }
+  button:focus-visible { box-shadow: inset 0 0 0 1px var(--border-strong); }
   button:disabled { color: var(--text-faint); opacity: 0.65; }
   button.danger { color: var(--danger); }
   .lead { width: 16px; height: 16px; flex: none; display: grid; place-items: center; color: var(--text-muted); }

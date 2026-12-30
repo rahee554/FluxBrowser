@@ -249,6 +249,8 @@ fn memory_management() {
             .as_array()
             .unwrap()
             .iter()
+            // The start page is drawn by the window itself: no process of its own.
+            .filter(|t| t["url"] != "about:blank")
             .filter(|t| {
                 !["idle", "unloaded", "suspended", "crashed"]
                     .contains(&t["state"].as_str().unwrap())
@@ -271,7 +273,18 @@ fn memory_management() {
             r["kind"], r["pid"], r["mem_mb"], r["cpu"], r["tab_ids"]
         );
     }
+    let show = |what: &str, rows: &[Value]| {
+        let of = |k: &str| {
+            let own: Vec<_> = rows.iter().filter(|r| r["kind"] == k).cloned().collect();
+            format!("{k} {}x {:.0}", own.len(), total_mb(&own))
+        };
+        let kinds = ["browser", "gpu", "utility", "tab"].map(of).join(", ");
+        println!("  {what}: {kinds}, all {:.0} MB", total_mb(rows));
+    };
+    let tabs = |rows: &[Value]| rows.iter().filter(|r| r["kind"] == "tab").count();
+    let awake = tabs(&rows);
     let base = total_mb(&rows);
+    show("before", &rows);
     let browser_pid = rows.iter().find(|r| r["kind"] == "browser").unwrap()["pid"]
         .as_u64()
         .unwrap();
@@ -285,9 +298,12 @@ fn memory_management() {
 
     // ---- free memory now ----
     let before = total_mb(&api.rows());
+    // Tabs an agent used in the last five minutes are spared, unless it says that it is done with them.
+    api.call(json!({"cmd":"tab_lifecycle","ids":[a, b],"action":"trim"}));
     api.call(json!({"cmd":"free_memory_now"}));
     sleep(Duration::from_secs(6));
     let after = total_mb(&api.rows());
+    show("freed", &api.rows());
     println!("free_memory_now: app memory {before:.0} MB -> {after:.0} MB (base {base:.0})");
     let frozen = api.state()["tabs"]
         .as_array()
@@ -315,16 +331,20 @@ fn memory_management() {
             >= ids.len()
     });
     sleep(Duration::from_secs(5));
+    // Taking the pictures of the tabs needs graphics memory for some seconds.
+    wait_for("less memory", 30, || total_mb(&api.rows()) < before);
     let rows = api.rows();
     let slept = total_mb(&rows);
+    show("asleep", &rows);
     println!(
         "after idling {} frozen tab(s): app memory {slept:.0} MB (saved estimate {} MB)",
         ids.len(),
         api.call(json!({"cmd":"processes"}))["saved_mb_est"]
     );
-    assert!(
-        slept < before,
-        "idling must reduce memory: {before} -> {slept}"
+    assert_eq!(
+        tabs(&rows) + ids.len(),
+        awake,
+        "the pages' processes are gone"
     );
 
     // ---- end process -> crashed -> reload recovers ----
@@ -351,13 +371,33 @@ fn memory_management() {
         .unwrap();
     println!("ending renderer pid {} of tab {a}", row["pid"]);
     api.call(json!({"cmd":"end_process","pid":row["pid"]}));
-    wait_for("tab crashed", 15, || api.tab(&a)["state"] == "crashed");
-    api.call(json!({"cmd":"reload","id":a}));
+    // The tab in front loads again by itself, once, in a new process.
+    let of_a = |r: &Value| {
+        r["tab_ids"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|x| x == a.as_str()))
+    };
+    wait_for("tab a in a new process", 30, || {
+        api.rows().iter().any(|r| of_a(r) && r["pid"] != row["pid"])
+    });
     wait_for("tab recovered", 30, || {
         api.tab(&a)["state"] != "crashed"
             && api.eval(&a, "document.readyState==='complete'") == json!(true)
     });
-    println!("end_process: tab crashed, reload recovered");
+    println!("end_process: the tab came back in a new process");
+    // One behind it waits for the user.
+    let row = api.rows().into_iter().find(|r| {
+        r["tab_ids"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|x| x == c.as_str()))
+    });
+    api.call(json!({"cmd":"end_process","pid":row.unwrap()["pid"]}));
+    wait_for("tab c crashed", 15, || api.tab(&c)["state"] == "crashed");
+    api.call(json!({"cmd":"reload","id":c}));
+    wait_for("tab c recovered", 30, || {
+        api.tab(&c)["state"] != "crashed"
+            && api.eval(&c, "document.readyState==='complete'") == json!(true)
+    });
     api.call(json!({"cmd":"task_manager","on":false}));
 
     // ---- clear cache keeps logins (smoke) ----

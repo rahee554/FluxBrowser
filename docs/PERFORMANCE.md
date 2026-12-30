@@ -131,6 +131,23 @@ Tried and dropped:
 - Starting the engine early from a second thread with a hidden view: the real view then never became ready.
 - Engine switches: every variant was equal or slower.
 
+## 0.2.0 against 0.1.0 (2026-12-30)
+
+Release builds in turns on one computer, medians. All numbers: [results](../benchmarks/results/2026-12-30-0.2.0.md).
+
+| | 0.1.0 | 0.2.0 |
+|---|---|---|
+| Warm start, window / interface ready | 28 / 308 ms | 23 / 315 ms |
+| Agent opens a page and waits for it | 245 ms | 83 ms |
+| Load at rest, 10 pages, an agent was at work | 172 ms per s | 31 ms per s |
+| Memory, 10 pages (private) | 332.5 MB | 337.9 MB |
+
+- The start is the same within noise: about 290 ms of it belong to WebView2.
+- `wait_load` waited 150 ms for a page change that was over already. `page_info` now says that the load an agent asked for has begun
+  (`asked_began`), and the look into the page for an error page is only made when no load was seen.
+- An endless CSS animation in the bars costs about 140 ms of processor time per second. Movement there ends after a few beats
+  (docs/UI_DESIGN.md).
+
 ## Cost of new visuals (2026-12-25, not measured)
 
 - Live wallpapers (`LiveWallpaper.svelte`): reduced size, 30 frames a second, low-power WebGL. They stand still when Flux

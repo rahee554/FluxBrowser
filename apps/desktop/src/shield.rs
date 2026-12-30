@@ -176,8 +176,15 @@ pub struct PrivacySettings {
     /// Force relay-only ICE (page shim): no local or public address is exposed. Breaks peer-to-peer without TURN.
     pub webrtc_protect: bool,
     pub gpc: bool,
-    /// Allow WebView2 to offer saving passwords and autofill. Off by default.
+    /// The engine's autofill of addresses and cards. Its password saving is always off.
     pub password_save: bool,
+    /// Flux saves and fills passwords (OD-031).
+    #[serde(default = "on")]
+    pub password_manager: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for PrivacySettings {
@@ -190,6 +197,7 @@ impl Default for PrivacySettings {
             webrtc_protect: true,
             gpc: true,
             password_save: false,
+            password_manager: true,
         }
     }
 }
@@ -204,6 +212,7 @@ pub struct PrivacyPatch {
     pub webrtc_protect: Option<bool>,
     pub gpc: Option<bool>,
     pub password_save: Option<bool>,
+    pub password_manager: Option<bool>,
 }
 
 impl PrivacySettings {
@@ -220,6 +229,7 @@ impl PrivacySettings {
         set(&mut self.webrtc_protect, p.webrtc_protect);
         set(&mut self.gpc, p.gpc);
         set(&mut self.password_save, p.password_save);
+        set(&mut self.password_manager, p.password_manager);
     }
 }
 

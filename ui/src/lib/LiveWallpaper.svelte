@@ -1,11 +1,16 @@
 <script lang="ts">
   import { SHADERS, VERT } from "./live";
+  import { untrack } from "svelte";
+  import { app } from "./store.svelte";
   import { look } from "./edition";
   // A moving background, drawn by the graphics card at a reduced size and 30 pictures a second. It follows the pointer,
-  // and stands still while Flux is not in front, or when Windows is set to show no animations.
+  // and stands still while Flux is not in front. Whoever chooses a moving picture wants it to move, so it does not ask what
+  // Windows says about animations: only the switch in Settings stops it.
   let { name }: { name: string } = $props();
-  const calm = $derived(look().motion === "less"); // the animations switch in Settings
-  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  // Not `document.hasFocus()`: the keyboard is often in the page or in no view at all while the window is in front.
+  const moves = $derived((app.s.window?.focused ?? true) && look().motion !== "less");
+  let update: (() => void) | undefined;
+  $effect(() => { void moves; untrack(() => update?.()); });
 
   function draw(c: HTMLCanvasElement) {
     const shader = SHADERS[name];
@@ -21,7 +26,7 @@
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, "p"); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     const at = (n: string) => gl.getUniformLocation(p, n), uT = at("t"), uR = at("r"), uM = at("m"), uK = at("k");
-    let to = [0.5, 0.5], m = [0.5, 0.5], near = 0, k = 0, time = 40, last = 0, raf = 0, idle: ReturnType<typeof setTimeout> | undefined;
+    let to = [0.5, 0.5], m = [0.5, 0.5], near = 0, k = 0, time = 40, last = 0, raf = 0;
     const size = () => {
       const s = Math.min(1, shader.scale * devicePixelRatio), w = Math.max(1, Math.round(c.clientWidth * s)), h = Math.max(1, Math.round(c.clientHeight * s));
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; gl.viewport(0, 0, w, h); }
@@ -36,20 +41,18 @@
       time += s; m = m.map((v, i) => v + (to[i] - v) * ease); k += (near - k) * ease;
       paint();
     };
-    const run = () => { cancelAnimationFrame(raf); if (!document.hidden && document.hasFocus() && !still.matches && !calm) { last = performance.now(); raf = requestAnimationFrame(frame); } else paint(); };
-    // Focus moves between the page and the bars: only its end counts.
-    const soon = () => { clearTimeout(idle); idle = setTimeout(run, 150); };
+    const run = () => { cancelAnimationFrame(raf); if (!document.hidden && untrack(() => moves)) { last = performance.now(); raf = requestAnimationFrame(frame); } else paint(); };
     const move = (e: PointerEvent) => { const r = c.getBoundingClientRect(); to = [(e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height]; near = to.every((v) => v >= 0 && v <= 1) ? 1 : 0; };
     const out = () => (near = 0);
     const ro = new ResizeObserver(paint);
     ro.observe(c);
     window.addEventListener("pointermove", move, { passive: true }); document.addEventListener("pointerleave", out);
-    window.addEventListener("focus", soon); window.addEventListener("blur", soon); document.addEventListener("visibilitychange", soon); still.addEventListener("change", run);
+    document.addEventListener("visibilitychange", run); update = run;
     run();
     return () => {
-      cancelAnimationFrame(raf); clearTimeout(idle); ro.disconnect();
+      update = undefined; cancelAnimationFrame(raf); ro.disconnect();
       window.removeEventListener("pointermove", move); document.removeEventListener("pointerleave", out);
-      window.removeEventListener("focus", soon); window.removeEventListener("blur", soon); document.removeEventListener("visibilitychange", soon); still.removeEventListener("change", run);
+      document.removeEventListener("visibilitychange", run);
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   }

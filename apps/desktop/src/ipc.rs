@@ -1,4 +1,5 @@
 //! UI <-> Rust wire types (docs/IPC.md). Unknown commands/fields are rejected by serde.
+use crate::app::logincmd::{Answer as LoginAnswer, Item, OfferItem, Spot};
 use crate::app::sessionio::{CookieFormat, FileFilter, Include, PickPurpose, Secret, UaScope};
 use crate::model::{SessionMode, SettingsPatch, State};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -16,6 +17,57 @@ where
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Cmd {
     /// `patches: true` = the UI applies `tab_patch` messages; otherwise every change is a full state push.
+    LoginsList {},
+    LoginFill {
+        tab_id: String,
+        scope: String,
+        login_id: String,
+    },
+    LoginSave {
+        ask: u64,
+        answer: LoginAnswer,
+        #[serde(default)]
+        username: Option<String>,
+    },
+    LoginPut {
+        scope: String,
+        #[serde(default)]
+        login_id: Option<String>,
+        url: String,
+        username: String,
+        #[serde(default)]
+        password: Option<Secret>,
+    },
+    LoginDelete {
+        scope: String,
+        login_id: String,
+    },
+    LoginReveal {
+        scope: String,
+        login_id: String,
+        #[serde(default)]
+        pin: Option<Secret>,
+        #[serde(default)]
+        sure: bool,
+    },
+    LoginCopy {
+        scope: String,
+        login_id: String,
+        #[serde(default)]
+        pin: Option<Secret>,
+        #[serde(default)]
+        sure: bool,
+    },
+    LoginsImport {
+        scope: String,
+    },
+    LoginsExport {
+        scope: String,
+        #[serde(default)]
+        pin: Option<Secret>,
+        #[serde(default)]
+        sure: bool,
+    },
     Ready {
         #[serde(default)]
         patches: bool,
@@ -70,6 +122,27 @@ pub enum Cmd {
         /// Load it behind the current tab instead of switching to it.
         #[serde(default)]
         background: bool,
+        /// Out of the user's sight: in no tab strip, and not saved (agents).
+        #[serde(default)]
+        hidden: bool,
+    },
+    /// Answer to `agent_ask`. Never accepted from an agent, nor are the three after it.
+    AgentAnswer {
+        ask: u64,
+        ok: bool,
+        #[serde(default)]
+        always: bool,
+    },
+    /// Answered with `agents`.
+    AgentsList {},
+    /// Pause one agent in all its tabs, or let it go on.
+    AgentStop {
+        agent: String,
+        paused: bool,
+    },
+    /// Bring a hidden tab of an agent into the tab strip.
+    AgentShow {
+        id: String,
     },
     /// The user takes a tab over from an agent, or hands it back. Never accepted from an agent.
     AgentPause {
@@ -152,6 +225,11 @@ pub enum Cmd {
         ids: Vec<String>,
         pinned: bool,
     },
+    /// Show only the icon of these tabs, or the title again.
+    IconTabs {
+        ids: Vec<String>,
+        icon_only: bool,
+    },
     RenameTab {
         id: String,
         title: Option<String>,
@@ -190,6 +268,11 @@ pub enum Cmd {
         user_agent: Option<Option<String>>,
         #[serde(default, deserialize_with = "some")]
         proxy: Option<Option<String>>,
+    },
+    /// Another DNS server for these tabs only; null = the normal one (OD-027).
+    SetTabDns {
+        ids: Vec<String>,
+        server: Option<String>,
     },
     DeleteSession {
         id: String,
@@ -357,6 +440,65 @@ pub enum Cmd {
     },
     /// Take a picture of the visible tab for its hover card (answered with `tab_shot`).
     TabShot {},
+    // ---- page tools (app/toolcmd.rs) ----
+    SnippetRun {
+        id: String,
+        code: String,
+    },
+    PageCheck {
+        id: String,
+    },
+    PageCheckShow {
+        id: String,
+        at: u32,
+    },
+    SiteReset {
+        id: String,
+    },
+    LocalServers {},
+    // ---- point and ask, what just happened, before and after, save points (OD-033) ----
+    AskPick {
+        id: String,
+    },
+    AskPickEnd {},
+    AskSend {
+        note: String,
+    },
+    AskDelete {
+        ask: u64,
+    },
+    AsksList {},
+    MomentRec {
+        id: String,
+        on: bool,
+    },
+    MomentGet {
+        id: String,
+        /// Only pictures newer than this (ms).
+        #[serde(default)]
+        since: Option<i64>,
+    },
+    PageCompare {
+        id: String,
+        action: crate::compare::Action,
+        reload: bool,
+    },
+    PageSpeed {
+        id: String,
+        reload: bool,
+    },
+    PointSave {
+        id: String,
+        name: Option<String>,
+    },
+    PointRestore {
+        id: String,
+        point: u64,
+    },
+    PointDelete {
+        point: u64,
+    },
+    PointsList {},
     /// Memory of a tab's process (answered with `tab_mem`).
     TabMem {
         id: String,
@@ -415,6 +557,8 @@ pub enum Cmd {
     UpdateCheck {},
     /// Restart into the downloaded version.
     UpdateInstall {},
+    /// Close Flux and start it again (for settings that are read at start). Tabs come back.
+    Restart {},
     /// Check the Web Store for newer versions now.
     ExtUpdate {},
     /// The pointer rests on an extension button: get an empty popup view ready.
@@ -454,6 +598,61 @@ pub enum Cmd {
         on: bool,
     },
     ClearCacheKeepLogins {},
+    // ---- profiles (OD-028) ----
+    ProfileCreate {
+        name: String,
+        color: Option<String>,
+        user_agent: Option<String>,
+        /// The user agent can never be changed again.
+        #[serde(default)]
+        ua_fixed: bool,
+        #[serde(default = "yes")]
+        notify: bool,
+        avatar: Option<String>,
+        /// Present = the secret profile (at most one).
+        secret: Option<crate::app::profilecmd::NewSecret>,
+    },
+    ProfileUpdate {
+        id: String,
+        name: Option<String>,
+        color: Option<String>,
+        #[serde(default, deserialize_with = "some")]
+        user_agent: Option<Option<String>>,
+        ua_fixed: Option<bool>,
+        notify: Option<bool>,
+        notify_locked: Option<bool>,
+        lock_after_min: Option<u32>,
+        /// Empty = the first letter of the name.
+        avatar: Option<String>,
+    },
+    /// null = the main tabs.
+    ProfileSwitch {
+        id: Option<String>,
+    },
+    /// Bring tabs of a profile to the main tabs (`main`), or send them back.
+    TabsToMain {
+        ids: Vec<String>,
+        main: bool,
+    },
+    ProfileLock {},
+    /// Also switches a disabled secret profile on.
+    ProfileUnlock {
+        password: Secret,
+        /// Go to its tabs afterwards.
+        #[serde(default)]
+        open: bool,
+    },
+    ProfileDisable {
+        password: Secret,
+    },
+    ProfilePassword {
+        old: Secret,
+        new: Secret,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Cmd {
@@ -466,6 +665,10 @@ impl Cmd {
             Cmd::DevtoolsClose { .. } => ("devtools_close", d.devtools_shortcut),
             Cmd::AgentPause { .. } => ("agent_pause", d.agent_control),
             Cmd::WindowSize { .. } => ("window_size", d.agent_control),
+            Cmd::AgentAnswer { .. } => ("agent_answer", d.agent_control),
+            Cmd::AgentsList { .. } => ("agents_list", d.agent_control),
+            Cmd::AgentStop { .. } => ("agent_stop", d.agent_control),
+            Cmd::AgentShow { .. } => ("agent_show", d.agent_control),
             Cmd::NetCapture { .. } => ("net_capture", d.network_console_panels),
             Cmd::NetClear { .. } => ("net_clear", d.network_console_panels),
             Cmd::NetGet { .. } => ("net_get", d.network_console_panels),
@@ -490,6 +693,25 @@ impl Cmd {
                 "set_user_agent",
                 matches!(scope, UaScope::All) || d.per_tab_ua,
             ),
+            Cmd::SetTabDns { .. } => ("set_tab_dns", d.per_tab_dns),
+            Cmd::SnippetRun { .. } => ("snippet_run", d.page_tools),
+            Cmd::PageCheck { .. } => ("page_check", d.page_tools),
+            Cmd::PageCheckShow { .. } => ("page_check_show", d.page_tools),
+            Cmd::SiteReset { .. } => ("site_reset", d.page_tools),
+            Cmd::LocalServers { .. } => ("local_servers", d.page_tools),
+            Cmd::AskPick { .. } => ("ask_pick", d.page_tools),
+            Cmd::AskPickEnd { .. } => ("ask_pick_end", d.page_tools),
+            Cmd::AskSend { .. } => ("ask_send", d.page_tools),
+            Cmd::AskDelete { .. } => ("ask_delete", d.page_tools),
+            Cmd::AsksList { .. } => ("asks_list", d.page_tools),
+            Cmd::MomentRec { .. } => ("moment_rec", d.page_tools),
+            Cmd::MomentGet { .. } => ("moment_get", d.page_tools),
+            Cmd::PageCompare { .. } => ("page_compare", d.page_tools),
+            Cmd::PageSpeed { .. } => ("page_speed", d.page_tools),
+            Cmd::PointSave { .. } => ("point_save", d.page_tools),
+            Cmd::PointRestore { .. } => ("point_restore", d.page_tools),
+            Cmd::PointDelete { .. } => ("point_delete", d.page_tools),
+            Cmd::PointsList { .. } => ("points_list", d.page_tools),
             Cmd::ExtLoadUnpacked { .. } => ("ext_load_unpacked", d.load_unpacked_extensions),
             Cmd::UpdateSession {
                 user_agent, proxy, ..
@@ -581,6 +803,23 @@ pub enum Msg<'a> {
         id: &'a str,
         rev: u64,
     },
+    SnippetResult {
+        tab_id: &'a str,
+        ok: bool,
+        value: &'a str,
+        logs: serde_json::Value,
+        ms: f64,
+    },
+    PageCheck {
+        tab_id: &'a str,
+        url: &'a str,
+        error: Option<&'a str>,
+        facts: serde_json::Value,
+        items: serde_json::Value,
+    },
+    LocalServers {
+        items: &'a [crate::app::toolcmd::Server],
+    },
     /// `tabs` = how many tabs share the process that uses `mb`.
     TabMem {
         id: &'a str,
@@ -603,6 +842,43 @@ pub enum Msg<'a> {
     Shortcut {
         action: &'a str,
     },
+    /// Answer to `profile_create`, `_update`, `_unlock`, `_disable` and `_password`.
+    ProfileResult {
+        ok: bool,
+        error: Option<&'a str>,
+    },
+    Logins {
+        items: &'a [Item],
+        error: Option<&'a str>,
+    },
+    /// No items = close it.
+    LoginOffer {
+        tab_id: &'a str,
+        rect: Spot,
+        insecure: bool,
+        items: &'a [OfferItem],
+    },
+    /// `ask` None = withdrawn.
+    LoginAsk {
+        ask: Option<u64>,
+        tab_id: &'a str,
+        origin: &'a str,
+        username: &'a str,
+        update: bool,
+    },
+    LoginRevealed {
+        login_id: &'a str,
+        password: Hidden<'a>,
+    },
+    LoginResult {
+        op: &'a str,
+        ok: bool,
+        error: Option<&'a str>,
+        need: Option<&'a str>,
+        added: Option<usize>,
+        updated: Option<usize>,
+        skipped: Option<usize>,
+    },
     Toast {
         level: &'a str,
         text: &'a str,
@@ -621,6 +897,17 @@ pub enum Msg<'a> {
         rows: &'a [crate::procs::Row],
         saved_mb_est: f64,
     },
+}
+
+/// A password on its way to the chrome: `Debug` never prints it.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct Hidden<'a>(pub &'a str);
+
+impl std::fmt::Debug for Hidden<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 pub fn parse(body: &str) -> Result<Cmd, serde_json::Error> {
@@ -662,6 +949,30 @@ mod tests {
             parse(r#"{"cmd":"cutout","rects":[{"x":1,"y":2,"w":3,"h":4,"r":5,"z":1}]}"#).is_err()
         );
         assert!(parse(r#"{"cmd":"cutout","rects":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn profile_commands() {
+        let c = parse(r#"{"cmd":"profile_unlock","password":"hunter22"}"#).unwrap();
+        assert!(matches!(c, Cmd::ProfileUnlock { open: false, .. }));
+        assert!(!format!("{c:?}").contains("hunter22"));
+        let c = r#"{"cmd":"profile_create","name":"S","secret":{"password":"hunter22"}}"#;
+        let c = parse(c).unwrap();
+        assert!(matches!(
+            c,
+            Cmd::ProfileCreate {
+                notify: true,
+                ua_fixed: false,
+                secret: Some(_),
+                ..
+            }
+        ));
+        assert!(!format!("{c:?}").contains("hunter22"));
+        assert!(parse(r#"{"cmd":"profile_create","name":"S","locked":false}"#).is_err());
+        let bad = r#"{"cmd":"profile_create","name":"S","secret":{"password":"a","x":1}}"#;
+        assert!(parse(bad).is_err());
+        assert!(parse(r#"{"cmd":"profile_switch","id":null}"#).is_ok());
+        assert!(parse(r#"{"cmd":"tabs_to_main","ids":["a"]}"#).is_err());
     }
 
     #[test]
@@ -857,6 +1168,12 @@ mod tests {
             r#"{"cmd":"set_emulation","ids":["a"],"emulation":null}"#,
             r#"{"cmd":"set_user_agent","scope":"tabs","ids":["a"],"user_agent":"x"}"#,
             r#"{"cmd":"set_user_agent","scope":"session","session_id":"s","user_agent":"x"}"#,
+            r#"{"cmd":"set_tab_dns","ids":["a"],"server":"https://dns.google/dns-query"}"#,
+            r#"{"cmd":"snippet_run","id":"a","code":"1"}"#,
+            r#"{"cmd":"page_check","id":"a"}"#,
+            r#"{"cmd":"page_check_show","id":"a","at":0}"#,
+            r#"{"cmd":"site_reset","id":"a"}"#,
+            r#"{"cmd":"local_servers"}"#,
             r#"{"cmd":"cookies_export","session_id":"s","format":"json"}"#,
             r#"{"cmd":"cookies_import","session_id":"s","format":"json","path":"C:/c.json"}"#,
             r#"{"cmd":"update_session","id":"s","proxy":"http://h:1"}"#,

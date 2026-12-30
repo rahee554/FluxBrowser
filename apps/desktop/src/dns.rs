@@ -4,7 +4,7 @@
 //! look up is an error, never a question to another server.
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 
 const KEY: &str = "dns_over_https";
 
@@ -41,46 +41,52 @@ fn edited(now: Option<Value>, server: Option<&str>) -> Option<Value> {
     Some(v)
 }
 
-/// Call before any view exists. `data_dir` is the WebView2 user data folder.
-pub fn apply(data_dir: &Path, server: Option<&str>) {
+/// Call before any view of this folder exists. `data_dir` is the WebView2 user data folder. False = the file could
+/// not be brought in line.
+pub fn apply(data_dir: &Path, server: Option<&str>) -> bool {
     let dir = data_dir.join("EBWebView");
     let file = dir.join("Local State");
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         // It also holds the key of the cookies: a file that cannot be read now must not be replaced.
-        Err(e) => return failed(server, &e),
+        Err(e) => return failed(&e),
     };
     // The usual case: nothing chosen, nothing to take back.
     if server.is_none() && !text.contains(KEY) {
-        return;
+        return true;
     }
     let now = match serde_json::from_str(&text) {
         Ok(v) => Some(v),
         Err(_) if text.is_empty() => None,
         // Not ours to repair: WebView2 makes a new one, and the next start sets it.
-        Err(e) => return failed(server, &e),
+        Err(e) => return failed(&e),
     };
-    let Some(v) = edited(now, server) else { return };
+    let Some(v) = edited(now, server) else {
+        return true;
+    };
     let tmp = dir.join("Local State.flux");
     let done = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&tmp, v.to_string()))
         .and_then(|()| std::fs::rename(&tmp, &file));
     match done {
-        Ok(()) => tracing::info!(
-            "DNS server setting applied (own server: {})",
-            server.is_some()
-        ),
-        Err(e) => failed(server, &e),
+        Ok(()) => {
+            tracing::info!(
+                "DNS server setting applied (own server: {})",
+                server.is_some()
+            );
+            true
+        }
+        Err(e) => failed(&e),
     }
 }
 
 /// The chosen server is not in use in this run; the user is told once the window is there.
 pub static NOT_APPLIED: AtomicBool = AtomicBool::new(false);
 
-fn failed(server: Option<&str>, e: &dyn std::fmt::Display) {
+fn failed(e: &dyn std::fmt::Display) -> bool {
     tracing::warn!("DNS setting not applied: {e}");
-    NOT_APPLIED.store(server.is_some(), Relaxed);
+    false
 }
 
 #[cfg(test)]

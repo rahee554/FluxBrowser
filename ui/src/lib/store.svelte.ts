@@ -16,9 +16,9 @@ const empty: State = {
 /** Single source of truth: replaced wholesale by every `state` snapshot from Rust. */
 export const app = $state<{ s: State }>({ s: empty });
 
-export const PALETTE = ["#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#e8a23a", "#5bb26a", "#2fa8a0", "#8a93a3"];
+export const PALETTE = ["#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#f26b21", "#e8a23a", "#5bb26a", "#2fa8a0", "#8a93a3"];
 
-const COLOURS = ["Blue", "Violet", "Pink", "Red", "Amber", "Green", "Teal", "Grey"];
+const COLOURS = ["Blue", "Violet", "Pink", "Red", "Orange", "Amber", "Green", "Teal", "Grey"];
 export const colourName = (c: string) => COLOURS[PALETTE.indexOf(c)] ?? "Custom";
 
 /** Tabs of the active workspace in display order: pinned first (stable), rest in strip order. */
@@ -35,8 +35,10 @@ export const isChromePage = (u?: string) => !u || u === "about:blank" || u === "
 export const isBusy = (t?: Tab) => !!t && !isChromePage(t.url) && t.state === "loading";
 /** What an agent is doing with a tab, for the lock mark. */
 export const agentMark = (id: string | undefined) => (id ? app.s.agent?.tabs?.[id] : undefined);
+/** The mark in words, with the name of the agent. */
+export const agentSays = (id: string) => { const m = agentMark(id), n = app.s.agent?.names?.[id] ?? "An agent"; return m === "working" ? `${n} is working in this tab` : m ? `You took this tab over from ${n === "An agent" ? "an agent" : n}` : ""; };
 export const AGENT_NOTE = { working: "An agent is controlling this tab", paused: "You took this tab over from an agent" };
-export const tabTitle = (t: Tab) => t.custom_title || (isChromePage(t.url) ? (t.url === "about:settings" ? "Settings" : "New tab") : t.title || t.url);
+export const tabTitle = (t: Tab) => t.locked ? "Locked tab" : t.custom_title || (isChromePage(t.url) ? (t.url === "about:settings" ? "Settings" : "New tab") : t.title || t.url);
 export const hostOf = (u: string) => { try { return new URL(u).host || u; } catch { return u; } };
 
 /** New tab using the default session mode from settings. */

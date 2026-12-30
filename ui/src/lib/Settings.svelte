@@ -5,7 +5,7 @@
   import { copyText, radios, send } from "./ipc.svelte";
   import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch, UpdateView } from "./types";
   import { proxyError } from "./netopts";
-  import { BUTTONS, look, shows, dev, feat, FEATURES, DT_SIDES } from "./edition";
+  import { BUTTONS, look, shows, dev, feat, FEATURES, DT_SIDES, windowsCalm } from "./edition";
   import { toggleButton } from "./actions";
   import { withHint } from "./shortcuts";
   import Icon from "./Icon.svelte";
@@ -14,15 +14,23 @@
   import Dns from "./Dns.svelte";
   import UserAgents from "./UserAgents.svelte";
   import SitePermissions from "./SitePermissions.svelte";
+  import ProfileSettings from "./ProfileSettings.svelte";
+  import Passwords from "./Passwords.svelte";
+  import { isLocked } from "./profiles.svelte";
   import ExtManager from "./ExtManager.svelte";
 
   // The Settings tab. Sections on the left, one column of cards on the right. Searching shows matching rows of every section.
-  const NAV: [string, string][] = [["General", "gear"], ["Appearance", "paint"], ["Privacy and security", "shield"], ["Performance", "activity"], ["Extensions", "puzzle"], ["Developer", "code"], ["About", "info"]];
+  const NAV: [string, string][] = [["General", "gear"], ["Appearance", "paint"], ["Profiles", "user"], ["Passwords", "key"], ["Privacy and security", "shield"], ["Performance", "activity"], ["Extensions", "puzzle"], ["Developer", "code"], ["About", "info"]];
   let sec = $state("General");
   let q = $state("");
   const secs = $derived(q.trim() ? NAV.map(([n]) => n).filter((n) => n !== "Extensions") : [sec]);
-  // A section can be requested before the page is shown (e.g. "Extensions" from the toolbar).
-  $effect(() => { if (ui.settingsSec) { sec = NAV.some(([n]) => n === ui.settingsSec) ? ui.settingsSec : "General"; q = ""; ui.settingsSec = null; } });
+  // A section can be requested before the page is shown (e.g. "Extensions" from the toolbar), and a heading in it: "Developer#Agent rules".
+  $effect(() => {
+    if (!ui.settingsSec) return;
+    const [name, head] = ui.settingsSec.split("#");
+    sec = NAV.some(([n]) => n === name) ? name! : "General"; q = ""; ui.settingsSec = null;
+    if (head) setTimeout(() => [...(content?.querySelectorAll("h2") ?? [])].find((h) => h.textContent === head)?.scrollIntoView({ block: "start" }), 60);
+  });
 
   let content: HTMLElement | undefined = $state();
   let hits = $state(1);
@@ -66,10 +74,10 @@
     ["strip_params", "Remove tracking from links", "Deletes tags such as utm_source and fbclid from addresses."],
     ["gpc", "Ask sites not to sell or share my data", "Sends the Global Privacy Control signal."],
     ["webrtc_protect", "Hide my IP address in calls", "Turn this off if video calls do not connect."],
-    ["password_save", "Offer to save passwords and fill in forms", ""],
+    ["password_save", "Fill in addresses and other forms", "Passwords have a page of their own."],
   ];
   const exe = $derived(app.s.agent?.exe ?? "flux.exe");
-  // Agent control: one line sets Flux up in an AI client.
+  // AI Agent Control: one line sets Flux up in an AI client.
   const setup = $derived(`claude mcp add flux -- "${exe}" --mcp`);
   const cdp = $derived(`const browser = await chromium.connectOverCDP("http://127.0.0.1:${app.s.debug_port}");`);
   const config = $derived(JSON.stringify({ mcpServers: { flux: { command: exe, args: ["--mcp"] } } }, null, 2));
@@ -83,7 +91,8 @@
   const l = $derived(look());
   const sameLook = $derived(l.corners === "soft" && l.density === "normal" && l.tab_width === 240 && l.motion === "full" && l.tab_preview && !l.hidden.length);
   const win = (p: Partial<InterfaceSettings>) => set({ interface: p });
-  let nf = $state("");
+  const SPOTS: [InterfaceSettings["toast_place"], string][] = [["top_left", "Top left"], ["top", "Top"], ["top_right", "Top right"], ["bottom_left", "Bottom left"], ["bottom", "Bottom"], ["bottom_right", "Bottom right"]];
+  let nf = $state(""), as = $state(""), os = $state("");
   let px = $state(app.s.settings.proxy ?? "");
   const ago = (t?: number | null) => { if (!t) return "never"; const n = Math.round((Date.now() - t) / 60000); return n < 1 ? "just now" : n < 60 ? `${n} min ago` : n < 2880 ? `${Math.round(n / 60)} hours ago` : `${Math.round(n / 1440)} days ago`; };
   const mb = (v: number | null | undefined) => (v == null ? "Not measured yet" : v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`);
@@ -144,7 +153,12 @@
         {@render seg("Tab size", "", [["normal", "Normal"], ["compact", "Compact"], ["dots", "Icons only"]], s.tab_mode, (v) => set({ tab_mode: v as "normal" | "compact" | "dots" }))}
         {#if s.tab_mode === "normal"}<label class="set">{@render text("Widest tab")}<span class="rng"><input type="range" min="120" max="360" step="20" value={l.tab_width} onchange={(e) => win({ tab_width: +e.currentTarget.value })} />{l.tab_width} px</span></label>{/if}
         {@render sw("Picture when pointing at a tab", "Shows the page, its address and its memory use.", l.tab_preview, (v) => win({ tab_preview: v }))}
-        {@render sw("Animations", "Turn this off to make every change instant.", l.motion === "full", (v) => win({ motion: v ? "full" : "less" }))}
+        {@render seg("Animations", windowsCalm.current && l.motion === "full" ? "Windows is set to show no animations, so Flux shows none. Choose On to see them all the same." : "Off makes every change instant.", [["full", "As Windows"], ["always", "On"], ["less", "Off"]], l.motion, (v) => win({ motion: v as "full" | "always" | "less" }))}
+        <div class="set" data-k="alerts notifications toast position corner side">{@render text("Messages", "Where the notes of Flux appear on the page.")}
+          <div class="spot" role="radiogroup" aria-label="Where messages appear" use:radios>
+            {#each SPOTS as [v, n]}<button role="radio" aria-checked={l.toast_place === v} aria-label={n} title={n} onclick={() => { win({ toast_place: v }); toast("Messages appear here now"); }}><i></i></button>{/each}
+          </div></div>
+        {@render seg("How long they stay", "They wait while the pointer is on them.", [["short", "Short"], ["normal", "Normal"], ["long", "Long"]], l.toast_stay, (v) => win({ toast_stay: v as typeof l.toast_stay }))}
         {@render sw("Show the bookmarks bar", "Appears once you have a bookmark.", s.show_bookmarks_bar !== false, (v) => set({ show_bookmarks_bar: v }))}
         {@render sw("Show memory use in the toolbar", "", ui.memChip, setMemChip)}
         <div class="set block pad" data-k="hide show customise toolbar star forward reload">{@render text("Buttons", "What you hide here stays in the main menu or on its shortcut.")}
@@ -159,6 +173,10 @@
         <div class="set block pad" data-k="background color colour wallpaper picture gradient accent clock bookmarks visited"><Customise /></div>
       </section>
     {/if}
+
+    {#if secs.includes("Profiles")}<ProfileSettings />{/if}
+
+    {#if secs.includes("Passwords")}<Passwords />{/if}
 
     {#if secs.includes("Privacy and security")}
       <section>
@@ -185,7 +203,7 @@
       {#if !q}<SitePermissions />{/if}
       {#if feat("isolated_accounts")}
         <section><h2>Sessions</h2>
-          {#each app.s.sessions.filter((x) => !x.temporary) as x (x.id)}
+          {#each app.s.sessions.filter((x) => !x.temporary && !isLocked(x)) as x (x.id)}
             <div class="set"><span class="acc"><i style:background={x.color ?? "var(--dot-neutral)"}></i><span class="truncate">{x.name}</span></span><button class="btn" onclick={() => clearData(x.id, x.name)}>Clear data…</button></div>
           {/each}
         </section>
@@ -199,7 +217,7 @@
       </section>
       {#if ms}
         <section><h2>Memory saver</h2>
-          {@render seg("Background tabs", ms.mode === "off" ? "Tabs always stay fully loaded." : "Tabs you are not using are paused. They keep their place and do not reload. Tabs that play sound, load or are pinned are left alone.", [["off", "Off"], ["balanced", "Balanced"], ["max", "Maximum"], ["custom", "Custom"]], ms.mode, (v) => setMs({ mode: v as MemorySaverSettings["mode"] }))}
+          {@render seg("Background tabs", "Tabs you are not using are paused. They keep their place and do not reload. Tabs that play sound, load or are pinned are left alone.", [["off", "Off"], ["balanced", "Balanced"], ["max", "Maximum"], ["custom", "Custom"]], ms.mode, (v) => setMs({ mode: v as MemorySaverSettings["mode"] }))}
           {#if ms.mode === "custom"}
             <div class="set col2">{@render text("Seconds in the background before a tab is", "A tab that is put to sleep loads again when you open it.")}
               <span class="three">{#each [["trim_s", "trimmed"], ["freeze_s", "paused"], ["idle_s", "put to sleep"]] as [k, l]}
@@ -232,10 +250,10 @@
 
     {#if secs.includes("Developer")}
       <section>{@render sw("Developer Mode", "Adds tools for building and testing sites. Everything else stays the same.", !!s.developer_mode, (v) => set({ developer_mode: v }))}
-        {#if !s.developer_mode && app.s.debug_port}<div class="set">{@render text("Debugging port", `Still open on port ${app.s.debug_port}. Restart Flux to close it.`)}<i class="live on"></i></div>{/if}</section>
+        {#if !s.developer_mode && app.s.debug_port}<div class="set">{@render text("Debugging port", `Still open on port ${app.s.debug_port}. Restart Flux to close it.`)}<button class="btn" onclick={() => send({ cmd: "restart" })}>Restart now</button><i class="live on"></i></div>{/if}</section>
       {#if s.developer_mode && s.developer}
         <section><h2>AI agents</h2>
-          {@render sw("Agent control", "Lets AI agents and other programs on this computer open tabs, read pages, click and type. They act as you, on every site you are signed in to, so switch it on only for programs you trust.", s.developer.agent_control, (v) => set({ developer: { agent_control: v } }))}
+          {@render sw("AI Agent Control", "Lets AI agents and other programs on this computer open tabs, read pages, click and type. They act as you, on every site you are signed in to, so switch it on only for programs you trust.", s.developer.agent_control, (v) => set({ developer: { agent_control: v } }))}
           {#if s.developer.agent_control}
             <div class="set">{@render text("Status", app.s.agent ? (app.s.agent.active ? "An agent is working now." : "Ready. Only this computer can connect, with a key that changes at every start.") : "Starting…")}<i class="live" class:on={app.s.agent?.active}></i></div>
             <div class="set col2" data-k="mcp claude setup command connect">{@render text("Connect Claude Code", "Run this once in a terminal.")}
@@ -244,10 +262,32 @@
               <span class="add top"><code class="mono code">{config}</code><button class="btn" onclick={() => copy("json", config)}>{copied === "json" ? "Copied" : "Copy"}</button></span></div>
           {/if}
         </section>
+        {#if s.developer.agent_control}
+          {@const r = s.agent_rules ?? { only: false, sites: [], ask: false, signed_in: true, sessions: [] }}
+          {@const rule = (agent_rules: Partial<typeof r>) => set({ agent_rules })}
+          <section data-k="agent rules sites safety ask"><h2>Agent rules</h2>
+            {@render sw("Ask me first", "Before an agent presses a button that pays, sends, publishes or deletes, runs its own scripts in a page, or touches sign-in data. It goes by the words on the button, so it can miss one.", r.ask, (v) => rule({ ask: v }))}
+            {@render sw("Agents may use my sign-ins", "They can open tabs as you, on the sites you are signed in to. Off: they work in sessions of their own. Never the Secret profile.", r.signed_in, (v) => rule({ signed_in: v }))}
+            {#if !r.signed_in}
+              {@const all = app.s.sessions.filter((x) => !x.temporary && !x.home && !x.space?.secret)}
+              {@const open = all.filter((x) => r.sessions.includes(x.id))}
+              {@const rest = all.filter((x) => !r.sessions.includes(x.id))}
+              <div class="set col2" data-k="agent session profile test account">{@render text("Sessions agents may use", "Open one up for testing. Agents are signed in there as you are.")}
+                {#if rest.length}<span class="add"><select class="field" bind:value={os} aria-label="Session agents may use"><option value="">Choose a session</option>{#each rest as x (x.id)}<option value={x.id}>{x.name}</option>{/each}</select>
+                  <button class="btn" disabled={!os} onclick={() => { rule({ sessions: [...open.map((x) => x.id), os] }); os = ""; }}>Add</button></span>{/if}
+                {#if open.length}<span class="tags">{#each open as x (x.id)}<span class="tag">{x.name}<button aria-label="Remove {x.name}" onclick={() => rule({ sessions: open.filter((o) => o.id !== x.id).map((o) => o.id) })}><Icon name="x" size={14} /></button></span>{/each}</span>{:else}<span class="note">None, so agents work only in sessions of their own.</span>{/if}</div>
+            {/if}
+            {@render sw("Only these sites", "Agents can open and see nothing else.", r.only, (v) => rule({ only: v }))}
+            {#if r.only}<div class="set col2">{@render text("Sites agents may use", "With everything under them. A port can be given, like localhost:5173.")}
+              <form class="add" onsubmit={(e) => { e.preventDefault(); const h = as.trim(); if (h) rule({ sites: [...r.sites, h] }); as = ""; }}>
+                <input class="field" bind:value={as} placeholder="example.com" aria-label="Site agents may use" /><button class="btn" type="submit" disabled={!as.trim()}>Add</button></form>
+              {#if r.sites.length}<span class="tags">{#each r.sites as h (h)}<span class="tag">{h}<button aria-label="Remove {h}" onclick={() => rule({ sites: r.sites.filter((x) => x !== h) })}><Icon name="x" size={14} /></button></span>{/each}</span>{:else}<span class="note">No site yet, so agents can open nothing.</span>{/if}</div>{/if}
+          </section>
+        {/if}
         <section><h2>Playwright and Puppeteer scripts</h2>
           {@render sw("Debugging port", "Lets your own scripts connect to Flux. There is no password: while the port is open, any program on this computer can read and control your pages, private tabs included, with the accounts you are signed in to. Applies after you restart Flux.", s.developer.debug_port, (v) => set({ developer: { debug_port: v } }))}
           {#if s.developer.debug_port || app.s.debug_port}
-            <div class="set">{@render text("Status", app.s.debug_port ? (s.developer.debug_port ? `Open on port ${app.s.debug_port}. Tabs in a session with its own proxy are not included.` : `Still open on port ${app.s.debug_port}. Restart Flux to close it.`) : "Not open yet. Restart Flux to open it.")}<i class="live" class:on={!!app.s.debug_port}></i></div>
+            <div class="set">{@render text("Status", app.s.debug_port ? (s.developer.debug_port ? `Open on port ${app.s.debug_port}. Tabs in a session with its own proxy are not included.` : `Still open on port ${app.s.debug_port}. Restart Flux to close it.`) : "Not open yet. Restart Flux to open it.")}{#if s.developer.debug_port !== !!app.s.debug_port}<button class="btn primary" onclick={() => send({ cmd: "restart" })}>Restart now</button>{/if}<i class="live" class:on={!!app.s.debug_port}></i></div>
           {/if}
           {#if s.developer.debug_port && app.s.debug_port}
             <div class="set col2" data-k="playwright puppeteer cdp connect">{@render text("Connect Playwright", "Use this line in your script.")}
@@ -268,7 +308,7 @@
     {/if}
 
     {#if secs.includes("About")}
-      <section><div class="set about"><Logo size={48} />{@render text("Flux Browser", `Version ${up?.current ?? ""}${up?.copy === "portable" ? ", portable" : ""}`)}<button class="btn" onclick={() => (ui.shortcuts = true)}>Keyboard shortcuts</button></div></section>
+      <section><div class="set about"><Logo size={48} word />{@render text("", `Version ${up?.current ?? ""}${up?.copy === "portable" ? ", portable" : ""}`)}<button class="btn" onclick={() => (ui.shortcuts = true)}>Keyboard shortcuts</button></div></section>
       <section><h2>Updates</h2>
         {#if up && up.copy !== "source"}
           <div class="set" role="status">{@render text(UPDATE[up.state](up), up.state === "error" ? up.error ?? "" : up.state === "ready" ? "Your tabs come back after the restart. Or just close Flux when you are done." : up.copy === "portable" ? "Your data stays in the data folder beside the program." : "")}
@@ -287,8 +327,9 @@
   nav .field { height: 32px; margin-bottom: 12px; flex: none; }
   nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: var(--radius-sm); text-align: left; color: var(--text-muted); flex: none; }
   nav button:hover { background: var(--surface-3); color: var(--text); }
-  nav button[aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-  .content { overflow-y: auto; padding: 20px 24px 48px; }
+  nav button[aria-current] { background: var(--accent-soft); color: var(--accent); }
+  /* The room of the scrollbar is always kept: a longer section does not push the column to the side. */
+  .content { overflow-y: auto; scrollbar-gutter: stable; padding: 20px 24px 48px; }
   .col { max-width: 680px; margin: 0 auto; }
   h1 { margin: 4px 0 16px; font-size: 20px; font-weight: 600; }
   h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
@@ -307,11 +348,10 @@
   .btns button { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-size: 12.5px; }
   .btns button:hover { background: var(--surface-2); color: var(--text); }
   .btns button[aria-pressed="true"] { background: var(--accent-soft); border-color: transparent; color: var(--text); }
-  .seg { display: flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--radius); background: var(--surface-2); }
-  .seg button { height: 28px; padding: 0 12px; border-radius: var(--radius-sm); font-size: 12.5px; color: var(--text-muted); white-space: nowrap; }
-  .seg button:hover { color: var(--text); }
-  .seg button[aria-checked="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border-strong); }
-  .seg button:focus-visible { box-shadow: var(--focus); }
+  /* A small window with six places in it. */
+  .spot { flex: none; display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(2, 22px); padding: 3px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .spot button { display: grid; place-items: center; border-radius: calc(var(--radius-sm) - 1px); } .spot i { width: 16px; height: 6px; border-radius: 3px; background: var(--dot-neutral); transition: background var(--dur); }
+  .spot button:hover { background: var(--surface-3); } .spot button[aria-checked="true"] i { background: var(--accent); } .spot button:focus-visible { box-shadow: var(--focus); }
   .pad { padding: 16px; }
   .num { font-weight: 600; font-variant-numeric: tabular-nums; }
   .rng { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; color: var(--text-muted); }

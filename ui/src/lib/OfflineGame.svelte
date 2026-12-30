@@ -61,7 +61,7 @@
     const s = Math.max(1, (cv.clientWidth * devicePixelRatio) / W), css = getComputedStyle(cv);
     if (cv.width !== Math.round(W * s)) { cv.width = Math.round(W * s); cv.height = Math.round(H * s); }
     g.setTransform(s, 0, 0, s, 0, 0); g.clearRect(0, 0, W, H);
-    const lane = g.createLinearGradient(0, 0, W, 0); lane.addColorStop(0, "#8b5cff"); lane.addColorStop(0.5, "#4f7bff"); lane.addColorStop(1, "#1fc8ff");
+    const lane = g.createLinearGradient(0, 0, W, 0); lane.addColorStop(0, "#ff4b1f"); lane.addColorStop(0.5, "#ff6a1c"); lane.addColorStop(1, "#ffa02b");
     g.lineCap = "round"; g.lineWidth = 4; g.strokeStyle = lane;
     for (const top of [true, false]) {
       // The line stops at a break.
@@ -74,11 +74,11 @@
       g.beginPath(); g.roundRect(b.x, b.up ? TOP - 6 : FLOOR - b.h + 6, b.w, b.h, 7); g.fill();
     }
     g.fillStyle = "#e8a23a"; for (const c of dots) { g.beginPath(); g.arc(c.x, c.y, 5, 0, 7); g.fill(); }
-    trail.forEach((t, i) => { g.globalAlpha = 0.34 * (1 - i / 16); g.fillStyle = "#4f7bff"; g.beginPath(); g.arc(X - i * 6, t, R * (1 - i / 22), 0, 7); g.fill(); });
+    trail.forEach((t, i) => { g.globalAlpha = 0.34 * (1 - i / 16); g.fillStyle = "#ff6a1c"; g.beginPath(); g.arc(X - i * 6, t, R * (1 - i / 22), 0, 7); g.fill(); });
     g.globalAlpha = 1;
-    for (const b of bits) { g.globalAlpha = Math.max(0, b.a); g.fillStyle = "#1fc8ff"; g.beginPath(); g.arc(b.x, b.y, 2.6, 0, 7); g.fill(); }
+    for (const b of bits) { g.globalAlpha = Math.max(0, b.a); g.fillStyle = "#ffa02b"; g.beginPath(); g.arc(b.x, b.y, 2.6, 0, 7); g.fill(); }
     g.globalAlpha = 1;
-    if (phase !== "over") { g.fillStyle = "#4f7bff"; g.beginPath(); g.arc(X, y, R, 0, 7); g.fill(); g.fillStyle = "#fff"; g.beginPath(); g.arc(X, y, R * 0.52, 0, 7); g.fill(); }
+    if (phase !== "over") { g.fillStyle = "#ff6a1c"; g.beginPath(); g.arc(X, y, R, 0, 7); g.fill(); g.fillStyle = "#fff"; g.beginPath(); g.arc(X, y, R * 0.52, 0, 7); g.fill(); }
   }
   function line(g: CanvasRenderingContext2D, a: number, b: number, y: number) { g.beginPath(); g.moveTo(a, y); g.lineTo(b, y); g.stroke(); }
   $effect(() => {

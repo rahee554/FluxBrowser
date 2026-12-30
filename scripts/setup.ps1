@@ -1,5 +1,5 @@
 <#
-.SYNOPSIS  Check prerequisites and fetch dependencies (npm ci in ui, cargo fetch). Idempotent.
+.SYNOPSIS  Check prerequisites and fetch dependencies (npm ci in ui, cargo fetch), use the shared Rust folder if there is one. Idempotent.
 .EXAMPLE   powershell -File scripts\setup.ps1
 #>
 param([switch]$Help)

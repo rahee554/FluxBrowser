@@ -4,15 +4,25 @@
   import { runShortcut } from "./shortcuts";
   import { feat } from "./edition";
   import { openSettings } from "./store.svelte";
+  import { tools } from "./tools.svelte";
   import Icon from "./Icon.svelte";
   import InterceptPanel from "./InterceptPanel.svelte";
   import RulesPanel from "./RulesPanel.svelte";
   import ConditionsPanel from "./ConditionsPanel.svelte";
   import CookiesPanel from "./CookiesPanel.svelte";
+  import ScriptsPanel from "./ScriptsPanel.svelte";
+  import CheckPanel from "./CheckPanel.svelte";
+  import ServersPanel from "./ServersPanel.svelte";
+  import AgentsPanel from "./AgentsPanel.svelte";
+  import AskPanel from "./AskPanel.svelte";
+  import MomentPanel from "./MomentPanel.svelte";
+  import PointsPanel from "./PointsPanel.svelte";
 
   const tab = $derived(activeTab(app.s));
   const ALL = [
+    { id: "agents", label: "Agents", key: "agent_control" }, { id: "ask", label: "Point and ask", key: "page_tools" }, { id: "moment", label: "What happened", key: "page_tools" }, { id: "check", label: "Page check", key: "page_tools" }, { id: "points", label: "Save points", key: "page_tools" },
     { id: "intercept", label: "Interceptor", key: "request_rules" }, { id: "rules", label: "Request rules", key: "request_rules" }, { id: "conditions", label: "Conditions", key: "network_console_panels" }, { id: "cookies", label: "Cookies", key: "cookie_tools" },
+    { id: "scripts", label: "Scripts", key: "page_tools" }, { id: "servers", label: "Servers", key: "page_tools" },
   ] as const;
   // Only the tools that are switched on.
   const TABS = $derived<{ id: DockTab; label: string }[]>(ALL.filter((t) => feat(t.key)));
@@ -43,6 +53,7 @@
     queueMicrotask(() => document.getElementById("dk-" + dock.tab)?.focus());
   }
   const setPos = () => { dock.pos = dock.pos === "bottom" ? "right" : "bottom"; persistDock(); };
+  $effect(() => { void dock.pos; document.getElementById(`dk-${dock.tab}`)?.scrollIntoView({ block: "nearest", inline: "nearest" }); });
 </script>
 
 <section class="dock {dock.pos}" aria-label="Developer dock" style={dock.pos === "bottom" ? `height:${dock.h}px` : `width:${dock.w}px`}>
@@ -53,23 +64,30 @@
     <div class="tabs" role="tablist" aria-label="Developer tools" tabindex="-1" onkeydown={tabKey}>
       {#each TABS as t}
         <button id="dk-{t.id}" role="tab" aria-selected={dock.tab === t.id} aria-controls="dk-panel" tabindex={dock.tab === t.id ? 0 : -1}
-          class:on={dock.tab === t.id} onclick={() => (dock.tab = t.id)}>{t.label}{#if t.id === "conditions" && tab?.net_conditions_active}<i class="cd"></i>{/if}{#if t.id === "intercept" && tab?.net_held != null}<span class="n" class:zero={!tab.net_held}>{tab.net_held || "on"}</span>{/if}</button>
+          class:on={dock.tab === t.id} onclick={() => (dock.tab = t.id)}>{t.label}{#if t.id === "conditions" && tab?.net_conditions_active}<i class="cd"></i>{/if}{#if t.id === "intercept" && tab?.net_held != null}<span class="n" class:zero={!tab.net_held}>{tab.net_held || "on"}</span>{/if}{#if t.id === "moment" && tools.moment?.on && tools.moment.tab_id === tab?.id}<i class="cd rec"></i>{/if}</button>
       {/each}
     </div>
     <span class="sp"></span>
     <!-- Elements, Network, Console and the rest are WebView2's own DevTools. -->
-    {#if feat("devtools_shortcut")}<button class="btn quiet" title="Elements, Network, Console (F12)" onclick={() => runShortcut("devtools")}>Open DevTools</button>{/if}
+    {#if feat("devtools_shortcut")}<button class="btn quiet" title="Elements, Network, Console (F12)" onclick={() => runShortcut("devtools")}>{dock.pos === "right" ? "DevTools" : "Open DevTools"}</button>{/if}
     <button class="icon-btn" aria-label="Dock to {dock.pos === 'bottom' ? 'right' : 'bottom'}" title="Dock to {dock.pos === 'bottom' ? 'right' : 'bottom'}" onclick={setPos}><Icon name={dock.pos === "bottom" ? "dockr" : "dock"} size={16} /></button>
     <button class="icon-btn" aria-label="Close dock (Ctrl+Shift+E)" title="Close (Ctrl+Shift+E)" onclick={() => toggleDock(false)}><Icon name="x" size={16} /></button>
   </header>
   <div class="panel" id="dk-panel" role="tabpanel" aria-labelledby="dk-{dock.tab}">
     {#if !TABS.length}
-      <p class="empty">Request rules, network conditions and cookie tools are switched off. <button class="btn" onclick={() => openSettings("Developer")}>Developer settings</button></p>
+      <p class="empty">The tools of the dock are switched off. <button class="btn" onclick={() => openSettings("Developer")}>Developer settings</button></p>
     {:else if !tab}
       <p class="empty">Open a tab to inspect it.</p>
     {:else if dock.tab === "intercept"}{#key tab.id}<InterceptPanel {tab} />{/key}
     {:else if dock.tab === "rules"}<RulesPanel {tab} />
     {:else if dock.tab === "conditions"}<ConditionsPanel {tab} />
+    {:else if dock.tab === "scripts"}<ScriptsPanel {tab} />
+    {:else if dock.tab === "check"}{#key tab.id}<CheckPanel {tab} />{/key}
+    {:else if dock.tab === "servers"}<ServersPanel />
+    {:else if dock.tab === "agents"}<AgentsPanel />
+    {:else if dock.tab === "ask"}{#key tab.id}<AskPanel {tab} />{/key}
+    {:else if dock.tab === "moment"}{#key tab.id}<MomentPanel {tab} />{/key}
+    {:else if dock.tab === "points"}<PointsPanel {tab} />
     {:else}<CookiesPanel {tab} />{/if}
   </div>
 </section>
@@ -83,12 +101,14 @@
   .right .grip { top: 0; bottom: 0; left: -3px; width: 6px; cursor: ew-resize; }
   .grip:hover, .grip:focus-visible { background: var(--accent-soft); box-shadow: none; }
   header { display: flex; align-items: center; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--border); flex: none; }
-  .tabs { display: flex; gap: 2px; }
+  .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 36px; align-items: center; }
+  .dock.right .tabs button { padding: 0 7px; } .tabs button { flex: none; } header > :global(.btn), header > :global(.icon-btn) { flex: none; }
+  .dock.right header > :global(.btn) { padding: 0 8px; }
   .tabs button { position: relative; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; transition: background var(--dur), color var(--dur); }
   .tabs button:hover { background: var(--surface-2); color: var(--text); }
   .tabs button.on { color: var(--text); background: var(--surface-2); }
   .tabs button.on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -4px; height: 2px; border-radius: 2px; background: var(--accent); }
-  .cd { display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 2px; border-radius: 50%; background: var(--warn); }
+  .cd { display: inline-block; width: 5px; height: 5px; margin-left: 5px; vertical-align: 2px; border-radius: 50%; background: var(--warn); } .cd.rec { background: var(--danger); }
   .n { margin-left: 6px; padding: 0 6px; border-radius: var(--r-full); background: var(--warn); color: var(--bg); font-size: 11px; font-weight: 600; line-height: 16px; display: inline-block; } .n.zero { background: var(--accent-soft); color: var(--accent); }
   .sp { flex: 1; }
   .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }

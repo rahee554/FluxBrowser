@@ -1,11 +1,13 @@
 // In-memory stand-in for the Rust backend, used only when window.ipc is missing (vite dev in a browser).
-import type { Cmd, Download, EmuReq, Emulation, State, Tab } from "./types";
+import type { Cmd, Download, EmuReq, Emulation, Session, State, Tab } from "./types";
 import { EMU_PRESETS } from "./emu";
 import { mockNet, MOCK_RULES } from "./mock.net";
 
 /** `?dev` in the address starts the mock in Developer Mode. */
 const DEV = new URLSearchParams(location.search).has("dev");
 const now = Date.now();
+let LOGINS: import("./types").Login[] = [["https://github.com", "mira@example.com"], ["https://www.example-shop.com", "mira.k"], ["https://mail.example.com", "mira@example.com"], ["https://forum.rust.example", "crab_fan"], ["https://bank.example.org", "88012345"], ["https://news.example.net", "mira"], ["https://travel.example.com", "mira@example.com"]].map(([origin, username], i) => ({ id: `l${i}`, scope: "", origin, username, created: Date.now(), changed: Date.now(), used: 0, never: false }));
+LOGINS.push({ id: "ln", scope: "", origin: "https://kiosk.example.com", username: "", created: 0, changed: 0, used: 0, never: true });
 let n = 0;
 const id = (p: string) => `${p}-${++n}`;
 
@@ -48,7 +50,7 @@ const st: State = {
     theme: "system", tab_mode: "normal", default_session_mode: "shared", developer_mode: DEV, startup: "restore", page_background: "theme", accent: "default", glass: true, new_tab: { search: true, clock: false, bookmarks: true, visited: true, recent: false, dim: 30 }, perf_mode: "balanced", https_upgrade: true,
     max_live_webviews: 8, suspend_after_min: 15, dot_size: 8, group_line_px: 2,
     search_url: "https://duckduckgo.com/?q={q}",
-    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, request_rules: true, agent_control: false, debug_port: false },
+    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, agent_control: false, debug_port: false },
     cache: { smart_clean: true, keep_minutes: 30, max_mb: 512, trim_cachestorage: false },
     memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, ram_cap_mb: null, never_freeze: ["mail.example.com"] },
     shields: {
@@ -62,7 +64,7 @@ const st: State = {
         { id: "easylist-cookie", enabled: false, name: "EasyList Cookie", rules: 0, last_updated: null },
       ],
     },
-    privacy: { block_3p_cookies: false, tracking_strict: true, https_upgrade: true, strip_params: true, webrtc_protect: false, gpc: true, password_save: true },
+    privacy: { block_3p_cookies: false, tracking_strict: true, https_upgrade: true, strip_params: true, webrtc_protect: false, gpc: true, password_save: true, password_manager: true },
   },
   shield_stats: { total_blocked: 1284, per_tab: {} },
   shield_sites_disabled: [],
@@ -94,7 +96,9 @@ let files: Download[] = [
   { id: 1, kind: "file", name: "invoice-2026.pdf", host: "mail.example.com", received: 212e3, total: 212e3, state: "completed", at: now - 6e5 },
 ];
 const pushFiles = () => window.__flux?.receive({ type: "downloads", items: structuredClone(files) });
-const push = () => queueMicrotask(() => window.__flux?.receive({ type: "state", state: structuredClone(st) }));
+const push = () => queueMicrotask(() => window.__flux?.receive({ type: "state", state: masked() }));
+let aiPaused = false, rec = false, asks: import("./types").AskItem[] = [], points: import("./types").SavePoint[] = [];
+const tell = (m: import("./types").Msg) => void setTimeout(() => window.__flux?.receive(structuredClone(m)), 60);
 const say = (text: string, level: "info" | "error" = "info") => window.__flux?.receive({ type: "toast", level, text });
 const find = (i: string) => st.tabs.find((t) => t.id === i);
 const hostOf = (u: string) => { try { return new URL(u).host; } catch { return u; } };
@@ -152,10 +156,101 @@ function sample() {
   push();
 }
 
+// ---- profiles: the lock is in Rust; here it only hides the tabs the same way.
+let pin = "1234";
+const secret = () => st.sessions.find((s) => s.space?.secret);
+const answer = (error?: string) => setTimeout(() => { window.__flux?.receive({ type: "profile_result", ok: !error, error }); push(); }, 250);
+const isSecret = (t: Tab) => { const s = secret(); return !!s && (t.session_id === s.id || t.workspace_id === s.space!.workspace_id); };
+function masked(): State {
+  const c = structuredClone(st), s = secret();
+  if (s?.space?.secret?.locked) c.tabs = c.tabs.map((t) => (isSecret(t) ? { ...t, url: "", title: "Locked tab", custom_title: null, favicon: null, state: "unloaded", thumb: undefined, locked: true } : t));
+  return c;
+}
+function goto(ws: string) {
+  st.active_workspace_id = ws;
+  const t = st.tabs.filter((x) => x.workspace_id === ws).sort((a, b) => b.last_active_at - a.last_active_at)[0];
+  if (t) activate(t.id); else open("about:blank", st.sessions.find((s) => s.space?.workspace_id === ws)?.id ?? "s1");
+}
+function lock() { const s = secret(); if (!s) return; s.space!.secret!.locked = true; if (st.active_workspace_id === s.space!.workspace_id) goto("w1"); }
+function addProfile(name: string, color: string | null, user_agent: string | null, ua_fixed: boolean, notify: boolean, sec: { notify_locked: boolean; lock_after_min: number } | null, avatar: string | null = null): Session {
+  const w = id("w"), s: Session = { ...sess(id("s"), name, color), user_agent, space: { workspace_id: w, ua_fixed, notify, avatar, secret: sec && { ...sec, disabled: false, locked: false } } };
+  st.workspaces.push({ id: w, name }); st.sessions.push(s);
+  return s;
+}
+
 export function mockHandle(c: Cmd): void {
   if (DEV && mockNet(c, { st, find, push, say, hostOf })) return;
   const sid = () => st.tabs.find((t) => t.id === st.active_tab_id)?.session_id ?? st.sessions[0].id;
   switch (c.cmd) {
+    case "profile_create": {
+      if (st.sessions.some((s) => s.space && s.name.toLowerCase() === c.name.toLowerCase())) return void answer("There is a profile with this name already");
+      if (c.secret) pin = c.secret.password;
+      goto(addProfile(c.name, c.color, c.user_agent, c.ua_fixed, c.notify, c.secret, c.avatar).space!.workspace_id);
+      return void answer();
+    }
+    case "profile_update": {
+      const s = st.sessions.find((x) => x.id === c.id), p = s?.space; if (!s || !p) return void answer("Unknown profile");
+      Object.assign(s, { ...(c.name && { name: c.name }), ...(c.color && { color: c.color }), ...(c.user_agent !== undefined && { user_agent: c.user_agent }) });
+      Object.assign(p, { ...(c.notify !== undefined && { notify: c.notify }), ...(c.avatar !== undefined && { avatar: c.avatar || null }), ua_fixed: p.ua_fixed || !!c.ua_fixed });
+      if (p.secret) Object.assign(p.secret, { ...(c.notify_locked !== undefined && { notify_locked: c.notify_locked }), ...(c.lock_after_min !== undefined && { lock_after_min: c.lock_after_min }) });
+      return void answer();
+    }
+    case "profile_switch": goto(st.sessions.find((s) => s.id === c.id)?.space?.workspace_id ?? "w1"); break;
+    case "tabs_to_main": {
+      for (const i of c.ids) { const t = find(i); if (t) { t.workspace_id = c.main ? "w1" : st.sessions.find((s) => s.id === t.session_id)?.space?.workspace_id ?? "w1"; t.group_id = null; } }
+      if (c.main) activate(c.ids[c.ids.length - 1]); else goto(st.active_workspace_id);
+      break;
+    }
+    case "profile_lock": lock(); break;
+    case "local_servers": return void tell({ type: "local_servers", items: [{ port: 3000, process: "node.exe", pid: 4120, open: false }, { port: 5173, process: "node.exe", pid: 9932, open: false }, { port: 8000, process: "php.exe", pid: 7010, open: true }, { port: 5432, process: "postgres.exe", pid: 3300, open: false }, { port: 49670, process: "lsass.exe", pid: 900, open: true }] });
+    case "agents_list": return void tell({ type: "agents", items: [
+      { id: "a", name: "Claude Code", since: Date.now() - 6e5, last: Date.now() - 900, doing: "click", count: 214, paused: aiPaused, active: !aiPaused, tabs: st.tabs.slice(0, 2).map((t, i) => ({ id: t.id, title: t.title, url: t.url, favicon: null, hidden: i === 1, state: null })) },
+      { id: "b", name: "Codex", since: Date.now() - 9e5, last: Date.now() - 95e3, doing: "snapshot", count: 31, paused: false, active: false, tabs: [] }],
+      log: [{ at: Date.now() - 900, agent: "Claude Code", cmd: "click", tab_id: st.tabs[0]?.id, error: null, title: "Shop" }, { at: Date.now() - 4e3, agent: "Claude Code", cmd: "navigate", tab_id: null, error: "bank.example is not a site agents may use here. Only the user can add it: Flux, Settings > Developer > Agent rules", title: null }, { at: Date.now() - 95e3, agent: "Codex", cmd: "snapshot", tab_id: null, error: null, title: "Docs" }] });
+    case "agent_stop": aiPaused = c.paused; return;
+    case "agent_answer": case "agent_show": case "ask_pick_end": return;
+    case "ask_pick": return void setTimeout(() => tell({ type: "ask_picked", tab_id: c.id, picked: { what: 'button.primary "Add to basket"', source: "src/lib/Basket.svelte:42", selector: "main > button", picture: null } }), 600);
+    case "ask_send": asks.unshift({ id: asks.length + 1, tab_id: st.active_tab_id ?? "", url: "https://shop.example/", title: "Shop", note: c.note, what: 'button.primary "Add to basket"', source: "src/lib/Basket.svelte:42", state: "waiting", by: "", reply: "", at: Date.now() }); return void tell({ type: "asks", items: asks });
+    case "ask_delete": asks = asks.filter((x) => x.id !== c.ask); return void tell({ type: "asks", items: asks });
+    case "asks_list": return void tell({ type: "asks", items: asks });
+    case "moment_rec": rec = c.on; // falls through
+    case "moment_get": { const n = Date.now(); return void tell({ type: "moment", tab_id: c.id, on: rec, now: n, frames: [], events: rec ? [{ at: n - 9200, kind: "click", text: 'button#save "Save"' }, { at: n - 9150, kind: "failed", text: "POST https://shop.example/api/save → 500, 84 ms" }, { at: n - 9060, kind: "error", text: "TypeError: Cannot read properties of undefined (reading 'id')" }, { at: n - 3100, kind: "typed", text: 'input[text] "Name"' }] : [] }); }
+    case "page_speed": return void tell({ type: "page_speed", tab_id: c.id, error: null, result: { url: "https://shop.example/", facts: [{ label: "Server answered", value: "920 ms", level: "warn" }, { label: "Largest content", value: "4.2 s", level: "bad" }, { label: "Layout shift", value: "0.02", level: "good" }], items: [{ what: "Scripts keep the page from reacting", cost: "1.8 s", fix: "Split long work, do it later, or move it to a worker.", at: ["https://shop.example/app.js in render (1.8 s)"] }, { what: "Large files", cost: "2.1 MB", fix: "Send smaller pictures (WebP, AVIF), and split large scripts.", at: ["https://shop.example/hero.jpg (2.1 MB)"] }] } });
+    case "page_compare": return void tell({ type: "page_compare", tab_id: c.id, error: null, result: c.action === "before" ? { text: "" } : { text: "", changed: true, percent: 3.4, regions: [{ x: 0, y: 40, w: 1200, h: 64, what: 'div#banner "New banner"' }], better: ["Fields without a label: 3 → 1"], worse: ["New error: broken by the change"], picture: null, before_at: Date.now() - 6e4 } });
+    case "point_save": points.unshift({ id: points.length + 1, name: c.name ?? "shop.example", url: "https://shop.example/basket", at: Date.now(), cookies: 4, stored: 7 }); return void tell({ type: "save_points", items: points });
+    case "point_delete": points = points.filter((x) => x.id !== c.point); return void tell({ type: "save_points", items: points });
+    case "points_list": return void tell({ type: "save_points", items: points });
+    case "point_restore": say("The site is back as it was"); return;
+    case "snippet_run": return void tell({ type: "snippet_result", tab_id: c.id, ok: !c.code.includes("throw"), value: c.code.includes("throw") ? "Error: test\n    at <anonymous>:1:7" : '{\n  "links": 42,\n  "images": 7\n}', logs: [{ level: "log", text: "looking at 42 links" }, { level: "warn", text: "3 of them have no text" }], ms: 12.4 });
+    case "page_check": return void tell({ type: "page_check", tab_id: c.id, url: find(c.id)?.url ?? "", facts: [{ label: "First content", value: "0.6 s", level: "good" }, { label: "Largest content", value: "2.9 s", level: "warn" }, { label: "Layout shift", value: "0.02", level: "good" }, { label: "Loaded", value: "1.8 MB, 64 requests", level: "info" }, { label: "Elements", value: "2,140", level: "warn" }],
+      items: [{ group: "access", level: "bad", text: "Pictures without a description", help: "Add alt text, or alt=\"\" when the picture is only decoration.", at: [0, 1, 2], count: 3 }, { group: "access", level: "bad", text: "Fields without a label", help: "Connect a <label> to the field, or give it an aria-label.", at: [3], count: 1 }, { group: "page", level: "warn", text: "No description for search engines", help: "Add <meta name=\"description\">.", at: [], count: 1 }, { group: "speed", level: "warn", text: "Pictures much larger than shown", help: "Send a smaller file, or use srcset.", at: [4, 5], count: 2 }] });
+    case "page_check_show": return;
+    case "site_reset": say("The site starts afresh. You are signed out of it."); return;
+    case "logins_list": return void tell({ type: "logins", items: LOGINS });
+    case "login_reveal": return void tell(c.sure ? { type: "login_revealed", login_id: c.login_id, password: "correct-horse-7" } : { type: "login_result", op: c.cmd, ok: false, need: "sure" });
+    case "login_copy": case "logins_export": return void tell({ type: "login_result", op: c.cmd, ok: true });
+    case "logins_import": return void tell({ type: "login_result", op: c.cmd, ok: true, added: 12, updated: 2, skipped: 1 });
+    case "login_delete": LOGINS = LOGINS.filter((x) => x.id !== c.login_id); return void tell({ type: "logins", items: LOGINS });
+    case "login_put": {
+      const at = LOGINS.find((x) => x.id === c.login_id);
+      if (at) at.username = c.username; else LOGINS = [...LOGINS, { id: id("l"), scope: c.scope, origin: new URL(c.url).origin, username: c.username, created: now, changed: now, used: 0, never: false }];
+      tell({ type: "logins", items: LOGINS }); return void tell({ type: "login_result", op: c.cmd, ok: true });
+    }
+    case "login_save": return void tell({ type: "login_ask", ask: null, tab_id: "", origin: "", username: "", update: false });
+    case "login_fill": return void tell({ type: "login_offer", tab_id: c.tab_id, rect: { x: 0, y: 0, w: 0, h: 0 }, insecure: false, items: [] });
+    case "profile_unlock": {
+      const s = secret(); if (!s || c.password !== pin) return void answer("Wrong PIN or password");
+      Object.assign(s.space!.secret!, { locked: false, disabled: false });
+      if (c.open) goto(s.space!.workspace_id); else if (st.active_tab_id) activate(st.active_tab_id);
+      return void answer();
+    }
+    case "profile_disable": {
+      if (c.password !== pin) return void answer("Wrong PIN or password");
+      lock(); const s = secret(); if (s) { s.space!.secret!.disabled = true; for (const t of st.tabs) if (t.session_id === s.id) t.workspace_id = s.space!.workspace_id; }
+      if (!st.tabs.some((t) => t.id === st.active_tab_id && t.workspace_id === st.active_workspace_id)) goto("w1");
+      return void answer();
+    }
+    case "profile_password": if (c.old !== pin) return void answer("Wrong PIN or password"); pin = c.new; return void answer();
     case "ready": pushFiles(); break;
     case "window": if (c.action === "toggle_maximize") st.window = { maximized: !st.window?.maximized, focused: true }; else break; push(); return;
     case "layout": case "cutout": case "focus_page": case "find_stop": console.debug("[mock ipc]", c); return;
@@ -163,7 +258,8 @@ export function mockHandle(c: Cmd): void {
       let s = c.session_id;
       if (c.mode === "isolated" || (!s && c.mode !== "shared")) {
         s = id("s"); st.sessions.push(sess(s, `Session ${st.sessions.length + 1}`, ["#5b8def", "#2fa8a0", "#e5654f"][n % 3]));
-      } else if (c.mode === "temporary") { s = id("s"); st.sessions.push(sess(s, "Temporary", null, true)); }
+      } else if (st.sessions.some((x) => x.space?.workspace_id === st.active_workspace_id)) s = st.sessions.find((x) => x.space?.workspace_id === st.active_workspace_id)!.id;
+      else if (c.mode === "temporary") { s = id("s"); st.sessions.push(sess(s, "Temporary", null, true)); }
       else if (!s) s = sid();
       open(c.url ? norm(c.url) : "about:blank", s!, c.group_id ?? null);
       break;
@@ -191,6 +287,7 @@ export function mockHandle(c: Cmd): void {
     case "suspend_tabs": for (const i of c.ids) { const t = find(i); if (t && t.id !== st.active_tab_id) t.state = "suspended"; } break;
     case "wake_tabs": for (const i of c.ids) { const t = find(i); if (t && ["suspended", "frozen", "trimmed"].includes(t.state)) t.state = "background"; } break;
     case "reload_tabs": break;
+    case "icon_tabs": for (const i of c.ids) { const t = find(i); if (t) t.icon_only = c.icon_only; } break;
     case "pin_tabs": for (const i of c.ids) { const t = find(i); if (t) t.pinned = c.pinned; } break;
     case "rename_tab": { const t = find(c.id); if (t) t.custom_title = c.title; break; }
     case "assign_group": for (const i of c.ids) { const t = find(i); if (t) t.group_id = c.group_id; } break;

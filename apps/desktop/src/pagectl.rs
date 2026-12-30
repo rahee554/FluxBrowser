@@ -22,6 +22,8 @@ pub type Info<'a> = &'a dyn Fn() -> Result<Value, String>;
 pub struct Page<'a> {
     pub call: Call<'a>,
     pub info: Info<'a>,
+    /// The load that was asked for has begun, or is over already.
+    pub began: bool,
 }
 
 const SNAPSHOT_MAX: usize = 16_000;
@@ -397,6 +399,59 @@ pub fn click(p: Page, r: &str, o: &ClickOpts) -> Result<String, String> {
     let what = locate::describe(p, &e);
     click_at(p, at, o)?;
     Ok(format!("clicked {what} [ref={}]", e.name()))
+}
+
+/// What the user is told about an element before it is pressed (app/guard.rs).
+pub fn name_of(p: Page, r: &str) -> Result<String, String> {
+    let (e, _) = ready(p, r, &locate::VISIBLE, false, WAIT)?;
+    let own = locate::describe(p, &e);
+    // An icon or a line of text inside the button.
+    let outer = locate::js(
+        p,
+        &e,
+        &format!("function(){{return ({PRESSED})(this)}}"),
+        &[],
+    )?;
+    let outer = outer.as_str().unwrap_or("");
+    Ok(match outer.is_empty() || own.contains(outer) {
+        true => own,
+        false => format!("{own} in \"{outer}\""),
+    })
+}
+
+/// The text of the button or link around an element.
+const PRESSED: &str = r#"e=>{const b=e&&e.closest&&e.closest('button,a,summary,label,input,[role=button],[role=link],[role=menuitem]');
+if(!b)return '';return (b.getAttribute('aria-label')||b.innerText||b.value||b.title||'').trim().replace(/\s+/g,' ').slice(0,80)}"#;
+
+/// What is pressed at a point of the page.
+pub fn name_at(p: Page, x: f64, y: f64) -> Result<String, String> {
+    if !(x.is_finite() && y.is_finite()) {
+        return Err("x and y must be numbers".into());
+    }
+    let js = format!("(()=>{{let e=document.elementFromPoint({x},{y});while(e&&e.shadowRoot){{const i=e.shadowRoot.elementFromPoint({x},{y});if(!i||i===e)break;e=i}}return ({PRESSED})(e)}})()");
+    let v = eval_value(p, &js)?;
+    Ok(format!("\"{}\"", v.as_str().unwrap_or("")))
+}
+
+/// The button that Enter presses in the form of `r`, or of the focused field.
+pub fn name_of_submit(p: Page, r: Option<&str>) -> Result<String, String> {
+    let f = format!(
+        r#"e=>{{const f=e&&(e.form||(e.closest&&e.closest('form')));
+if(e&&e.matches&&e.matches('button,summary,a[href],[role=button],[role=menuitem],input[type=button],input[type=submit],input[type=image],input[type=reset]'))return ({PRESSED})(e);
+const b=f&&[...f.elements].find(b=>b.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]'));
+return ({PRESSED})(b||e)}}"#
+    );
+    let v = match r {
+        Some(r) => {
+            let (e, _) = ready(p, r, &locate::ATTACHED, false, WAIT)?;
+            locate::js(p, &e, &format!("function(){{return ({f})(this)}}"), &[])?
+        }
+        None => eval_value(
+            p,
+            &format!("(()=>{{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;return ({f})(e)}})()"),
+        )?,
+    };
+    Ok(format!("\"{}\"", v.as_str().unwrap_or("")))
 }
 
 pub fn hover(p: Page, r: &str) -> Result<String, String> {
@@ -952,12 +1007,12 @@ pub fn find_text(p: Page, needle: &str) -> Result<String, String> {
 }
 
 /// Run a script with `el` = the element (`el.value`, or a function `el => ...`).
-pub fn eval_on(p: Page, r: &str, script: &str) -> Result<Value, String> {
+pub fn eval_on(p: Page, r: &str, script: &str, args: Option<&Value>) -> Result<Value, String> {
     let (e, _) = ready(p, r, &locate::ATTACHED, false, WAIT)?;
     let f = format!(
-        "async function(){{const el=this;const f=({script});return typeof f==='function'?await f(el):f}}"
+        "async function(args){{const el=this;const f=({script});return typeof f==='function'?await f(el,args):f}}"
     );
-    locate::js(p, &e, &f, &[])
+    locate::run(p, &e, &f, args.unwrap_or(&Value::Null))
 }
 
 /// Pretend to be another place, time zone, language or colour scheme. `reset` undoes all of it.
@@ -1054,7 +1109,9 @@ pub fn emulate(p: Page, o: &Emulate) -> Result<String, String> {
 /// quickly, as most waits are short.
 fn poll(wait: Duration, check: impl Fn() -> Result<Option<String>, String>) -> Result<(), String> {
     let end = Instant::now() + wait;
-    let mut pause = [20u64, 30, 50, 50, 50, 50, 100, 100].into_iter();
+    // About a tenth of the time so far: a look costs less than 1 ms, waiting too long costs every step of a test.
+    let from = Instant::now();
+    let pause = || (from.elapsed().as_millis() as u64 / 10).clamp(4, 150);
     loop {
         let why = match check() {
             Ok(None) => return Ok(()),
@@ -1068,7 +1125,7 @@ fn poll(wait: Duration, check: impl Fn() -> Result<Option<String>, String>) -> R
                 wait.as_secs_f64()
             ));
         }
-        std::thread::sleep(Duration::from_millis(pause.next().unwrap_or(150)));
+        std::thread::sleep(Duration::from_millis(pause()));
     }
 }
 
@@ -1077,7 +1134,7 @@ pub fn wait_load(p: Page, timeout_ms: Option<u64>, quick: bool) -> Result<String
     let wait = Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(100, 60_000));
     // A navigation that was just asked for may not have begun: "not loading" counts once loading was seen, or
     // when it has held for a moment.
-    let began = std::cell::Cell::new(false);
+    let began = std::cell::Cell::new(p.began);
     let calm = Duration::from_millis(if quick { 60 } else { 150 });
     let since = Instant::now();
     let done = poll(wait, || {
@@ -1086,6 +1143,9 @@ pub fn wait_load(p: Page, timeout_ms: Option<u64>, quick: bool) -> Result<String
         if let Some(d) = i["dialog"].as_str() {
             return Err(d.into());
         }
+        if i["began"] == true {
+            began.set(true);
+        }
         if i["loading"] == true || i["booting"] == true {
             began.set(true);
             return Ok(Some("still loading".into()));
@@ -1093,8 +1153,10 @@ pub fn wait_load(p: Page, timeout_ms: Option<u64>, quick: bool) -> Result<String
         Ok((!began.get() && since.elapsed() < calm).then(|| "not started".into()))
     });
     let mut i = (p.info)()?;
-    // The engine's error page is there a moment before the browser says what went wrong.
+    // The engine's error page is there a moment before the browser says what went wrong. Not after a load that was seen
+    // to end: its error is sent together with that end. Asking a page that has just come can take 100 ms.
     if done.is_ok()
+        && !began.get()
         && i["error"].is_null()
         && eval_value(p, "location.protocol")? == "chrome-error:"
     {
@@ -1106,11 +1168,15 @@ pub fn wait_load(p: Page, timeout_ms: Option<u64>, quick: bool) -> Result<String
             i["error"] = json!("failed");
         }
     }
-    let at = format!(
+    let mut at = format!(
         "{} <{}>",
         i["title"].as_str().unwrap_or(""),
         i["url"].as_str().unwrap_or("")
     );
+    if let Some(host) = i["kept"].as_str() {
+        at +=
+            &format!("\nFlux did not let the tab go on to {host}: not a site agents may use here");
+    }
     match (done, i["error"].as_str()) {
         (Err(e), _) if locate::fatal(&e) => Err(e),
         (Err(_), _) => Ok(format!("still loading: {at}")),
@@ -1302,6 +1368,7 @@ mod tests {
         Page {
             call,
             info: &no_info,
+            began: false,
         }
     }
     /// Answers for one ordinary element at (10,20)-(30,40); `on` handles callFunctionOn by function text.
@@ -1357,6 +1424,7 @@ mod tests {
         let p = Page {
             call: &call,
             info: &info,
+            began: false,
         };
         assert_eq!(snapshot(p, None, false, None).unwrap(), "page: T <https://a/>\n- RootWebArea \"Fixture\" [ref=e1]\n  - heading \"Hello\" [ref=e11]\n  - button \"Go now\" [ref=e12] focused\n  - textbox \"Email\" [ref=e13] value=\"a@b.c\"\n  - checkbox \"Agree\" [ref=e14] checked=mixed\n  - Iframe \"pay\" [ref=e15]\n    - button \"Pay\" [ref=f2e7]\n");
     }
@@ -1563,6 +1631,7 @@ mod tests {
         let p = Page {
             call: &call,
             info: &info,
+            began: false,
         };
         let r = press_key(p, "Enter", Some("f2e12"));
         (r, log.into_inner())
@@ -1593,6 +1662,7 @@ mod tests {
         let p = Page {
             call: &none,
             info: &info,
+            began: false,
         };
         let from = Instant::now();
         assert_eq!(wait_load(p, None, false).unwrap_err(), why);
@@ -1606,6 +1676,7 @@ mod tests {
         let p = Page {
             call: &call,
             info: &info,
+            began: false,
         };
         let e = click(p, "e12", &ClickOpts::default()).unwrap_err();
         assert!(e.starts_with("ref e12 is stale"), "{e}");

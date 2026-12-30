@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS  Run Flux: debug build of flux.exe plus the UI watcher. Reload the chrome UI after a rebuild.
 .PARAMETER Debug       Verbose app log (RUST_LOG=debug instead of info).
-.PARAMETER Automation  Start with Developer Mode and agent control on (FLUX_AUTOMATION=1), in a profile of its own:
+.PARAMETER Automation  Start with Developer Mode and AI Agent Control on (FLUX_AUTOMATION=1), in a profile of its own:
                        -DataDir, or target\agent-profile.
 .PARAMETER DataDir     Set FLUX_DATA_DIR (separate profile/data location).
 .PARAMETER Fixtures    Also start fixture-server on 127.0.0.1:8787.

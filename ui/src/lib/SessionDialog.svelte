@@ -49,7 +49,7 @@
       <div class="lbl">Shields
         <div class="seg" role="radiogroup" aria-label="Shields override" use:radios>
           {#each [["default", "Follow global"], ["on", "Always on"], ["off", "Always off"]] as [v, l]}
-            <button role="radio" aria-checked={shields === v} class:on={shields === v} onclick={() => (shields = v as typeof shields)}>{l}</button>
+            <button role="radio" aria-checked={shields === v} onclick={() => (shields = v as typeof shields)}>{l}</button>
           {/each}
         </div>
       </div>
@@ -76,9 +76,7 @@
   .bad { color: var(--danger); }
   .acts { display: flex; justify-content: flex-end; gap: 8px; }
   .lbl { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
-  .seg { display: flex; padding: 2px; gap: 2px; border-radius: var(--radius-sm); background: var(--surface-2); }
-  .seg button { flex: 1; height: 26px; border-radius: 4px; font-size: 12px; color: var(--text-muted); }
-  .seg button.on { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+  .seg button { flex: 1; }
   .sw { display: flex; gap: 8px; }
   .s { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; background-clip: padding-box; }
   .s.sel { box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--text); }

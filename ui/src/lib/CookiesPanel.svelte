@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Cookie, Tab } from "./types";
   import { net } from "./dock.net.svelte";
-  import { send } from "./ipc.svelte";
+  import { copyText, send } from "./ipc.svelte";
+  import { exportCookies, importCookies } from "./sessionio";
+  import { menuAt, toast } from "./ui.svelte";
   import Icon from "./Icon.svelte";
 
   let { tab }: { tab: Tab } = $props();
@@ -31,6 +33,15 @@
     send({ cmd: "cookie_set", session_id: tab.session_id, cookie: c });
     edit = null; refresh();
   }
+  // The form other cookie tools use, so the text can go straight into one of them.
+  const asJson = () => JSON.stringify(rows.map((c) => ({ domain: c.domain, hostOnly: !c.domain.startsWith("."), httpOnly: c.http_only, name: c.name, path: c.path,
+    sameSite: ({ Strict: "strict", Lax: "lax", None: "no_restriction" } as Record<string, string>)[c.same_site ?? ""] ?? "unspecified", secure: c.secure, session: c.expires == null, value: c.value, ...(c.expires == null ? {} : { expirationDate: c.expires }) })), null, 2);
+  const take = (e: MouseEvent & { currentTarget: Element }) => menuAt(e.currentTarget, [
+    { label: "Export as JSON…", icon: "download", run: () => exportCookies(tab.session_id, "json") },
+    { label: "Export as cookies.txt…", run: () => exportCookies(tab.session_id, "netscape") },
+    { sep: true },
+    { label: q ? "Copy the filtered list as JSON" : "Copy the list as JSON", icon: "copy", disabled: !rows.length, run: () => { if (copyText(asJson())) toast("Copied. The text contains your sign-ins: keep it private."); } },
+  ]);
   const toLocal = (s: number | null) => s == null ? "" : new Date(s * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 </script>
 
@@ -59,7 +70,9 @@
     <input class="field filter" type="search" placeholder="Filter cookies" aria-label="Filter cookies" bind:value={q} />
     <button class="icon-btn" aria-label="Refresh" title="Refresh" onclick={refresh}><Icon name="reload" size={15} /></button>
     <span class="sp"></span>
-    <span class="hint">Session cookies, values hidden until revealed</span>
+    <span class="hint">Values are hidden until you reveal them</span>
+    <button class="btn" title="From a JSON file or a cookies.txt file" onclick={() => importCookies(tab.session_id)}><Icon name="upload" size={13} /> Import</button>
+    <button class="btn" aria-haspopup="menu" disabled={!list.length} onclick={take}><Icon name="download" size={13} /> Export</button>
     <button class="btn primary" onclick={add}><Icon name="plus" size={13} /> Add</button>
   </div>
   <div class="tbl" role="table" aria-label="Cookies" aria-rowcount={rows.length}>
@@ -88,7 +101,7 @@
 
 <style>
   .bar { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border); flex: none; }
-  .filter { width: 200px; height: 24px; } .sp { flex: 1; } .hint { font-size: 11px; color: var(--text-faint); }
+  .filter { width: 200px; height: 24px; } .sp { flex: 1; } .hint { font-size: 11px; color: var(--text-faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .btn { flex: none; }
   .tbl { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 12px; }
   .scroll { flex: 1; overflow: auto; }
   .row { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(120px, 1.4fr) minmax(90px, 1fr) 50px 130px minmax(90px, 1fr) 58px; gap: 10px; align-items: center; padding: 0 10px; height: 28px; border-bottom: 1px solid var(--border); }

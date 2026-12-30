@@ -5,7 +5,7 @@ use super::*;
 use crate::net::{self, Headers};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// More than this do not wait: they pass.
 const MAX_HELD: usize = 200;
@@ -45,6 +45,14 @@ pub enum InterceptReq {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Send one of the log again, changed or not, as the page would. Its answer comes back.
+    Resend {
+        request_id: String,
+        #[serde(default)]
+        edit: Edit,
+    },
+    /// Forget the log.
+    Clear {},
     /// Answer in place of the server.
     Respond {
         request_id: String,
@@ -61,7 +69,7 @@ fn ok_status() -> u16 {
     200
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Edit {
     pub url: Option<String>,
@@ -69,6 +77,16 @@ pub struct Edit {
     pub headers: Option<Headers>,
     pub body: Option<String>,
     pub status: Option<u16>,
+}
+
+impl Edit {
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none()
+            && self.method.is_none()
+            && self.headers.is_none()
+            && self.body.is_none()
+            && self.status.is_none()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -86,15 +104,38 @@ struct Held {
     method: String,
     rtype: String,
     headers: Headers,
+    /// Headers of the request, also when the answer is what waits.
+    sent: Headers,
+    /// The engine's id of the whole request: the same for the request and its answer.
+    nid: String,
     /// Body of the request.
     post: Option<String>,
     /// Some = the answer of the server is what waits.
     status: Option<u16>,
+    /// Origin of the page that was open.
+    page: Option<String>,
     since: i64,
 }
 
+/// A request that no longer waits, kept in memory to look at, send again or make a rule of.
+#[derive(Debug, Clone)]
+struct Past {
+    id: String,
+    h: Held,
+    /// "passed", "changed", "answered" or "dropped".
+    outcome: &'static str,
+}
+
+/// So many of them per tab.
+const MAX_PAST: usize = 100;
+
 #[derive(Default)]
 pub struct Intercepts {
+    /// Newest first.
+    past: HashMap<String, VecDeque<Past>>,
+    next: u64,
+    /// Sent again from the log (tab, address, the engine's id once it was seen): these do not stop, nor where they lead.
+    skip: Vec<(String, String, String)>,
     watch: HashMap<String, Watch>,
     held: HashMap<String, Vec<Held>>,
     /// A thread sleeps until the first of `late` is due.
@@ -131,6 +172,39 @@ impl Intercepts {
     pub fn retain(&mut self, alive: impl Fn(&str) -> bool) {
         self.watch.retain(|t, _| alive(t));
         self.held.retain(|t, _| alive(t));
+        self.past.retain(|t, _| alive(t));
+    }
+
+    /// The request and its answer are one entry.
+    fn remember(&mut self, tab: &str, mut h: Held, outcome: &'static str) {
+        let l = self.past.entry(tab.to_string()).or_default();
+        let mut outcome = outcome;
+        if let Some(i) = l
+            .iter()
+            .position(|p| !h.nid.is_empty() && p.h.nid == h.nid && p.h.url == h.url)
+        {
+            if let Some(p) = l.remove(i).filter(|_| outcome == "passed") {
+                outcome = p.outcome;
+            }
+        }
+        self.next += 1;
+        // Only what a request needs to be sent again.
+        h.headers.clear();
+        l.push_front(Past {
+            id: format!("p{}", self.next),
+            h,
+            outcome,
+        });
+        l.truncate(MAX_PAST);
+    }
+
+    /// Forget what was seen in this tab.
+    pub fn forget(&mut self, tab: &str) {
+        self.past.remove(tab);
+    }
+
+    pub fn forget_all(&mut self) {
+        self.past.clear();
     }
 
     /// What agents stopped too long ago (tab, request), and in how many ms the next one is due.
@@ -159,6 +233,10 @@ impl Intercepts {
     }
 
     /// How many wait in this tab; None = the interceptor is off there.
+    pub fn watches(&self, tab: &str) -> bool {
+        self.watch.contains_key(tab)
+    }
+
     pub fn count(&self, tab: &str) -> Option<u32> {
         let n = self.held.get(tab).map_or(0, Vec::len) as u32;
         self.watch.contains_key(tab).then_some(n)
@@ -168,6 +246,21 @@ impl Intercepts {
         let l = self.held.get_mut(tab)?;
         let i = l.iter().position(|h| h.rid == rid)?;
         Some(l.remove(i))
+    }
+
+    /// Did an agent switch it on in this tab?
+    pub fn by_agent(&self, tab: &str) -> bool {
+        self.watch.get(tab).is_some_and(|w| w.agent)
+    }
+
+    /// The address of a request that waits or is in the log.
+    fn url_of(&self, tab: &str, id: &str) -> Option<&str> {
+        let held = self.held.get(tab).into_iter().flatten();
+        let past = self.past.get(tab).into_iter().flatten();
+        let mut all = held
+            .map(|h| (&h.rid, &h.url))
+            .chain(past.map(|p| (&p.id, &p.h.url)));
+        all.find(|(i, _)| *i == id).map(|(_, u)| u.as_str())
     }
 
     fn list(&self, tab: &str) -> Value {
@@ -182,7 +275,17 @@ impl Intercepts {
                        "stage": if h.status.is_some() { "response" } else { "request" }, "status": h.status, "since": h.since})
             })
             .collect();
-        json!({"on": w.is_some(), "pattern": w.map(|w| &w.pattern), "responses": w.is_some_and(|w| w.responses),
+        let log: Vec<Value> = self
+            .past
+            .get(tab)
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                json!({"request_id": p.id, "url": p.h.url, "method": p.h.method, "type": p.h.rtype,
+                       "status": p.h.status, "outcome": p.outcome, "since": p.h.since})
+            })
+            .collect();
+        json!({"log": log, "on": w.is_some(), "pattern": w.map(|w| &w.pattern), "responses": w.is_some_and(|w| w.responses),
                "all": w.is_some_and(|w| w.all), "items": items})
     }
 }
@@ -192,6 +295,57 @@ fn pairs(h: &Headers) -> Value {
         .map(|(k, v)| json!({"name": k, "value": v}))
         .collect()
 }
+
+/// Headers of the server's answer in a paused request.
+pub fn answer_headers(v: &Value) -> Headers {
+    v["responseHeaders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| Some((h["name"].as_str()?.into(), h["value"].as_str()?.into())))
+        .collect()
+}
+
+/// The address as the engine writes it, as far as it matters to know one again.
+fn plain(url: &str) -> String {
+    let url = url.trim().split('#').next().unwrap_or("");
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.into();
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(end);
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    format!(
+        "{}://{}{slash}{path}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    )
+}
+
+/// Where the page may be from which `h` is sent again: the site it came from, or the one it goes to.
+fn pages(h: &Held) -> Vec<String> {
+    let to = crate::permissions::origin_of(&h.url);
+    h.page.clone().into_iter().chain(to).collect()
+}
+
+/// The script that sends `h` again from its page, with these changes.
+fn again(h: &Held, e: &Edit) -> Result<(String, String), String> {
+    let mut to = h.clone();
+    to.status = None;
+    go(&to, e)?; // the same limits as for one that waits
+    let url = e.url.clone().unwrap_or(to.url);
+    let method = e.method.clone().unwrap_or(to.method).to_ascii_uppercase();
+    let headers = e.headers.clone().unwrap_or(to.sent);
+    let post = e.body.clone().or(to.post).filter(|b| !b.is_empty());
+    let call = net::fetch_call(&url, &method, &headers, post.as_deref());
+    let js = format!(
+        "{call}.then(async r=>{{const t=await r.text(),c=r.headers.get('content-type')||'';return {{status:r.status,headers:[...r.headers],body:t.slice(0,{AGAIN_BODY}),truncated:t.length>{AGAIN_BODY},binary:!!c&&!/text|json|xml|script|urlencoded/i.test(c)}}}})"
+    );
+    Ok((url, js))
+}
+
+/// So much of the answer to a request sent again is shown.
+const AGAIN_BODY: usize = 200_000;
 
 /// Headers that described the body the server sent; wrong once the body is another one.
 fn for_new_body(h: &Headers) -> Headers {
@@ -263,12 +417,21 @@ fn go(h: &Held, e: &Edit) -> Result<(&'static str, Value), String> {
 impl App {
     /// A paused request no rule took. True = it waits now.
     pub(super) fn intercept_hold(&mut self, tab: &str, v: &Value) -> bool {
+        // Whoever answers a held request can make the page. With agents about, it counts as theirs.
+        if self.agents.is_some() && self.net.icpt.watches(tab) {
+            let id = v["networkId"].as_str().unwrap_or("").to_string();
+            self.login_agent_made(tab, &id);
+        }
         let (Some(rid), Some(url)) = (v["requestId"].as_str(), v["request"]["url"].as_str()) else {
             return false;
         };
         let Some(w) = self.net.icpt.watch.get(tab).cloned() else {
             return false;
         };
+        // What an allowed page asks of another site is not the agent's: held, it could read the answer.
+        if w.agent && !self.guard_sees_url(url) {
+            return false;
+        }
         let rtype = v["resourceType"].as_str().unwrap_or("");
         let status = v["responseStatusCode"].as_u64().map(|s| s as u16);
         // A failed request has no answer to show.
@@ -279,24 +442,32 @@ impl App {
         {
             return false;
         }
+        let nid = v["networkId"].as_str().unwrap_or("");
+        let page = self
+            .b
+            .tab(tab)
+            .and_then(|t| crate::permissions::origin_of(&t.url));
+        for s in self.net.icpt.skip.iter_mut().filter(|s| s.0 == tab) {
+            let hop = v["redirectedRequestId"].as_str();
+            if s.1 == plain(url) || hop.is_some_and(|h| h == s.2) {
+                (s.1, s.2) = (plain(url), rid.into());
+                return false;
+            }
+        }
         let list = self.net.icpt.held.entry(tab.to_string()).or_default();
         if list.len() >= MAX_HELD {
             return false;
         }
+        let sent: Headers = v["request"]["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, x)| (k.clone(), x.as_str().unwrap_or("").to_string()))
+            .collect();
         let headers = if status.is_some() {
-            v["responseHeaders"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|h| Some((h["name"].as_str()?.into(), h["value"].as_str()?.into())))
-                .collect()
+            answer_headers(v)
         } else {
-            v["request"]["headers"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(k, x)| (k.clone(), x.as_str().unwrap_or("").to_string()))
-                .collect()
+            sent.clone()
         };
         list.push(Held {
             rid: rid.into(),
@@ -304,6 +475,9 @@ impl App {
             method: v["request"]["method"].as_str().unwrap_or("GET").into(),
             rtype: rtype.to_ascii_lowercase(),
             headers,
+            sent,
+            nid: nid.into(),
+            page,
             post: v["request"]["postData"].as_str().map(String::from),
             status,
             since: now_ms(),
@@ -338,7 +512,9 @@ impl App {
         self.net.icpt.timer = false;
         let (late, next) = self.net.icpt.late(now_ms());
         for (tab, rid) in late {
-            self.net.icpt.take(&tab, &rid);
+            if let Some(h) = self.net.icpt.take(&tab, &rid) {
+                self.net.icpt.remember(&tab, h, "passed");
+            }
             self.cdp0(&tab, "Fetch.continueRequest", json!({"requestId": rid}));
             self.intercept_changed(&tab);
         }
@@ -355,6 +531,7 @@ impl App {
         }
         for h in l {
             self.cdp0(tab, "Fetch.continueRequest", json!({"requestId": h.rid}));
+            self.net.icpt.remember(tab, h, "passed");
         }
         self.intercept_changed(tab);
     }
@@ -394,6 +571,35 @@ impl App {
             return done(self, Err("unknown tab".into()));
         }
         const GONE: &str = "this request no longer waits";
+        // The user's own watch holds requests to other sites too.
+        let one = match &req {
+            InterceptReq::Get { request_id: r, .. }
+            | InterceptReq::Resend { request_id: r, .. }
+            | InterceptReq::Respond { request_id: r, .. } => Some(r),
+            InterceptReq::Continue { request_id: r, .. }
+            | InterceptReq::Abort { request_id: r } => r.as_ref(),
+            _ => None,
+        };
+        // What the user has stopped is the user's to let go.
+        let bulk = matches!(
+            &req,
+            InterceptReq::On { .. }
+                | InterceptReq::Off {}
+                | InterceptReq::Clear {}
+                | InterceptReq::Continue {
+                    request_id: None,
+                    ..
+                }
+                | InterceptReq::Abort { request_id: None }
+        );
+        let theirs = self.net.icpt.watches(&tab) && !self.net.icpt.by_agent(&tab);
+        if agent.is_some() && bulk && theirs {
+            return done(self, Err("the user has the interceptor on in this tab. Answer single requests by their id, or use another tab".into()));
+        }
+        let url = one.and_then(|r| self.net.icpt.url_of(&tab, r));
+        if agent.is_some() && url.is_some_and(|u| !self.guard_sees_url(u)) {
+            return done(self, Err(GONE.into()));
+        }
         let r = match req {
             InterceptReq::On {
                 pattern,
@@ -434,17 +640,34 @@ impl App {
                 if agent.is_none() {
                     self.intercept_changed(&tab);
                 }
-                Ok(self.net.icpt.list(&tab))
+                let mut l = self.net.icpt.list(&tab);
+                if agent.is_some() {
+                    for k in ["items", "log"] {
+                        if let Some(l) = l[k].as_array_mut() {
+                            l.retain(|x| self.guard_sees_url(x["url"].as_str().unwrap_or("")));
+                        }
+                    }
+                }
+                Ok(l)
             }
             InterceptReq::Get {
                 request_id,
                 include_secrets,
             } => {
+                let past = self.net.icpt.past.get(&tab);
+                let past = past.and_then(|l| l.iter().find(|p| p.id == request_id));
+                let past = past.map(|p| Held {
+                    headers: p.h.sent.clone(),
+                    status: None,
+                    rid: p.id.clone(),
+                    ..p.h.clone()
+                });
                 let found = self.net.icpt.held.get(&tab);
-                let Some(h) = found
-                    .and_then(|l| l.iter().find(|h| h.rid == request_id))
-                    .cloned()
-                else {
+                let Some(h) = past.or_else(|| {
+                    found
+                        .and_then(|l| l.iter().find(|h| h.rid == request_id))
+                        .cloned()
+                }) else {
                     return done(self, Err(GONE.into()));
                 };
                 let headers = if agent.is_some() && !include_secrets {
@@ -495,6 +718,71 @@ impl App {
                     },
                 );
             }
+            InterceptReq::Clear {} => {
+                self.net.icpt.forget(&tab);
+                self.intercept_changed(&tab);
+                Ok(json!({}))
+            }
+            InterceptReq::Resend { request_id, edit } => {
+                let past = self.net.icpt.past.get(&tab);
+                let past = past.and_then(|l| l.iter().find(|p| p.id == request_id));
+                let past = past.map(|p| p.h.clone());
+                let ready = past.ok_or_else(|| "no such request in the log".to_string());
+                let ready = ready.and_then(|mut h| {
+                    // An agent sees no secret headers, so it cannot have them sent to another site either.
+                    let to = edit.url.as_deref().and_then(crate::permissions::origin_of);
+                    if agent.is_some()
+                        && edit.url.is_some()
+                        && to != crate::permissions::origin_of(&h.url)
+                    {
+                        h.sent.retain(|(k, _)| !net::is_secret(k));
+                    }
+                    again(&h, &edit).map(|(url, js)| (plain(&url), js, pages(&h)))
+                });
+                let (url, js, from) = match ready {
+                    Ok(x) => x,
+                    Err(e) => {
+                        if agent.is_none() {
+                            self.send_json(&json!({"type": "net_resent", "tab_id": tab, "request_id": request_id, "error": e}));
+                            return;
+                        }
+                        return done(self, Err(e));
+                    }
+                };
+                self.net
+                    .icpt
+                    .skip
+                    .push((tab.clone(), url.clone(), String::new()));
+                return self.eval_apart(
+                    &tab.clone(),
+                    js,
+                    Some(from),
+                    move |app, r| {
+                        let skip = &mut app.net.icpt.skip;
+                        if let Some(i) = skip.iter().position(|s| s.0 == tab) {
+                            skip.remove(i);
+                        }
+                        let mut v = match r {
+                            Ok(v) if v["result"]["value"].is_object() => v["result"]["value"].clone(),
+                            Ok(_) => json!({"error": "no answer: the server did not respond, or the page may not call this address"}),
+                            Err(e) => json!({"error": e}),
+                        };
+                        let ok = v["error"].is_null();
+                        match &agent {
+                            Some(tx) => {
+                                v["ok"] = json!(ok);
+                                reply(tx, v)
+                            }
+                            None => {
+                                v["type"] = json!("net_resent");
+                                v["tab_id"] = json!(tab);
+                                v["request_id"] = json!(request_id);
+                                app.send_json(&v)
+                            }
+                        }
+                    },
+                );
+            }
             InterceptReq::Continue {
                 request_id: None, ..
             } => {
@@ -504,6 +792,7 @@ impl App {
             InterceptReq::Abort { request_id: None } => {
                 for h in self.net.icpt.held.remove(&tab).unwrap_or_default() {
                     self.intercept_fail(&tab, &h.rid);
+                    self.net.icpt.remember(&tab, h, "dropped");
                 }
                 self.intercept_changed(&tab);
                 Ok(json!({}))
@@ -511,7 +800,8 @@ impl App {
             InterceptReq::Abort {
                 request_id: Some(r),
             } => match self.net.icpt.take(&tab, &r) {
-                Some(_) => {
+                Some(h) => {
+                    self.net.icpt.remember(&tab, h, "dropped");
                     self.intercept_fail(&tab, &r);
                     self.intercept_changed(&tab);
                     Ok(json!({}))
@@ -521,13 +811,17 @@ impl App {
             InterceptReq::Continue {
                 request_id: Some(r),
                 edit,
-            } => self.intercept_answer(&tab, &r, |h| go(h, &edit)),
+            } => {
+                let same = edit == Edit::default();
+                let what = if same { "passed" } else { "changed" };
+                self.intercept_answer(&tab, &r, what, |h| go(h, &edit))
+            }
             InterceptReq::Respond {
                 request_id,
                 status,
                 headers,
                 body,
-            } => self.intercept_answer(&tab, &request_id, |h| {
+            } => self.intercept_answer(&tab, &request_id, "answered", |h| {
                 if !(100..=599).contains(&status) || body.len() > net::BODY_CAP {
                     return Err("status must be 100-599 and the body at most 5 MB".into());
                 }
@@ -550,6 +844,7 @@ impl App {
         &mut self,
         tab: &str,
         rid: &str,
+        outcome: &'static str,
         call: impl FnOnce(&Held) -> Result<(&'static str, Value), String>,
     ) -> Result<Value, String> {
         let l = self.net.icpt.held.get(tab);
@@ -557,7 +852,9 @@ impl App {
             .and_then(|l| l.iter().find(|h| h.rid == rid))
             .ok_or("this request no longer waits")?;
         let (method, params) = call(h)?;
-        self.net.icpt.take(tab, rid);
+        if let Some(h) = self.net.icpt.take(tab, rid) {
+            self.net.icpt.remember(tab, h, outcome);
+        }
         let (t, r) = (tab.to_string(), rid.to_string());
         self.cdp(tab, method, params, move |app, x| {
             // The engine refused the change (a header it does not allow, for example): the page must not hang.
@@ -651,6 +948,66 @@ mod tests {
             ..Default::default()
         };
         assert!(go(&h, &e).is_err());
+    }
+
+    #[test]
+    fn the_log_keeps_one_entry_per_request() {
+        let mut i = Intercepts::default();
+        let h = |status| Held {
+            nid: "n1".into(),
+            sent: vec![("A".into(), "1".into())],
+            ..held(status)
+        };
+        i.remember("t", h(None), "changed");
+        i.remember("t", h(Some(200)), "passed");
+        let l = i.list("t")["log"].clone();
+        assert_eq!(l.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (&l[0]["status"], &l[0]["outcome"]),
+            (&json!(200), &json!("changed"))
+        );
+        for n in 0..150 {
+            let nid = format!("x{n}");
+            i.remember("t", Held { nid, ..held(None) }, "passed");
+        }
+        assert_eq!(i.past["t"].len(), MAX_PAST);
+        i.forget("t");
+        assert!(i.past.is_empty());
+    }
+
+    #[test]
+    fn an_address_is_known_again() {
+        assert_eq!(plain("HTTPS://Api.Test"), plain("https://api.test/#x"));
+        assert_eq!(plain("https://a.test?q=A"), "https://a.test/?q=A");
+        assert_ne!(plain("https://a.test/a"), plain("https://a.test/b"));
+        let h = Held {
+            url: "https://api.test/v".into(),
+            page: Some("https://a.test".into()),
+            ..Held::default()
+        };
+        assert_eq!(pages(&h), ["https://a.test", "https://api.test"]);
+    }
+
+    #[test]
+    fn sent_again_with_changes() {
+        let h = Held {
+            sent: vec![("Cookie".into(), "s=1".into()), ("X-A".into(), "1".into())],
+            ..held(Some(200))
+        };
+        let e = Edit {
+            method: Some("post".into()),
+            body: Some("hi\"</script>".into()),
+            ..Default::default()
+        };
+        let (url, js) = again(&h, &e).unwrap();
+        assert_eq!(url, "https://a.test/x");
+        assert!(js.starts_with("fetch(\"https://a.test/x\", {"), "{js}");
+        assert!(js.contains("\"POST\"") && js.contains("X-A") && !js.contains("Cookie"));
+        let bad = Edit {
+            url: Some("https://flux.ui/".into()),
+            ..Default::default()
+        };
+        assert!(again(&h, &bad).is_err());
     }
 
     #[test]

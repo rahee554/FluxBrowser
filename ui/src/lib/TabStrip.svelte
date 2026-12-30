@@ -1,10 +1,12 @@
 <script lang="ts">
   import { cubicInOut, quintOut } from "svelte/easing";
-  import { dev, feat, look, shows, acct } from "./edition";
-  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, AGENT_NOTE, isChromePage, hostOf } from "./store.svelte";
+  import { dev, feat, look, shows, acct, calm } from "./edition";
+  import { uaName } from "./uas";
+  import { dnsName } from "./dns";
+  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf } from "./store.svelte";
   import { ui, toggleSidebar, openMenu, menuAt, type MenuItem } from "./ui.svelte";
   import { cutout, send } from "./ipc.svelte";
-  import { barMenu, groupMenu, pickTab, tabMenu, targetIds, closeWithUndo, newTabModeItems } from "./actions";
+  import { uaItems, dnsItems, barMenu, groupMenu, pickTab, tabMenu, targetIds, closeWithUndo, newTabModeItems } from "./actions";
   import type { Group, Tab } from "./types";
   import DevButton from "./DevButton.svelte";
   import Icon from "./Icon.svelte";
@@ -13,13 +15,19 @@
   import { askShot, mem, shotOf } from "./shots.svelte";
   import { withHint } from "./shortcuts";
   import { onColour } from "./theme";
+  import { visitor } from "./profiles.svelte";
 
   type Item = { kind: "label"; g: Group; key: string; count: number } | { kind: "tab"; t: Tab; g?: Group; last?: boolean };
 
   const mode = $derived(app.s.settings.tab_mode);
   // Tabs of the main account (the first one) carry no mark; the others show their colour on the icon.
-  const main = $derived(app.s.sessions.find((s) => !s.temporary)?.id);
+  const main = $derived(app.s.sessions.find((s) => !s.temporary && !s.space)?.id);
   const ASLEEP = ["idle", "suspended", "unloaded", "frozen"];
+  /** Slow, offline or no cache. Another user agent has a mark of its own. */
+  const slowed = (t: Tab) => { const c = t.net_conditions; return !!t.net_conditions_active && (!c || c.preset !== "none" || c.disable_cache); };
+  const dnsOf = (t: Tab) => sessionOf(app.s, t.session_id)?.dns_server ?? null;
+  /** A tab of a profile that was brought to the main ones carries the colour of its profile. */
+  const guest = (t: Tab) => visitor(t);
   const isPrivate = (t: Tab) => !!sessionOf(app.s, t.session_id)?.temporary;
   const tabs = $derived(visibleTabs(app.s));
   const items = $derived.by(() => {
@@ -72,7 +80,7 @@
   let hold = $state(0), room = $state(0), holdTimer: ReturnType<typeof setTimeout> | undefined;
   function shut(t: Tab, ids: string[]) {
     leave();
-    const all = [...(scroller?.querySelectorAll<HTMLElement>(".tab:not(.dots, .pinned)") ?? [])].filter((x) => !x.inert);
+    const all = [...(scroller?.querySelectorAll<HTMLElement>(".tab:not(.thin)") ?? [])].filter((x) => !x.inert);
     const w = all[0]?.getBoundingClientRect().width ?? 0, rest = all.filter((x) => !ids.includes(x.dataset.id ?? "")).length;
     if (scroller && w && rest) {
       const { scrollWidth: full, clientWidth: seen, scrollLeft: at } = scroller, gone = (all.length - rest) * w;
@@ -291,7 +299,7 @@
   });
   $effect(() => { if (tabs.length) setTimeout(() => (live = true), 400); });
   function grow(node: HTMLElement, _: unknown, { direction }: { direction?: "in" | "out" | "both" } = {}) {
-    if (!live || look().motion === "less" || matchMedia("(prefers-reduced-motion: reduce)").matches) return { duration: 0 };
+    if (!live || calm()) return { duration: 0 };
     const w = node.getBoundingClientRect().width;
     return {
       duration: direction === "out" ? 140 : 200,
@@ -301,7 +309,7 @@
   }
   const stateLabel = (s: string) => ({ loading: "Loading", suspended: "Asleep", frozen: "Paused", idle: "Asleep", unloaded: "Not loaded yet", crashed: "Stopped working", error: "Stopped working" } as Record<string, string>)[s] ?? "";
   // One short line under the title: the site, then only what is unusual about the tab.
-  const detail = (t: Tab) => [agentMark(t.id) && AGENT_NOTE[agentMark(t.id)!], isChromePage(t.url) ? "" : hostOf(t.url), sessionOf(app.s, t.session_id)?.temporary ? "Private" : dev.on ? sessionOf(app.s, t.session_id)?.name : "", groupOf(app.s, t.group_id)?.name, t.muted ? "Muted" : t.audible ? "Playing sound" : "", stateLabel(t.state), t.keep_awake ? "Stays active" : ""].filter(Boolean).join(" · ");
+  const detail = (t: Tab) => t.locked ? `${sessionOf(app.s, t.session_id)?.name ?? "Secret profile"}: enter the PIN to see it` : [agentSays(t.id), isChromePage(t.url) ? "" : hostOf(t.url), sessionOf(app.s, t.session_id)?.temporary ? "Private" : dev.on ? sessionOf(app.s, t.session_id)?.name : "", groupOf(app.s, t.group_id)?.name, dev.on && t.user_agent ? uaName(t.user_agent, app.s.settings.user_agents) : "", dev.on && dnsOf(t) ? `DNS: ${dnsName(dnsOf(t))}` : "", t.muted ? "Muted" : t.audible ? "Playing sound" : "", stateLabel(t.state), t.keep_awake ? "Stays active" : "", guest(t) ? `From ${guest(t)!.name}` : ""].filter(Boolean).join(" · ");
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -328,10 +336,10 @@
         {@const mark = agentMark(t.id)}
         {@const held = on?.id === t.id}
         {@const grp = held ? groupOf(app.s, into) : it.g}
-        {@const small = mode === "dots" || t.pinned}
+        {@const small = mode === "dots" || t.pinned || !!t.icon_only}
         <div
           in:grow out:grow
-          class="tab {mode}" class:pinned={t.pinned} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
+          class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
           class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:url-target={urlTab === t.id}
           class:drop-before={drop?.id === t.id && !drop.after} class:drop-after={drop?.id === t.id && drop.after}
           style="--gc:{grp?.color ?? 'transparent'}" style:transform={offset(i)}
@@ -344,20 +352,27 @@
           ondragover={(e) => isUrlDrag(e) && urlOverTab(e, t)} ondrop={(e) => isUrlDrag(e) && urlDropTab(e, t)}
         >
           <span class="in">
-            <span class="fav" class:faded={ASLEEP.includes(t.state)}>
-              {#if mark && small}<span class="held" class:paused={mark === "paused"}><Icon name={mark === "paused" ? "unlock" : "lock"} size={14} /></span>
+            <span class="fav" class:faded={!t.locked && ASLEEP.includes(t.state)}>
+              {#if mark && small}<span class="held" class:paused={mark === "paused"}><Icon name="agent" size={13} /></span>
+              {:else if t.locked}<span class="ic" style:color={sess?.color}><Icon name="lock" size={15} /></span>
               {:else if isBusy(t)}<svg class="fav-spin" width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Loading"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--accent-soft)" stroke-width="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" /></svg>
               {:else if t.state === "crashed" || t.state === "error"}<span class="ic bad"><Icon name="warn" size={15} /></span>
               {:else if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" />
-              {:else}<span class="ic"><Icon name={t.url === "about:settings" ? "gear" : isPrivate(t) ? "private" : "globe"} size={15} /></span>{/if}
-              {#if feat("isolated_accounts") && t.session_id !== main && !sess?.temporary}<i class="who" style:background={sess?.color ?? "var(--dot-neutral)"} aria-hidden="true"></i>{/if}
-              {#if dev.on && t.net_conditions_active}<i class="flag" title="Network conditions active" aria-label="Network conditions active"></i>
+              {:else}<span class="ic"><Icon name={t.url === "about:settings" ? "gear" : isPrivate(t) && small ? "private" : "globe"} size={15} /></span>{/if}
+              {#if !t.locked && (guest(t) || (feat("isolated_accounts") && t.session_id !== main && !sess?.temporary && !sess?.space))}<i class="who" style:background={guest(t)?.color ?? sess?.color ?? "var(--dot-neutral)"} aria-hidden="true"></i>{/if}
+              {#if dev.on && (slowed(t) || (small && (t.user_agent || dnsOf(t))))}<i class="flag" title={slowed(t) ? "Network conditions active" : "Another user agent or DNS server"}></i>
               {:else if dev.on && t.emulation}<i class="flag emu" title="Device emulation: {t.emulation.name}" aria-label="Device emulation active"></i>{/if}
+              {#if small && (t.audible || t.muted)}<i class="tone" title={t.muted ? "Muted" : "Playing sound"}><Icon name={t.muted ? "muted" : "speaker"} size={9} /></i>{/if}
             </span>
-            {#if mode !== "dots" && !t.pinned}
-              {#if mark}<span class="held" class:paused={mark === "paused"}><Icon name={mark === "paused" ? "unlock" : "lock"} size={13} /></span>{/if}
+            {#if !small}
+              {#if mark}<span class="held" class:paused={mark === "paused"} title={agentSays(t.id)}><Icon name="agent" size={13} /></span>{/if}
               <span class="title truncate">{tabTitle(t)}</span>
               {#if t.audible || t.muted}<button class="snd" tabindex="-1" aria-label={t.muted ? "Unmute tab" : "Mute tab"} title={t.muted ? "Unmute tab" : "Mute tab"} onclick={(e) => { e.stopPropagation(); send({ cmd: "mute_tabs", ids: [t.id], muted: !t.muted }); }}><Icon name={t.muted ? "muted" : "speaker"} size={14} /></button>{/if}
+              {#if (dev.on && (t.user_agent || dnsOf(t))) || isPrivate(t)}<span class="marks">
+                {#if dev.on && t.user_agent}<button class="mk" tabindex="-1" aria-label="User agent of this tab" title="User agent: {uaName(t.user_agent, app.s.settings.user_agents)}" onclick={(e) => { e.stopPropagation(); menuAt(e.currentTarget, uaItems(t)); }}><Icon name="idcard" size={14} /></button>{/if}
+                {#if dev.on && dnsOf(t)}<button class="mk" tabindex="-1" aria-label="DNS server of this tab" title="DNS server: {dnsName(dnsOf(t))}" onclick={(e) => { e.stopPropagation(); menuAt(e.currentTarget, dnsItems([t.id])); }}><Icon name="server" size={14} /></button>{/if}
+                {#if isPrivate(t)}<span class="mk" title="Private tab"><Icon name="private" size={14} /></span>{/if}
+              </span>{/if}
               <button class="x" tabindex="-1" aria-label="Close tab" title={withHint("Close tab", "close_tab")} onclick={(e) => { e.stopPropagation(); shut(t, [t.id]); }}><Icon name="x" size={14} /></button>
             {/if}
           </span>
@@ -428,10 +443,10 @@
   .tab { position: relative; width: var(--tab-w); flex: 0 1 auto; min-width: 56px; padding: 4px 1px 5px; outline: none; container-type: inline-size; }
   .tab.compact { width: 160px; min-width: 48px; }
   .scroller:not(.hold) > .tab { transition: width 200ms var(--ease-out); }
-  .scroller.hold > .tab:not(.dots, .pinned) { flex: none; min-width: 0; width: var(--hold); }
-  .tab.dots, .tab.pinned { flex: none; min-width: 0; width: 38px; }
+  .scroller.hold > .tab:not(.thin) { flex: none; min-width: 0; width: var(--hold); }
+  .tab.thin { flex: none; min-width: 0; width: 38px; }
   .in { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; height: 100%; padding: 0 10px; border-radius: var(--radius); transition: background var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out); }
-  .tab.dots .in, .tab.pinned .in { justify-content: center; padding: 0; }
+  .tab.thin .in { justify-content: center; padding: 0; }
   .tab:hover .in { background: color-mix(in srgb, var(--surface) 55%, transparent); }
   .tab.active { z-index: 2; }
   .tab.active { --pill: light-dark(var(--surface), var(--surface-3)); }
@@ -445,6 +460,7 @@
   .who { position: absolute; right: -4px; bottom: -4px; width: var(--dot-size); height: var(--dot-size); border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
   .tab.active .who, .tab.active .flag { box-shadow: 0 0 0 1.5px var(--pill); }
   .flag { position: absolute; right: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 1.5px var(--bg); }
+  .tone { position: absolute; right: -7px; top: -6px; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; color: var(--text); background: var(--surface-3); }
   .flag.emu { background: var(--accent); }
   .sep { position: absolute; right: 0; top: 50%; height: 14px; margin-top: -8px; width: 1px; background: var(--border-strong); pointer-events: none; }
   .tab.active .sep, .tab:hover .sep, .tab:has(+ .tab:hover) .sep, .tab:has(+ .tab.active) .sep, .tab.pinned .sep, .tab.last .sep, .scroller > :last-child .sep { opacity: 0; }
@@ -458,9 +474,19 @@
   .scroller.moving .sep, .scroller.moving .x { opacity: 0 !important; }
   .ic { display: grid; flex: none; width: 16px; place-items: center; color: var(--text-muted); }
   .ic.bad { color: var(--danger); }
-  .held { display: grid; place-items: center; flex: none; color: var(--accent); }
-  .held.paused { color: var(--text-muted); }
+  /* An agent is at work in this tab: its icon on a soft plate that breathes three times. Nothing here may move
+     without end: that keeps the graphics card drawing 60 pictures a second for as long as an agent works. Opacity,
+     not colour: a colour paints the bar anew for every step, which left 26 MB of garbage. */
+  .held { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); position: relative; }
+  .held::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--accent); opacity: 0; animation: breathe 1.6s ease-in-out 3; }
+  .held.paused { color: var(--text-muted); background: none; }
+  .held.paused::after { animation: none; }
+  @keyframes breathe { 50% { opacity: 0.28; } }
+  @media (prefers-reduced-motion: reduce) { .held::after { animation: none; } }
   .snd { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-right: 18px; border-radius: var(--r-full); color: var(--text-muted); }
+  .snd:has(+ .marks) { margin-right: 0; }
+  .marks { display: flex; flex: none; margin-right: 18px; }
+  .mk { display: grid; place-items: center; width: 20px; height: 24px; border-radius: var(--r-full); color: var(--text-muted); } button.mk:hover { background: var(--surface-3); color: var(--text); }
   .snd:hover { background: var(--surface-3); color: var(--text); }
   .tab.url-target .in { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft); }
   .scroller.url-end { box-shadow: inset -2px 0 0 var(--accent); }
@@ -478,7 +504,7 @@
   .tab:hover .title, .tab:focus-within .title, .tab.active .title { mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent calc(100% - 22px)); }
   .x:hover { background: var(--surface-3); color: var(--text); }
   /* Narrow tabs (Chrome): inactive ones drop the close button, very narrow ones drop the title. */
-  @container (max-width: 90px) { .scroller:not(.hold) .tab:not(.active) .x { display: none; } .tab:not(.active) .title { mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); } }
+  @container (max-width: 90px) { .marks { display: none; } .snd { margin-right: 18px !important; } .scroller:not(.hold) .tab:not(.active) .x { display: none; } .tab:not(.active) .title { mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); } }
   @container (max-width: 64px) { .tab:not(.active) .title { display: none; } .tab:not(.active) .in { justify-content: center; padding: 0; } }
   img { border-radius: 3px; }
   .fav-spin { flex: none; width: 16px; height: 16px; animation: spin 0.8s linear infinite; }

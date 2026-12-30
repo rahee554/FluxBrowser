@@ -10,11 +10,20 @@
   import type { PermissionKind } from "./types";
   import Icon from "./Icon.svelte";
   import { shows } from "./edition";
+  import { secretOf } from "./profiles.svelte";
   import { UA_GROUPS } from "./uas";
   import ZoomButton from "./ZoomButton.svelte";
   import { progress } from "./downloads";
   import { urlDrag, safeDrop } from "./drop";
   import { withHint } from "./shortcuts";
+
+  function star() {
+    if (!tab) return;
+    const s = sessionOf(app.s, tab.session_id);
+    // Bookmarks are shared by all profiles, so nothing private goes there.
+    if (s?.temporary || secretOf(s)) toast(`Pages of ${s?.temporary ? "private tabs" : s!.name} are not bookmarked: everyone who opens Flux sees the bookmarks.`);
+    else send({ cmd: "toggle_bookmark", id: tab.id });
+  }
 
   let focused = $state(false);
   let draft = $state("");
@@ -129,9 +138,9 @@
     const x = s ?? sugs[sel] ?? { kind: "go" as const };
     if (x.kind === "tab") send({ cmd: "activate_tab", id: x.id });
     else if (x.kind === "closed") send({ cmd: "new_tab", url: x.url, mode: "existing", session_id: x.session_id });
-    else if (x.kind === "bookmark" || x.kind === "history") { if (tab) send({ cmd: "navigate", id: tab.id, url: x.url }); else newTab(x.url); }
+    else if (x.kind === "bookmark" || x.kind === "history") { if (tab && !tab.locked) send({ cmd: "navigate", id: tab.id, url: x.url }); else newTab(x.url); }
     else if (!draft.trim()) return;
-    else if (tab) send({ cmd: "navigate", id: tab.id, url: draft.trim() });
+    else if (tab && !tab.locked) send({ cmd: "navigate", id: tab.id, url: draft.trim() }); // a locked tab stays as it is
     else newTab(draft.trim());
     input?.blur();
   }
@@ -179,7 +188,7 @@
     {#if web && scheme && tab}<ZoomButton id={tab.id} pct={zoomPct} />{/if}
     {#if web && scheme}
       {#if shows("star")}<button class="act star" class:set={bookmarked} aria-pressed={bookmarked} aria-label="Bookmark this page" title={withHint(bookmarked ? "Remove bookmark" : "Bookmark this page", "bookmark")}
-        onclick={() => tab && send({ cmd: "toggle_bookmark", id: tab.id })}><Icon name="star" /></button>{/if}
+        onclick={star}><Icon name="star" /></button>{/if}
     {/if}
   </div>
   {#if sugs.length}
@@ -204,7 +213,7 @@
   .addr { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 3px; border-radius: var(--r-full); background: var(--surface-2); border: 1px solid transparent; transition: background var(--dur); }
   .addr:hover { background: var(--surface-3); }
   :global(:root[data-glass]) .addr:not(.focused) { box-shadow: inset 0 1px 2px light-dark(#0f101a1a, #00000040), inset 0 -1px 0 light-dark(#ffffffa6, #ffffff1a); }
-  .addr.focused { background: var(--raised); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .addr.focused { background: var(--raised); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .fld { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; }
   .disp { position: absolute; inset: 0; padding: 1px 2px; display: flex; align-items: center; white-space: pre; overflow: hidden; pointer-events: none; }
   .disp b { font-weight: 400; }

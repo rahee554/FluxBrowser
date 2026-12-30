@@ -1,6 +1,6 @@
 # Developer Mode in one browser
 
-Owner decisions: [OD-021](decisions/OD-021-one-browser-agent-control.md) (one browser, agent control and MCP under
+Owner decisions: [OD-021](decisions/OD-021-one-browser-agent-control.md) (one browser, AI Agent Control and MCP under
 Developer Mode, approved 2026-12-25) and [OD-003](decisions/OD-003-developer-mode-shape.md) (Developer Mode is a
 Settings switch; its automation part is superseded by OD-021).
 
@@ -17,7 +17,7 @@ Developer Mode switch may still be planned.
   Switches are off by default.
 - **Developer Mode menu:** when Developer Mode is on, a **Dev** button at the right of the tab strip opens a menu with
   all the switches and **Turn off Developer Mode**.
-- **Agent control** is one of the developer switches (`settings.developer.agent_control`, default off). See below.
+- **AI Agent Control** is one of the developer switches (`settings.developer.agent_control`, default off). See below.
 - **Runtime gating:** `Settings::effective()` in `apps/desktop/src/model.rs` returns every developer setting as off
   while Developer Mode is off, except WebView2's own DevTools (`DeveloperSettings::public()`, OD-025). Rust enforces it;
   the UI only hides controls.
@@ -47,15 +47,15 @@ Developer Mode switch may still be planned.
 | Cookie tools | no | Cookie tools | P2-2 (planned) |
 | Device emulation, per-tab User-Agent, per-session proxy | no. Only a global proxy in Settings (user agents: see above) | User agent per tab (and proxy) | P2-2 (planned) |
 | Request rules and conditions | no | Request rules | P2-2 (planned) |
-| Automation API and MCP server | no; off by default | Agent control | OD-021; MCP-3, MCP-4 |
+| Automation API and MCP server | no; off by default | AI Agent Control | OD-021; MCP-3, MCP-4 |
 | Debugging port for outside Playwright scripts | no; off by default | Debugging port | OD-022; MCP-5 |
 
 Defaults: every switch is off. OD-003 proposed other defaults for some switches; OD-021 does not change the
 "off by default" rule.
 
-## Agent control and MCP (OD-021)
+## AI Agent Control and MCP (OD-021)
 
-- **Agent control** is `settings.developer.agent_control`, default off.
+- **AI Agent Control** is `settings.developer.agent_control`, default off.
 - **On:** the browser starts the local automation API on `127.0.0.1` on a random port. Each run gets a new random
   token, written to `<data root>\automation.json`.
 - **Off:** no listener, no `automation.json`, no extra memory. Open connections are refused at once. No restart
@@ -74,14 +74,14 @@ Defaults: every switch is off. OD-003 proposed other defaults for some switches;
 | `developer.*` | One switch per developer feature. All off by default. Names: see `apps/desktop/src/model.rs`. |
 | `Settings::effective()` | Returns developer settings when `developer_mode` is on, else `public()` (only the DevTools switch on). |
 | `dev_features` | Ignored. Old settings files still load. |
-| `automation` | Ignored. Old settings files still load. Agent control is `developer.agent_control`. |
+| `automation` | Ignored. Old settings files still load. AI Agent Control is `developer.agent_control`. |
 
 Settings files stay backward compatible: new keys use `#[serde(default)]`.
 
 ## Test profile
 
 `FLUX_DATA_DIR` moves the data root. `FLUX_AUTOMATION=1` works only together with `FLUX_DATA_DIR` pointing at
-another folder than the normal one. That profile starts with Developer Mode and Agent control on. The normal profile
+another folder than the normal one. That profile starts with Developer Mode and AI Agent Control on. The normal profile
 ignores it. An old `%LOCALAPPDATA%\DotlaneDev` folder is not used.
 
 Installers and release steps: [RELEASE.md](RELEASE.md).
@@ -90,6 +90,6 @@ Installers and release steps: [RELEASE.md](RELEASE.md).
 
 - `scripts\check.ps1`: fmt, one clippy run, one test run, svelte-check, UI build.
 - `scripts\check.ps1 -E2E`: plus real-app tests (`cargo test -p flux --test e2e -- --ignored`, no features).
-- A unit test checks that agent control is off by default and only turns on under Developer Mode.
-- `scripts\dev.ps1`: debug build with the UI watcher. `-Automation` starts it with agent control on and needs
+- A unit test checks that AI Agent Control is off by default and only turns on under Developer Mode.
+- `scripts\dev.ps1`: debug build with the UI watcher. `-Automation` starts it with AI Agent Control on and needs
   `-DataDir`.

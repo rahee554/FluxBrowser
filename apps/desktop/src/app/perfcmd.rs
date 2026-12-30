@@ -181,16 +181,17 @@ impl App {
     /// Why this tab must stay as it is (None = may be frozen / put to sleep).
     fn block(&self, id: &str, playing: &[String]) -> Option<&'static str> {
         let t = self.b.tab(id)?;
-        perf::block_reason(&Facts {
+        let r = perf::block_reason(&Facts {
             state: t.state,
             active: self.b.active_tab_id.as_deref() == Some(id),
             pinned: t.pinned,
             keep_awake: t.keep_awake,
             never_host: perf::is_never(&t.url, &self.b.settings.memory_saver.never_freeze),
             playing: playing.contains(&id.to_string()),
-            capturing: self.capturing(id) || self.net.agent.recent(id),
+            capturing: self.capturing(id),
             downloading: self.perf.downloads.get(id).is_some_and(|n| *n > 0),
-        })
+        });
+        r.or_else(|| self.net.agent.recent(id).then_some("an agent uses it"))
     }
 
     /// Background tabs: LOW after 15 s, TrySuspend after 2 min, idle after 30 min (balanced; max is
@@ -447,7 +448,7 @@ impl App {
             .b
             .tab(&id)
             .and_then(|t| self.b.session(&t.session_id))
-            .is_none_or(|s| s.temporary);
+            .is_none_or(|s| s.discreet());
         self.perf.snaps.put(&self.store, &id, &snap, private);
         let mem = self.perf.tab_mem.get(&id).copied().unwrap_or(0.0);
         self.perf.saved.insert(id.clone(), mem);
@@ -521,15 +522,17 @@ impl App {
             if let Some(v) = self.views.get(id) {
                 let tab = self.b.tab(id);
                 let sid = tab.map_or("", |t| &t.session_id);
-                let private = self.b.session(sid).is_none_or(|s| s.temporary);
-                procs::hook_view(v, id, private, &self.proxy);
+                let sess = self.b.session(sid);
+                let private = sess.is_none_or(|s| s.temporary);
+                procs::hook_view(v, id, sess.is_none_or(|s| s.discreet()), &self.proxy);
                 if tab.is_some_and(|t| t.muted) {
                     let _ = platform::set_muted(v, true); // a new view starts with sound
                 }
                 crate::permissions::hook(v, id, private, self.proxy.clone());
                 if !private {
                     let icon = self.views.data_dir.with_file_name("notify.ico");
-                    crate::notify::hook(v, (id, sid), icon, self.proxy.clone());
+                    let profile = sess.is_some_and(|s| s.space.is_some());
+                    crate::notify::hook(v, (id, sid, profile), icon, self.proxy.clone());
                 }
             }
             if let Some(s) = self.perf.snaps.get(&self.store, id) {
@@ -573,6 +576,9 @@ impl App {
             } else {
                 t.title.clone()
             };
+            if action != LifeAction::Wake {
+                self.net.agent.let_go(id); // asked for by name: more than the guess that it is still needed
+            }
             match action {
                 LifeAction::Wake => self.wake_one(id),
                 LifeAction::Idle => {
@@ -696,7 +702,11 @@ impl App {
             .iter()
             .map(|t| procs::TabInfo {
                 id: t.id.clone(),
-                title: t.custom_title.clone().unwrap_or_else(|| t.title.clone()),
+                title: if self.b.tab_locked(&t.id) {
+                    "Locked tab".into()
+                } else {
+                    t.custom_title.clone().unwrap_or_else(|| t.title.clone())
+                },
                 state: serde_json::to_value(t.state)
                     .ok()
                     .and_then(|v| v.as_str().map(String::from))
@@ -786,11 +796,19 @@ impl App {
         }
     }
 
+    /// For agents: nothing of the secret profile. A tab closed since the sample may have been one of it.
+    pub(super) fn hidden_row(&self, r: &procs::Row) -> bool {
+        let mut tabs = r.tab_ids.iter().flatten();
+        self.b.secret().is_some() && tabs.any(|t| self.is_secret(t) || self.b.tab(t).is_none())
+    }
+
     /// Automation `processes`: the last sample's rows (empty until the first sample arrives).
     pub(super) fn procs_json(&self) -> serde_json::Value {
+        let shown = |r: &&procs::Row| !self.hidden_row(r);
+        let rows: Vec<&procs::Row> = self.perf.rows.iter().filter(shown).collect();
         serde_json::json!({
             "ok": true,
-            "rows": self.perf.rows,
+            "rows": rows,
             "saved_mb_est": self.perf.saved.values().sum::<f64>(),
             "sampled_at": self.perf.sample.as_ref().map(|s| s.at_ms),
             "system": self.perf.sample.as_ref().map(|s| procs::Sys { total_mb: s.total_mb, avail_mb: s.avail_mb }),

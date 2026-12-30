@@ -9,8 +9,10 @@
   import DownloadsButton from "./DownloadsButton.svelte";
   import ExtBar from "./ExtBar.svelte";
   import { hint, runShortcut, withHint } from "./shortcuts";
-  import { dock, toggleDock } from "./dock.svelte";
+  import { dock, openDock, toggleDock } from "./dock.svelte";
   import { dev, feat, shows, DT_SIDES } from "./edition";
+  import ProfileButton from "./ProfileButton.svelte";
+  import { here, hereColour, profileMenu } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
 
   const tab = $derived(activeTab(app.s));
@@ -26,10 +28,12 @@
       go("new_tab", "New tab", "plus"),
       go("new_temp", "New private tab", "private"),
       go("reopen_closed", "Reopen closed tab", "undo", { disabled: !app.s.recently_closed.length }),
+      { label: "Profiles", icon: "user", sub: profileMenu() },
       { sep: true },
       go("bookmarks", "Bookmarks", "star"),
       go("history", "History", "history"),
       go("downloads", "Downloads", "download"),
+      { label: "Passwords", icon: "key", run: () => openSettings("Passwords") },
       { label: "Extensions", icon: "puzzle", run: () => openSettings("Extensions") },
       go("clear_data", "Clear browsing data…", "eraser"),
       { sep: true },
@@ -52,6 +56,7 @@
       ...(feat("devtools_shortcut") ? [go("devtools", "DevTools", "code", { disabled: !web }),
         { label: "DevTools position", icon: "dockr", sub: DT_SIDES.map(([v, label, icon]) => ({ label, icon, checked: (app.s.settings.devtools_side ?? "right") === v ? true : undefined, run: () => send({ cmd: "set_settings", settings: { devtools_side: v } }) })) }] : []),
       ...(feat("dock") ? [go("toggle_dock", "Developer dock", "dock", { checked: dock.open })] : []),
+      ...(feat("dock") && feat("page_tools") ? [{ label: "Scripts", icon: "code", run: () => openDock("scripts") }, { label: "Check this page", icon: "check", disabled: !web, run: () => openDock("check") }, { label: "Servers on this computer", icon: "server", run: () => openDock("servers") }] : []),
       ...(feat("responsive_toolbar") ? [go("device_mode", "Device mode", "device", { checked: ui.device })] : []),
       { label: "Sidebar", icon: "sidebar", checked: ui.sidebar, run: () => toggleSidebar() },
       { sep: true },
@@ -71,7 +76,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<header class="bar" oncontextmenu={ctx}>
+<header class="bar" style:--pc={hereColour()} oncontextmenu={ctx}>
   <button class="icon-btn" aria-label="Back" title={withHint("Back", "back")} disabled={!tab?.can_go_back} onclick={() => runShortcut("back")}><Icon name="back" /></button>
   {#if shows("forward")}<button class="icon-btn" aria-label="Forward" title={withHint("Forward", "forward")} disabled={!tab?.can_go_forward} onclick={() => runShortcut("forward")}><Icon name="forward" /></button>{/if}
   {#if shows("reload")}<button class="icon-btn" aria-label={loading ? "Stop" : "Reload"} title={loading ? "Stop loading" : withHint("Reload", "reload")} disabled={!web} oncontextmenu={reloadMenu}
@@ -84,7 +89,7 @@
   {#if ui.memChip && app.s.metrics.total_mem_mb != null}
     <button class="chip" aria-label="Memory in use: {Math.round(app.s.metrics.total_mem_mb)} MB. Open the task manager" title={withHint("Memory in use. Open the task manager", "task_manager")} onclick={() => (ui.tasks = true)}>{Math.round(app.s.metrics.total_mem_mb)} MB</button>
   {/if}
-  {#if feat("isolated_accounts") && shows("session")}
+  {#if feat("isolated_accounts") && shows("session") && !(sess?.space && sess === here())}<!-- The picture of the profile says it already. -->
     <button class="chip" aria-haspopup="menu" aria-label="Session: {sess?.name ?? 'none'}" title={sess ? ["Session", netTip(sess)].filter(Boolean).join(" · ") : "Session"} onclick={(e) => menuAt(e.currentTarget, newTabModeItems())}>
       <i style:background={sess?.color ?? "var(--dot-neutral)"} class:temp={sess?.temporary}></i>
       <span class="truncate">{sess?.name ?? "No session"}</span>
@@ -98,12 +103,15 @@
     <button class="icon-btn" class:on={dock.open} class:held={!!tab?.net_held} aria-pressed={dock.open} aria-label="Developer dock{tab?.net_held ? `, ${tab.net_held} stopped requests wait` : ''}" title={tab?.net_held ? `${tab.net_held} stopped requests wait` : withHint("Developer dock", "toggle_dock")} onclick={() => toggleDock()}
       oncontextmenu={(e) => { e.preventDefault(); menuAt(e.currentTarget, devItems()); }}><Icon name="dock" /></button>
   {/if}
+  <ProfileButton />
   <button id="main-menu" class="icon-btn" class:held={fresh} aria-label={fresh ? "Main menu, an update is ready" : "Main menu"} title={fresh ? "An update is ready" : withHint("Main menu", "menu")} aria-haspopup="menu" aria-expanded={!!ui.menu} onclick={(e) => mainMenu(e.currentTarget)}><Icon name="menu" /></button>
 </header>
 
 <style>
   .held { position: relative; } .held::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
   .bar { border-bottom: 1px solid var(--border); height: var(--bar-h); display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--bar); flex: none; }
+  /* In a profile the toolbar carries its colour, so that one always knows where one is. */
+  .bar { border-bottom-color: color-mix(in srgb, var(--pc) 70%, transparent); background: linear-gradient(to left, color-mix(in srgb, var(--pc) 16%, transparent), transparent 46%), var(--bar); }
   .bar :global(.icon-btn) { width: 30px; height: 30px; flex: none; }
   .chip { display: flex; align-items: center; gap: 6px; height: 26px; max-width: 150px; margin: 0 4px; padding: 0 8px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; transition: background var(--dur); }
   .chip:hover { background: var(--surface-2); color: var(--text); }

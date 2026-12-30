@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
   import { app, isChromePage } from "./lib/store.svelte";
-  import { ui, procs, toast, confirmDialog } from "./lib/ui.svelte";
+  import { ui, procs, toast, confirmDialog, openMenu } from "./lib/ui.svelte";
   import { send, listen, recut, under, onBehind, dropUnder } from "./lib/ipc.svelte";
   import type { Msg } from "./lib/types";
   import TopBar from "./lib/TopBar.svelte";
@@ -13,15 +13,22 @@
   import { onFilePicked } from "./lib/sessionio";
   import ErrorPage from "./lib/ErrorPage.svelte";
   import { applyAccent } from "./lib/theme";
+  import { accentNow } from "./lib/profiles.svelte";
   import StartPage from "./lib/StartPage.svelte";
+  import LockPage from "./lib/LockPage.svelte";
+  import { onProfileResult } from "./lib/profiles.svelte";
   import FindBar from "./lib/FindBar.svelte";
   import { dropCards, onDownloads } from "./lib/downloads";
   import { dock } from "./lib/dock.svelte";
-  import { look, dev, feat } from "./lib/edition";
+  import { look, dev, feat, calm } from "./lib/edition";
   import PermissionAsk from "./lib/PermissionAsk.svelte";
+  import SaveLogin from "./lib/SaveLogin.svelte";
+  import LoginOffer from "./lib/LoginOffer.svelte";
+  import { logins, onLogin } from "./lib/logins.svelte";
   import { askShot, dropShots, mem, onShot } from "./lib/shots.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import Icon from "./lib/Icon.svelte";
+  import { anyMenu } from "./lib/actions";
   import { handleKey, runShortcut } from "./lib/shortcuts";
 
   let page: HTMLElement | undefined = $state();
@@ -35,6 +42,8 @@
     settings: () => import("./lib/Settings.svelte"), library: () => import("./lib/Library.svelte"), tasks: () => import("./lib/TaskManager.svelte"),
     shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"),
     extPrompt: () => import("./lib/ExtPrompt.svelte"), sessionEdit: () => import("./lib/SessionDialog.svelte"), sessionIO: () => import("./lib/SessionIODialog.svelte"),
+    profiles: () => import("./lib/ProfilesDialog.svelte"), profileEdit: () => import("./lib/ProfileDialog.svelte"), pin: () => import("./lib/PinDialog.svelte"), login: () => import("./lib/LoginDialog.svelte"),
+    agentAsk: () => import("./lib/AgentAsk.svelte"),
     sidebar: () => import("./lib/Sidebar.svelte"), device: () => import("./lib/DeviceBar.svelte"), dock: () => import("./lib/DevDock.svelte"),
     devtools: () => import("./lib/Devtools.svelte") as unknown as ReturnType<Load>,
   };
@@ -55,7 +64,8 @@
   const dtSide = $derived(app.s.settings.devtools_side ?? "right");
   const want = $derived<Record<string, boolean>>({
     settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher,
-    extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO,
+    extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO, profiles: ui.profiles, profileEdit: !!ui.profileEdit, pin: !!ui.pin, login: !!logins.edit || !!logins.pin,
+    agentAsk: !!ui.agentAsk,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
     devtools: feat("devtools_shortcut") && !!active && !!app.s.devtools?.includes(active.id) && dtSide !== "window",
   });
@@ -92,9 +102,9 @@
         }
         app.s = next;
         opened();
-        const ids = new Set(next.tabs.map((t) => t.id));
-        dropShots(ids); dropWatch(ids);
-        if (ui.selection.some((i) => !ids.has(i))) ui.selection = ui.selection.filter((i) => ids.has(i));
+        const open = new Set(next.tabs.filter((t) => !t.locked).map((t) => t.id));
+        dropShots(open); dropWatch(open); // nothing of a tab stays behind the lock
+        if (ui.selection.some((i) => !open.has(i))) ui.selection = ui.selection.filter((i) => open.has(i));
         break;
       }
       case "tab_patch": {
@@ -115,12 +125,14 @@
         onDownloads(m.items);
         break;
       }
-      case "shortcut": runShortcut(m.action); break;
+      case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else runShortcut(m.action); break;
+      case "profile_result": onProfileResult(m.ok, m.error); break;
       case "confirm_external":
         confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
         break;
       case "file_picked": onFilePicked(m); break;
       case "toast": toast(m.text, m.level); break;
+      default: onLogin(m);
     }
   }
 
@@ -164,7 +176,7 @@
     const top = Math.round(r.top), left = Math.round(r.left);
     const right = Math.round(window.innerWidth - r.right), bottom = Math.round(window.innerHeight - r.bottom);
     const key = `${top},${left},${right},${bottom}`;
-    if (key !== last) { last = key; document.documentElement.style.setProperty("--page-top", `${top}px`); send({ cmd: "layout", top, left, right, bottom }); recut(); } // what floats over the page moved with it
+    if (key !== last) { last = key; for (const [k, v] of Object.entries({ top, left, right, bottom })) document.documentElement.style.setProperty(`--page-${k}`, `${v}px`); send({ cmd: "layout", top, left, right, bottom }); recut(); } // what floats over the page moved with it
   }
   onMount(() => {
     listen(receive);
@@ -181,9 +193,9 @@
   $effect(() => {
     const st = app.s.settings, root = document.documentElement;
     if (st.theme === "system") root.removeAttribute("data-theme"); else root.dataset.theme = st.theme;
-    applyAccent(st.accent);
+    applyAccent(accentNow());
     const l = look();
-    root.dataset.corners = l.corners; root.dataset.density = l.density; root.dataset.motion = l.motion;
+    root.dataset.corners = l.corners; root.dataset.density = l.density; root.dataset.motion = calm() ? "less" : "full";
     root.style.setProperty("--tab-w", `${l.tab_width}px`);
     root.toggleAttribute("data-glass", !!app.s.glass_on);
     root.style.setProperty("--dot-size", `${st.dot_size}px`);
@@ -194,10 +206,16 @@
   const shown = $derived(active && [active.id, active.url, active.state, !!active.error].join(" "));
   $effect.pre(() => { void shown; untrack(dropUnder); });
 
+  /** A right-click always opens a menu: this one where a part of Flux has none of its own. Text fields keep Windows' menu. */
+  function anyCtx(e: MouseEvent) {
+    if (e.defaultPrevented || !(e.target instanceof Element) || e.target.closest("input, textarea, select, [contenteditable], dialog, [role='dialog'], [role='menu']")) return;
+    e.preventDefault();
+    openMenu(anyMenu(), e.clientX, e.clientY);
+  }
   const failed = (what: string) => (e: unknown) => console.error(what, e);
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} oncontextmenu={anyCtx} />
 
 {#snippet broken(_e: unknown, reset: () => void)}
   <div class="state"><p>This part of Flux stopped working.</p><button class="btn" onclick={reset}>Try again</button></div>
@@ -220,7 +238,9 @@
     <div class="col">
       <main class="page" bind:this={page} aria-label="Page">
         {#if under.src}<!-- An emulated device has its own size: its picture is not stretched over the page area. --><img class="under" src={under.src} alt="" aria-hidden="true" style:width={active?.emulation && `${active.emulation.width}px`} style:height={active?.emulation && `${active.emulation.height}px`} />{/if}
-        {#if active?.url === "about:settings"}
+        {#if active?.locked}
+          {#key active.id}<LockPage tab={active} />{/key}
+        {:else if active?.url === "about:settings"}
           {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}><Settings />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
           {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
           {:else}<p class="muted wait">Opening settings…</p>{/if}
@@ -258,8 +278,10 @@
 
 <Menu />
 <Dialog />
-{#each ["library", "tasks", "shortcuts", "clearData", "switcher", "extPrompt", "sessionEdit", "sessionIO"] as k (k)}{@render panel(k)}{/each}
+{#each ["library", "tasks", "shortcuts", "clearData", "switcher", "extPrompt", "sessionEdit", "sessionIO", "profiles", "profileEdit", "pin", "login", "agentAsk"] as k (k)}{@render panel(k)}{/each}
 <PermissionAsk />
+<LoginOffer />
+<SaveLogin />
 <Toasts />
 {#if !window.ipc}<div class="mock-pill">Mock backend: run <code>cargo run -p flux</code> for the real browser</div>{/if}
 

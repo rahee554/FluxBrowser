@@ -160,6 +160,21 @@ fn drive_flux_over_mcp() {
         shot["content"][1]["text"]
     );
 
+    // Scripts and pictures inside one call; arguments and the console.
+    let r = m.tool(
+        "run_steps",
+        json!({"tab_id":a,"steps":[
+            {"tool":"eval_js","args":{"script":"console.log(args.who); args.who","args":{"who":"agent"}}},
+            {"tool":"screenshot","args":{}},
+        ]}),
+    );
+    let said = r["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.contains("\"agent\"") && said.contains("log: agent"),
+        "{said}"
+    );
+    assert_eq!(r["content"][1]["type"], "image", "{said}");
+
     let multi = m.text(
         "multi_session_test",
         json!({"url":url,"sessions":["acct-1","acct-2"],"script":"document.title"}),
@@ -285,6 +300,83 @@ fn debugging_port_shows_pages_only() {
 }
 
 /// A browser of the agent's own without a window: the new tools work in it, and nothing of it stays behind.
+/// `run_script` (OD-032): the steps, a failure, a loop without end, no way out, and no tab left behind.
+fn whole_tests(m: &mut Mcp, page: &str) {
+    let run = |m: &mut Mcp, script: &str, ms: u64| -> Value {
+        let a = json!({"script":script,"args":{"page":page},"timeout_ms":ms});
+        let r = m.tool("run_script", a);
+        let t = r["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(&t[t.find('{').unwrap()..=t.rfind('}').unwrap()]).unwrap()
+    };
+    let tabs = |run: &mut dyn FnMut(&str, u64) -> Value| {
+        run("return (await flux.tabs()).length", 20_000)["result"]
+            .as_u64()
+            .unwrap()
+    };
+    // Asked of Flux itself, outside a script.
+    let sessions = |m: &mut Mcp| {
+        let r = m.tool("list_sessions", json!({}));
+        let t = r["content"][0]["text"].as_str().unwrap().to_string();
+        serde_json::from_str::<Value>(&t)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let had = sessions(m);
+    let mut run = |script: &str, ms: u64| run(m, script, ms);
+    let before = tabs(&mut run);
+    let v = run(
+        "const t = await flux.open(args.page);
+         await t.eval(() => { document.body.innerHTML = '<label>Name <input></label><button onclick=\"out.textContent=1+1\">Add</button><p id=out></p>'; });
+         await t.fill({'label=Name': 'x'}); await t.click('button \"Add\"');
+         await t.expect('css=#out', 'text', '2');
+         const v = await t.value('label=Name');
+         await t.reload();
+         return [v, new URL(await t.url()).port];",
+        30_000,
+    );
+    assert_eq!(v["result"], json!(["x", "8792"]), "{v}");
+    let v = run(
+        "const t = await flux.open(args.page);\nawait t.expect('css=#nothing', 'visible', null, 300)",
+        20_000,
+    );
+    assert_eq!((&v["ok"], &v["line"]), (&json!(false), &json!(2)), "{v}");
+    let v = run(
+        "flux.open(args.page); await flux.sleep(1); for(;;){}",
+        2_000,
+    );
+    assert_eq!(v["ok"], false, "{v}");
+    let v = run(
+        "let r=[]; for (const f of [() => fetch(args.page), () => import(args.page)]) try { await f(); r.push('out') } catch { r.push('no') }
+         location.href = args.page; await flux.sleep(300); return [...r, location.href.includes('8792'), typeof ipc]",
+        10_000,
+    );
+    assert_eq!(v["result"][0], "no", "{v}");
+    assert_eq!(v["result"][1], "no", "{v}");
+    assert_eq!(v["result"][2], false, "{v}");
+    assert_eq!(v["result"][3], "undefined", "{v}");
+    // The engine keeps `chrome.webview.postMessage`, but no view except Flux's own has a receiver, and web messages
+    // are off here: what is posted reaches nobody.
+    let v = run(
+        "const m = JSON.stringify({cmd:'new_tab', url: args.page});
+         chrome?.webview?.postMessage(m); chrome?.webview?.postMessage(JSON.parse(m));
+         await flux.sleep(500); return (await flux.tabs()).length",
+        10_000,
+    );
+    assert_eq!(v["result"], before, "a posted message opened a tab: {v}");
+    // One that was on its way when the script ended is closed as well.
+    let v = run("flux.open(args.page); await flux.sleep(1)", 10_000);
+    assert_eq!(v["commands"], 2, "{v}");
+    // A step that never started is not passed over in silence.
+    let v = run("flux.open(args.page)", 10_000);
+    assert!(v["logs"].to_string().contains("not done"), "{v}");
+    sleep(Duration::from_secs(1));
+    assert_eq!(tabs(&mut run), before);
+    // Nor do the sessions of the runs stay in the user's list.
+    assert_eq!(sessions(m), had);
+}
+
 #[test]
 #[ignore = "needs a desktop session + WebView2; run with --ignored"]
 fn isolated_headless_run() {
@@ -340,6 +432,7 @@ fn isolated_headless_run() {
         json!({"name":"screenshot","arguments":{"tab":tab}}),
     );
     assert!(wrong.to_string().contains("no argument 'tab'"), "{wrong}");
+    whole_tests(&mut m, page);
     assert!(dir.exists());
     drop(m); // the client is gone
     let mut c = g.0.pop().unwrap();

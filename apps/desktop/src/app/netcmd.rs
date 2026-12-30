@@ -14,8 +14,8 @@ pub type Reply = std::sync::mpsc::Sender<String>;
 
 #[derive(Default)]
 pub struct NetState {
-    /// Tabs told to load something over the automation API that has not begun yet (agentcmd.rs).
-    pub(super) asked: HashMap<String, Instant>,
+    /// Tabs told to load something over the automation API (agentcmd.rs), and whether that has begun.
+    pub(super) asked: HashMap<String, (Instant, bool)>,
     pub tabs: HashMap<String, TabNet>,
     pub rules: Vec<NetRule>,
     pub conds: HashMap<String, Conds>,
@@ -46,6 +46,15 @@ struct Boot {
 const BOOT_DEADLINE: Duration = Duration::from_secs(10);
 
 impl NetState {
+    /// Has the load an agent asked for begun? True once: what it does next can start another one.
+    pub(super) fn asked_began(&mut self, tab: &str) -> bool {
+        let began = matches!(self.asked.get(tab), Some((_, true)));
+        if began {
+            self.asked.remove(tab);
+        }
+        began
+    }
+
     pub fn booting(&self, tab: &str) -> bool {
         self.boot.get(tab).is_some_and(|b| b.url.is_some())
     }
@@ -69,6 +78,13 @@ impl NetState {
             .and_then(|b| b.url.as_mut())
             .map(|u| *u = url.to_string())
             .is_some()
+    }
+}
+
+fn forget_body(event: &mut Value) {
+    if let Some(r) = event["request"].as_object_mut() {
+        r.remove("postData");
+        r.remove("postDataEntries");
     }
 }
 
@@ -103,6 +119,7 @@ fn cdp_allowed(m: &str) -> bool {
                 | "Runtime.callFunctionOn"
                 | "Runtime.getProperties"
                 | "Runtime.releaseObjectGroup"
+                | "Runtime.terminateExecution"
                 | "Page.getLayoutMetrics"
                 | "Page.captureScreenshot"
                 | "Page.getFrameTree"
@@ -157,6 +174,8 @@ impl App {
                 if let Some(v) = self.views.get(tab) {
                     let _ = v.load_url(&u);
                 }
+                let asked = (Instant::now(), false);
+                self.net.asked.insert(tab.into(), asked);
             }
             // about:blank tab: no page load will follow, so it must not stay Loading.
             None => self.b.set_loading(tab, false),
@@ -200,6 +219,8 @@ impl App {
         for (id, url) in created {
             self.net.fetch_on.remove(&id);
             self.net.agent.forget(&id);
+            super::guard::view_made(&id);
+            self.moment_view_made(&id);
             // The page of a controlled tab was made anew: closed to the user like the one before.
             if self.agent_marks.get(&id).is_some_and(|s| s == "working") {
                 self.views.lock(&id, true);
@@ -237,32 +258,75 @@ impl App {
         }
     }
 
-    /// The session's UA or proxy changed: UA is re-sent to its live tabs; a new proxy needs a new
+    /// The session's UA, proxy or DNS server changed: UA is re-sent to its live tabs; a new proxy needs a new
     /// WebView2 environment, so the session's views are dropped and recreated (tab metadata kept).
-    pub(super) fn session_net_changed(
+    /// This session and the ones made from it for a DNS server, as they are now.
+    pub(super) fn with_dns_sessions(&self, sid: &str) -> Vec<crate::model::Session> {
+        let of = |s: &&crate::model::Session| s.id == sid || s.home.as_deref() == Some(sid);
+        self.b.sessions.iter().filter(of).cloned().collect()
+    }
+
+    pub(super) fn sessions_net_changed(&mut self, old: Vec<crate::model::Session>) {
+        for s in old {
+            let id = s.id.clone();
+            self.session_net_changed(&id, Some(s));
+        }
+    }
+
+    /// Run `expr` in a world of its own in the page of `tab`: the page can neither see nor change what is done
+    /// there. `only` = the origins the page may have; another page gets nothing.
+    pub(super) fn eval_apart(
         &mut self,
-        sid: &str,
-        old: Option<(Option<String>, Option<String>, String)>,
+        tab: &str,
+        expr: String,
+        only: Option<Vec<String>>,
+        done: impl FnOnce(&mut App, Result<Value, String>) + 'static,
     ) {
-        let (Some((ua, px, profile)), Some(s)) = (old, self.b.session(sid)) else {
+        let t = tab.to_string();
+        self.cdp(tab, "Page.getFrameTree", json!({}), move |app, r| {
+            let f = r.unwrap_or_default();
+            let f = &f["frameTree"]["frame"];
+            let at = f["url"].as_str().and_then(crate::permissions::origin_of);
+            if only.is_some_and(|o| at.is_none_or(|a| !o.contains(&a))) {
+                return done(app, Err("the tab shows another site now: open the site of this request first".into()));
+            }
+            let p = json!({"frameId": f["id"], "worldName": "flux-resend"});
+            let t2 = t.clone();
+            app.cdp(&t, "Page.createIsolatedWorld", p, move |app, r| {
+                let Some(ctx) = r.ok().and_then(|v| v["executionContextId"].as_i64()) else {
+                    return done(app, Err("the page is not ready".into()));
+                };
+                let p = json!({"contextId": ctx, "expression": expr, "awaitPromise": true, "returnByValue": true});
+                app.cdp(&t2, "Runtime.evaluate", p, move |app, r| {
+                    done(app, r.map_err(|e| e.to_string()))
+                });
+            });
+        });
+    }
+
+    pub(super) fn session_net_changed(&mut self, sid: &str, old: Option<crate::model::Session>) {
+        let (Some(old), Some(s)) = (old, self.b.session(sid)) else {
             return;
         };
-        if s.proxy != px {
-            let new_env = crate::webviews::env_of(s.proxy.as_deref());
+        let (ua, profile) = (old.user_agent.clone(), old.profile.clone());
+        let (was, new) = (Env::saved(&old), Env::saved(s));
+        if was != new {
+            let new_env = new.dir();
             // The old environment's copy of this profile is orphaned: queue it for sweep (locked until
             // its views are gone). Switching back to an environment cancels its pending sweep.
             let cancel = crate::webviews::env_entry(&profile, &new_env);
             self.pending_profiles.retain(|e| *e != cancel);
-            self.pending_profiles.push(crate::webviews::env_entry(
-                &profile,
-                &crate::webviews::env_of(px.as_deref()),
-            ));
+            self.pending_profiles
+                .push(crate::webviews::env_entry(&profile, &was.dir()));
             self.save_pending();
             self.views.drop_profile(&profile);
-            self.toast(
-                "info",
-                "Proxy changed: this session's tabs were reloaded in a new browser environment",
-            );
+            self.xt.synced.remove(&profile);
+            if was.proxy != new.proxy {
+                self.toast(
+                    "info",
+                    "Proxy changed: this session's tabs were reloaded in a new browser environment",
+                );
+            }
         } else if s.user_agent != ua {
             let tabs: Vec<String> = self
                 .b
@@ -285,23 +349,30 @@ impl App {
     /// An open page hears of a change at once, by an override that ends with the next page (`ua_live_end`).
     fn ua_step(&mut self, tab: &str, fresh: bool) -> Option<(String, Value)> {
         let eff = self.b.settings.effective();
-        let cond = self.net.conds.get(tab).filter(|_| eff.per_tab_ua);
-        let has_cond = cond.is_some();
         let t = self.b.tab(tab);
         let sess = t.and_then(|t| self.b.session(&t.session_id));
+        let of = t.and_then(|t| self.b.owner_profile(&t.session_id));
+        // The user agent of a profile is public, and when it is fixed nothing else counts (OD-028).
+        let (profile, strict) = of.map_or((false, false), |s| (true, s.ua_fixed()));
+        let cond = self
+            .net
+            .conds
+            .get(tab)
+            .filter(|_| eff.per_tab_ua && !strict);
+        let has_cond = cond.is_some();
         let ua = cond.and_then(|c| c.user_agent.as_deref()).or(t
             .and_then(|t| t.emulation.as_ref())
-            .filter(|_| eff.responsive_toolbar)
+            .filter(|_| eff.responsive_toolbar && !strict)
             .and_then(|e| e.user_agent.as_deref()));
         let normal = sess
             .and_then(|s| s.user_agent.clone())
-            .filter(|_| eff.per_tab_ua)
-            .or_else(|| self.b.settings.user_agent.clone());
+            .filter(|_| eff.per_tab_ua || profile)
+            .or_else(|| self.b.settings.user_agent.clone().filter(|_| !strict));
         let live = (!fresh && ua.is_none())
-            .then(|| crate::ua::now(t.map_or("", |t| t.url.as_str()), normal.as_deref()))
+            .then(|| crate::ua::now(t.map_or("", |t| t.url.as_str()), normal.as_deref(), strict))
             .flatten();
         let ua = ua.map(String::from);
-        crate::ua::set_tab(tab, normal, ua.is_some());
+        crate::ua::set_tab(tab, normal, ua.is_some(), strict);
         if live.is_some() {
             self.net.ua_live.insert(tab.into());
         } else {
@@ -368,6 +439,24 @@ impl App {
         let eff = self.b.settings.effective();
         platform::set_devtools_allowed(eff.devtools_shortcut);
         self.views.set_devtools_all(eff.devtools_shortcut);
+        // A switch that decides about proxies or DNS servers: the pages it is about move to the right environment.
+        let moved: Vec<String> = self
+            .b
+            .sessions
+            .iter()
+            .filter(|s| Env::of(s, old) != Env::of(s, &eff))
+            .map(|s| s.profile.clone())
+            .collect();
+        for p in moved {
+            self.views.drop_profile(&p);
+            self.xt.synced.remove(&p);
+        }
+        if !eff.page_tools {
+            self.ask_pick_end();
+            self.moments_end(false);
+            self.points_end(false);
+            crate::compare::retain(|_| false);
+        }
         let dev = self.b.settings.developer_mode;
         if !dev {
             self.net.conds.clear();
@@ -377,6 +466,7 @@ impl App {
         }
         if !eff.request_rules {
             self.intercept_off_all(true);
+            self.net.icpt.forget_all();
         } else if !eff.dock {
             self.intercept_off_all(false);
         }
@@ -481,13 +571,10 @@ impl App {
                 let Some(sid) = session_id else {
                     return self.toast("error", "session_id is required for scope 'session'");
                 };
-                let old = self
-                    .b
-                    .session(&sid)
-                    .map(|s| (s.user_agent.clone(), s.proxy.clone(), s.profile.clone()));
+                let old = self.with_dns_sessions(&sid);
                 let r = self.b.update_session(&sid, None, None, Some(ua), None);
                 if r.is_ok() {
-                    self.session_net_changed(&sid, old);
+                    self.sessions_net_changed(old);
                 }
                 self.report(r);
             }
@@ -502,15 +589,19 @@ impl App {
             .map(|t| t.session_id.clone())
             .unwrap_or_default();
         let no_rules = Vec::new();
-        let rules = if self.b.settings.effective().request_rules {
+        let rules = if self.b.settings.effective().request_rules && !self.is_secret(tab) {
             &self.net.rules
         } else {
             &no_rules
         };
-        let mut pats: Vec<Value> = net::patterns_for(rules, tab, &sess)
-            .iter()
-            .map(|p| json!({"urlPattern": p, "requestStage": "Request"}))
-            .collect();
+        let mut pats: Vec<Value> = vec![];
+        for (stage, answers) in [("Request", false), ("Response", true)] {
+            pats.extend(
+                net::patterns_for(rules, tab, &sess, answers)
+                    .iter()
+                    .map(|p| json!({"urlPattern": p, "requestStage": stage})),
+            );
+        }
         if self.b.settings.effective().request_rules {
             pats.extend(self.net.icpt.patterns(tab));
         }
@@ -547,9 +638,11 @@ impl App {
     pub(super) fn net_prune(&mut self) {
         let b = &self.b;
         self.net.tabs.retain(|id, _| b.tab(id).is_some());
+        self.net.asked.retain(|id, _| b.tab(id).is_some());
         self.net.conds.retain(|id, _| b.tab(id).is_some());
         self.net.icpt.retain(|id| b.tab(id).is_some());
         crate::ua::retain(|id| b.tab(id).is_some());
+        crate::compare::retain(|id| b.tab(id).is_some());
         // A boot whose view is gone (closed, suspended, dropped) can never finish.
         let views = &self.views;
         self.net.boot.retain(|id, _| views.get(id).is_some());
@@ -562,7 +655,10 @@ impl App {
     }
 
     pub(super) fn net_fill_state(&self, st: &mut State) {
+        let ua = self.b.settings.effective().per_tab_ua;
         for t in &mut st.tabs {
+            let c = self.net.conds.get(&t.id).filter(|_| ua);
+            t.user_agent = c.and_then(|c| c.user_agent.clone());
             t.net_capture = self.net.tabs.get(&t.id).is_some_and(|n| n.capture);
             t.zoom = self.zoom.get(&t.id).copied();
             t.net_held = self.net.icpt.count(&t.id);
@@ -575,9 +671,21 @@ impl App {
     // ---------- events ----------
 
     pub(super) fn cdp_event(&mut self, tab: String, session: String, method: String, json: String) {
-        let Ok(v) = serde_json::from_str::<Value>(&json) else {
+        let Ok(mut v) = serde_json::from_str::<Value>(&json) else {
             return;
         };
+        // A request that may carry a password just filled in or typed: its body is not kept, for the request list,
+        // a HAR file, a repeat or an agent.
+        if matches!(
+            method.as_str(),
+            "Network.requestWillBeSent" | "Fetch.requestPaused"
+        ) && self.login_shields(&tab)
+        {
+            forget_body(&mut v);
+        }
+        if method == "Page.screencastFrame" {
+            return self.moment_frame(&tab, &mut v);
+        }
         if self.agent_event(&tab, &session, &method, &v) || !session.is_empty() {
             return;
         }
@@ -618,6 +726,14 @@ impl App {
         }
     }
 
+    /// An agent has a rule that is on for this tab, or may stop its requests.
+    pub(super) fn agent_changes_requests(&self, tab: &str) -> bool {
+        let sess = self.b.tab(tab).map_or("", |t| t.session_id.as_str());
+        let on = self.b.settings.effective().request_rules;
+        (on && net::agent_rules(&self.net.rules, tab, sess))
+            || (self.agents.is_some() && self.net.icpt.watches(tab))
+    }
+
     fn fetch_paused(&mut self, tab: &str, v: &Value) {
         let (Some(rid), Some(url)) = (v["requestId"].as_str(), v["request"]["url"].as_str()) else {
             return;
@@ -628,12 +744,17 @@ impl App {
             .tab(tab)
             .map(|t| t.session_id.clone())
             .unwrap_or_default();
-        // Rules act on requests; at the answer only the interceptor stops.
         let answer = !v["responseStatusCode"].is_null() || !v["responseErrorReason"].is_null();
         let on = self.b.settings.effective().request_rules;
-        let rule = net::rule_for(&self.net.rules, tab, &sess, url)
-            .filter(|_| on && !answer)
+        let rule = net::rule_for(&self.net.rules, tab, &sess, answer, url)
+            // A request that failed has no answer to change.
+            .filter(|_| on && v["responseErrorReason"].is_null())
+            // A page with a password in it is closed to agents, and so are the requests it makes.
+            .filter(|r| !(r.by_agent && self.login_shields(tab)))
             .cloned();
+        if rule.as_ref().is_some_and(|r| r.by_agent) {
+            self.login_agent_made(tab, &nid);
+        }
         let capture = self.net.tabs.get(tab).is_some_and(|t| t.capture);
         let Some(rule) = rule else {
             if self.intercept_hold(tab, v) {
@@ -687,7 +808,7 @@ impl App {
                 );
             }
             Action::ModifyHeaders { set, remove } => {
-                let mut h: Vec<(String, String)> = v["request"]["headers"]
+                let h: Vec<(String, String)> = v["request"]["headers"]
                     .as_object()
                     .map(|o| {
                         o.iter()
@@ -695,12 +816,7 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                h.retain(|(k, _)| {
-                    !remove.iter().any(|r| r.eq_ignore_ascii_case(k))
-                        && !set.iter().any(|(s, _)| s.eq_ignore_ascii_case(k))
-                });
-                h.extend(set);
-                let h: Vec<Value> = h
+                let h: Vec<Value> = net::change_headers(h, &set, &remove)
                     .iter()
                     .map(|(k, v)| json!({"name": k, "value": v}))
                     .collect();
@@ -710,7 +826,20 @@ impl App {
                     json!({"requestId": rid, "headers": h}),
                 );
             }
-            Action::Redirect { url } => {
+            Action::ModifyResponse { set, remove } => {
+                let h = net::change_headers(super::intercept::answer_headers(v), &set, &remove);
+                let h: Vec<Value> = h
+                    .iter()
+                    .map(|(k, v)| json!({"name": k, "value": v}))
+                    .collect();
+                self.cdp0(
+                    tab,
+                    "Fetch.continueResponse",
+                    json!({"requestId": rid, "responseCode": v["responseStatusCode"], "responseHeaders": h}),
+                );
+            }
+            Action::Redirect { url: to } => {
+                let url = net::redirect_to(&rule.pattern, &to, url);
                 self.cdp0(
                     tab,
                     "Fetch.continueRequest",
@@ -733,16 +862,21 @@ impl App {
 
     // ---------- shared operations ----------
 
-    /// Tabs of private (temporary) sessions are never captured, replayed or exported.
+    /// Tabs of private sessions and of the secret profile are never captured, replayed or exported.
     pub(super) fn is_private_tab(&self, tab: &str) -> bool {
         self.b
             .tab(tab)
             .and_then(|t| self.b.session(&t.session_id))
-            .is_some_and(|s| s.temporary)
+            .is_some_and(|s| s.discreet())
+    }
+
+    pub(super) fn is_secret(&self, tab: &str) -> bool {
+        self.b.tab(tab).is_some_and(|t| self.b.is_secret_tab(t))
     }
 
     /// The user takes a tab over or hands it back: nothing they do in between is kept where an agent can read it.
     pub(super) fn net_forget_tab(&mut self, tab: &str) {
+        self.moment_end(tab);
         self.intercept_off(tab);
         if self.net.tabs.get(tab).is_some_and(|t| t.capture) {
             self.net_capture(tab, false);
@@ -751,9 +885,10 @@ impl App {
             t.clear();
             t.console.clear();
         }
+        self.net.icpt.forget(tab);
     }
 
-    fn net_capture(&mut self, tab: &str, on: bool) {
+    pub(super) fn net_capture(&mut self, tab: &str, on: bool) {
         if on && self.is_private_tab(tab) {
             return self.toast("error", "Network capture is unavailable in private windows");
         }
@@ -813,7 +948,13 @@ impl App {
         );
     }
 
-    fn net_har(&mut self, tab: &str, secrets: bool) -> Result<std::path::PathBuf, String> {
+    /// `agent`: without what the page asked of sites agents may not use.
+    fn net_har(
+        &mut self,
+        tab: &str,
+        secrets: bool,
+        agent: bool,
+    ) -> Result<std::path::PathBuf, String> {
         if self.is_private_tab(tab) {
             return Err("Network data of private windows can't be exported".into());
         }
@@ -822,7 +963,9 @@ impl App {
             .tabs
             .get(tab)
             .ok_or("no network data for this tab")?;
-        let h = net::har(&tn.all(), secrets, env!("CARGO_PKG_VERSION"));
+        let mut all = tn.all();
+        all.retain(|r| !agent || self.guard_sees_request(&r.e.url));
+        let h = net::har(&all, secrets, env!("CARGO_PKG_VERSION"));
         let dir = self.views.data_dir.with_file_name("exports");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let short: String = tab.chars().take(8).collect();
@@ -852,10 +995,10 @@ impl App {
         let private = match &rule.scope {
             net::Scope::Global => false,
             net::Scope::Tab { id } => self.is_private_tab(id),
-            net::Scope::Session { id } => self.b.session(id).is_some_and(|s| s.temporary),
+            net::Scope::Session { id } => self.b.session(id).is_some_and(|s| s.discreet()),
         };
         if private {
-            return Err("Request rules can't target private windows".into());
+            return Err("Request rules can't target private tabs or the secret profile".into());
         }
         self.store.rule_upsert(&rule).map_err(|e| e.to_string())?;
         match self.net.rules.iter_mut().find(|r| r.id == rule.id) {
@@ -884,7 +1027,7 @@ impl App {
             .ok_or_else(|| "Open a tab in this session first".to_string())
     }
 
-    fn cookies_list(
+    pub(super) fn cookies_list(
         &mut self,
         sid: &str,
         url: Option<String>,
@@ -957,7 +1100,7 @@ impl App {
             } => match if include_secrets && !confirm {
                 Err("Including secrets in a HAR needs confirmation".to_string())
             } else {
-                self.net_har(&id, include_secrets)
+                self.net_har(&id, include_secrets, false)
             } {
                 Ok(p) => self.toast("info", &format!("HAR saved: {}", p.display())),
                 Err(e) => self.toast("error", &e),
@@ -970,17 +1113,12 @@ impl App {
                     return self.toast("error", "no such request");
                 };
                 let expr = format!("{}.then(r=>r.status)", net::fetch_js(&rec));
-                self.cdp(
-                    &id,
-                    "Runtime.evaluate",
-                    json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
-                    |app, r| match r {
-                        Ok(v) if v.get("exceptionDetails").is_none() => {
-                            app.toast("info", "Request replayed")
-                        }
-                        _ => app.toast("error", "Replay failed"),
-                    },
-                );
+                self.eval_apart(&id, expr, None, |app, r| match r {
+                    Ok(v) if v.get("exceptionDetails").is_none() => {
+                        app.toast("info", "Request replayed")
+                    }
+                    _ => app.toast("error", "Replay failed"),
+                });
             }
             Cmd::NetConditions {
                 id,
@@ -1047,7 +1185,7 @@ impl App {
         }
     }
 
-    fn cookies_msg(&self, sid: &str, r: Result<Value, String>) {
+    pub(super) fn cookies_msg(&self, sid: &str, r: Result<Value, String>) {
         match r {
             Ok(c) => self.send_json(&json!({"type": "cookies", "session_id": sid, "cookies": c})),
             Err(e) => self.toast("error", &e),
@@ -1055,6 +1193,97 @@ impl App {
     }
 
     // ---------- automation ----------
+
+    /// One step of a page tool the user started. Only what those need, and without the lock an agent puts on a tab.
+    pub(super) fn user_step(&mut self, r: crate::automation::Req) {
+        let no = |e: &str| json!({"ok": false, "error": e});
+        let Kind::Net(n) = r.kind else {
+            return reply(&r.tx, no("not a step of a page tool"));
+        };
+        let tab = r.tabs.first().cloned().unwrap_or_default();
+        if self.b.tab_locked(&tab) || self.views.get(&tab).is_none() {
+            return reply(&r.tx, no("the tab was closed"));
+        }
+        match *n {
+            Net::Info { id } => {
+                let Some(b) = self.b.tab(&id) else {
+                    return reply(&r.tx, no("the tab was closed"));
+                };
+                let v = json!({"loading": b.state == TabState::Loading, "booting": self.net.booting(&id),
+                               "url": b.url, "title": b.title, "error": self.b.errors.get(&id)});
+                reply(&r.tx, json!({"ok": true, "result": v}))
+            }
+            Net::Look { id, method, params } => self.look(&id, &method, params, r.tx),
+            Net::Cdp {
+                id, method, params, ..
+            } if [
+                "Page.captureScreenshot",
+                "Runtime.evaluate",
+                "Runtime.releaseObjectGroup",
+            ]
+            .contains(&method.as_str()) =>
+            {
+                let tx = r.tx;
+                self.cdp(&id, &method, params, move |_, r| {
+                    reply(
+                        &tx,
+                        match r {
+                            Ok(v) => json!({"ok": true, "result": v}),
+                            Err(e) => no(&e),
+                        },
+                    )
+                })
+            }
+            _ => reply(&r.tx, no("not a step of a page tool")),
+        }
+    }
+
+    /// `Net::Look`: load again, read the page in a world of its own, or list its errors.
+    fn look(&mut self, id: &str, method: &str, p: Value, tx: Reply) {
+        use crate::compare::{ERRORS, LOOK};
+        let ok = |v: Value| json!({"ok": true, "result": v});
+        if method == LOOK {
+            let js = p["js"].as_str().unwrap_or("").to_string();
+            return self.eval_apart(id, js, None, move |_, r| {
+                let v = match r.and_then(|v| platform::cdp_result(&v)) {
+                    Ok(v) => ok(v),
+                    Err(e) => json!({"ok": false, "error": e}),
+                };
+                reply(&tx, v)
+            });
+        }
+        if method == ERRORS {
+            let from = p["from"].as_i64().unwrap_or(0);
+            let l: Vec<&str> = self
+                .net
+                .tabs
+                .get(id)
+                .into_iter()
+                .flat_map(|t| &t.console)
+                .filter(|m| m.level == "error" && m.ts >= from)
+                .map(|m| m.text.as_str())
+                .collect();
+            return reply(&tx, ok(json!(l)));
+        }
+        self.net
+            .asked
+            .insert(id.to_string(), (Instant::now(), false));
+        // Without the cache: both times the page is loaded the same way.
+        self.cdp(
+            id,
+            "Page.reload",
+            json!({"ignoreCache": true}),
+            move |_, r| {
+                reply(
+                    &tx,
+                    match r {
+                        Ok(_) => ok(Value::Null),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    },
+                )
+            },
+        );
+    }
 
     pub(super) fn auto_net(&mut self, n: Net, tx: Reply) {
         let known = |app: &App, id: &str| app.b.tab(id).is_some();
@@ -1099,12 +1328,17 @@ impl App {
                     method,
                 };
                 let tn = self.net.tabs.get(&id);
-                let rows: Vec<Value> = tn
-                    .map(|t| t.list(&f, limit.unwrap_or(50).clamp(1, 500)))
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|r| json!(r.e))
-                    .collect();
+                // Of a request to a site agents may not use: that there was one, not for what. Before the filter,
+                // or its text would find out the rest letter by letter.
+                let all = tn.map(|t| t.all()).unwrap_or_default().into_iter();
+                let mut rows: Vec<net::NetEntry> = all.map(|r| r.e.clone()).collect();
+                for e in &mut rows {
+                    if !self.guard_sees_request(&e.url) {
+                        e.url = format!("https://{}/", super::guard::name_of(&e.url));
+                    }
+                }
+                rows.retain(|e| f.matches(e));
+                rows.drain(..rows.len().saturating_sub(limit.unwrap_or(50).clamp(1, 500)));
                 reply(
                     &tx,
                     json!({"ok": true, "capture": tn.is_some_and(|t| t.capture),
@@ -1117,6 +1351,11 @@ impl App {
                 body,
                 include_secrets,
             } => {
+                let rec = self.net.tabs.get(&id).and_then(|t| t.get(&req_id));
+                if rec.is_some_and(|r| !self.guard_sees_request(&r.e.url)) {
+                    let e = super::guard::OTHER_SITE;
+                    return reply(&tx, json!({"ok": false, "error": e}));
+                }
                 self.net_detail(&id, &req_id, body, include_secrets, move |_, r| match r {
                     Ok(mut v) => {
                         v["ok"] = json!(true);
@@ -1130,7 +1369,7 @@ impl App {
                 include_secrets,
             } => reply(
                 &tx,
-                match self.net_har(&id, include_secrets) {
+                match self.net_har(&id, include_secrets, true) {
                     Ok(p) => json!({"ok": true, "path": p}),
                     Err(e) => json!({"ok": false, "error": e}),
                 },
@@ -1146,7 +1385,10 @@ impl App {
                 }
                 let r = serde_json::from_value::<NetRule>(rule)
                     .map_err(|e| e.to_string())
-                    .and_then(|r| self.net_rule_upsert(r.clone()).map(|_| r.id));
+                    .and_then(|mut r| {
+                        r.by_agent = true;
+                        self.net_rule_upsert(r.clone()).map(|_| r.id)
+                    });
                 self.touch();
                 reply(
                     &tx,
@@ -1213,6 +1455,10 @@ impl App {
                 });
             }
             Net::Info { id } => self.agent_info(&id, tx),
+            Net::Look { id, method, params } => {
+                self.agent_prepare(&id);
+                self.look(&id, &method, params, tx)
+            }
             Net::Refs { id, doc } => self.agent_refs(&id, doc, &tx),
             Net::Dialog { id, action, text } => self.agent_dialog(&id, &action, text, tx),
             Net::Cdp {
@@ -1227,11 +1473,14 @@ impl App {
                 if !self.ensure_live(&id) {
                     return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
                 }
-                if method.starts_with("Input.") && self.b.active_tab_id.as_deref() != Some(&id) {
-                    self.b.activate(&id, now_ms());
-                    self.finish();
+                // Input reaches a tab behind the one in front (tests/e2e_agent.rs), which only has to be drawn:
+                // every `page_info` sees to that, also in a tab whose last command is a while ago.
+                if method.starts_with("Input.") {
+                    let (quiet, _) = std::sync::mpsc::channel();
+                    self.agent_info(&id, quiet);
+                } else {
+                    self.agent_prepare(&id);
                 }
-                self.agent_prepare(&id);
                 if let Some(why) = self.net.agent.block(&id, &tx) {
                     return reply(&tx, json!({"ok": false, "error": why}));
                 }

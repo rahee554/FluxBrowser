@@ -10,6 +10,8 @@ pub struct ShieldState {
     blocked: HashMap<String, u32>,
     total: u64,
     sites_off: Vec<String>,
+    /// Switched off from a tab of the secret profile: until Flux ends, and never written down.
+    sites_off_secret: Vec<String>,
 }
 
 const SITES_KEY: &str = "shield_sites_off";
@@ -28,6 +30,7 @@ impl ShieldState {
             blocked: HashMap::new(),
             total: 0,
             sites_off: super::extcmd::stored_json(store, SITES_KEY),
+            sites_off_secret: vec![],
         }
     }
 }
@@ -54,7 +57,8 @@ impl App {
             c.https_upgrade = st.privacy.https_upgrade;
             c.strip_params = st.privacy.strip_params;
             c.lists = st.shields.enabled_ids();
-            c.sites_off = self.shield.sites_off.iter().cloned().collect();
+            let off = self.shield.sites_off.iter();
+            c.sites_off = off.chain(&self.shield.sites_off_secret).cloned().collect();
         }
         let ov = self
             .b
@@ -108,7 +112,7 @@ impl App {
         }
     }
 
-    pub(super) fn shield_fill_state(&self, st: &mut State) {
+    pub(super) fn shield_fill_state(&self, st: &mut State, agent: bool) {
         for t in &mut st.tabs {
             t.shield_blocked = self.shield.blocked.get(&t.id).copied().unwrap_or(0);
         }
@@ -123,6 +127,10 @@ impl App {
                 .collect(),
         };
         st.shield_sites_disabled = self.shield.sites_off.clone();
+        if !agent && !self.b.secret_locked() {
+            let more = self.shield.sites_off_secret.iter().cloned();
+            st.shield_sites_disabled.extend(more);
+        }
         let status = self.shield.sh.status.lock().unwrap();
         st.settings.shields.lists = if self.shield.sh.is_custom() {
             let s = status.get("custom").cloned().unwrap_or_default();
@@ -206,11 +214,13 @@ impl App {
                 self.shield.blocked.insert(tab, 0);
             }
             ShieldEv::Redirect(tab, url) => {
+                super::guard::goes_again(&tab);
                 if let Some(v) = self.views.get(&tab) {
                     let _ = v.load_url(&url);
                 }
             }
-            ShieldEv::UpgradeFailed(_, host) => {
+            ShieldEv::UpgradeFailed(tab, host) => {
+                let quiet = self.b.tab_locked(&tab);
                 self.shield
                     .sh
                     .cfg
@@ -218,6 +228,9 @@ impl App {
                     .unwrap()
                     .http_ok
                     .insert(host.clone());
+                if quiet {
+                    return;
+                }
                 self.toast(
                     "error",
                     &format!(
@@ -237,10 +250,17 @@ impl App {
                     self.toast("error", "Invalid host name");
                     return true;
                 };
-                self.shield.sites_off.retain(|x| *x != h);
-                if !enabled {
-                    self.shield.sites_off.push(h);
-                    self.shield.sites_off.sort();
+                let front = self.b.active_tab_id.as_deref();
+                let secret = front.is_some_and(|t| self.is_secret(t));
+                self.shield.sites_off_secret.retain(|x| *x != h);
+                if !enabled && secret {
+                    self.shield.sites_off_secret.push(h);
+                } else {
+                    self.shield.sites_off.retain(|x| *x != h);
+                    if !enabled {
+                        self.shield.sites_off.push(h);
+                        self.shield.sites_off.sort();
+                    }
                 }
                 let _ = self.store.kv_set(
                     SITES_KEY,
@@ -262,9 +282,14 @@ impl App {
             Cmd::ShieldSession {
                 session_id,
                 enabled,
-            } => match self.b.sessions.iter_mut().find(|s| s.id == *session_id) {
-                Some(s) => {
-                    s.shields = *enabled;
+            } => match self.b.session(session_id) {
+                Some(_) => {
+                    let of = |s: &&mut crate::model::Session| {
+                        s.id == *session_id || s.home.as_ref() == Some(session_id)
+                    };
+                    for s in self.b.sessions.iter_mut().filter(of) {
+                        s.shields = *enabled;
+                    }
                     self.b.dirty = true;
                     self.shield_sync();
                 }

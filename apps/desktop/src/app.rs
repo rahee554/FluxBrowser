@@ -1,6 +1,7 @@
 //! Glue: dispatches UI commands and webview events onto `Browser`, then reconciles views,
 //! persists, and pushes a full state snapshot to the chrome view.
 use crate::automation::{Kind, Req};
+use crate::webviews::{self, Env};
 use crate::{
     browser::Browser,
     ipc::{self, Cmd, Msg, WindowAction},
@@ -23,19 +24,29 @@ use tao::{
 use wry::WebView;
 
 mod agentcmd;
+mod askcmd;
 mod cdp;
 mod extcmd;
+pub mod guard;
 pub mod intercept;
+pub mod logincmd;
+mod momentcmd;
 mod netcmd;
 mod pagecmd;
 mod perfcmd;
+mod pointcmd;
+pub mod profilecmd;
+pub mod scriptcmd;
 pub mod sessionio;
 mod shieldcmd;
+pub mod toolcmd;
 use netcmd::NetState;
 use shieldcmd::ShieldState;
 
 /// Debounce for persist + state push on high-frequency webview events.
 const FLUSH_EVERY: Duration = Duration::from_millis(150);
+/// A headless run without any command for this long ends by itself.
+const HEADLESS_FOR: Duration = Duration::from_secs(30 * 60);
 /// Where the window of a headless run is (physical px): outside every screen.
 pub const OFF_SCREEN: i32 = -20_000;
 
@@ -148,11 +159,11 @@ pub struct App {
     last_max: bool,
     /// UI declared it applies `tab_patch` (Ready { patches: true }).
     patches: bool,
-    /// The chrome UI has sent Ready at least once; `ready_retries` counts reloads done while waiting.
+    /// The chrome UI has sent Ready at least once; `unready` counts the checks while waiting for it.
     ui_ready: bool,
     /// Page zoom per tab (not persisted; a missing entry is 100%).
     zoom: std::collections::HashMap<String, f64>,
-    ready_retries: u8,
+    unready: u8,
     /// Tabs changed by title/url/loading/favicon/nav events since the last push.
     patched: std::collections::BTreeSet<String>,
     /// A full snapshot is owed (something other than a tab-field event called `touch`).
@@ -166,6 +177,7 @@ pub struct App {
     glass_on: bool,
     /// The local automation API; `None` while agent control is off (docs/MCP.md).
     agents: Option<crate::automation::Server>,
+    guard: guard::Guard,
     /// What the UI was last told: an agent is working.
     agent_active: bool,
     /// What the tab strip shows about agents, and which pages are closed to the user's input.
@@ -182,6 +194,14 @@ pub struct App {
     devtools_for: Option<(String, Instant)>,
     /// Store page that has our install button: tab, address, state of the button.
     store_page: Option<(String, String, &'static str)>,
+    /// Tab and world of the last page check (toolcmd.rs).
+    tools_check: Option<(String, i64)>,
+    asks: askcmd::Asks,
+    moments: momentcmd::Moments,
+    points: pointcmd::Points,
+    scripts: scriptcmd::Hosts,
+    lock: profilecmd::Lock,
+    logins: logincmd::LoginState,
 }
 
 /// Theme and glass of the window. Set before it is shown, so that it never appears in the wrong colour.
@@ -250,7 +270,7 @@ impl App {
         let mut views = Views::new(
             data_dir,
             proxy.clone(),
-            b.settings.proxy.clone(),
+            (b.settings.proxy.clone(), b.settings.dns_server.clone()),
             b.settings.cache.max_mb,
             port,
         );
@@ -302,7 +322,7 @@ impl App {
             patches: false,
             ui_ready: false,
             zoom: Default::default(),
-            ready_retries: 0,
+            unready: 0,
             patched: Default::default(),
             full_due: false,
             net,
@@ -313,6 +333,7 @@ impl App {
             background_rev: crate::assets::background_rev(),
             glass_on,
             agents: None,
+            guard: Default::default(),
             agent_active: false,
             agent_marks: Default::default(),
             headless: None,
@@ -324,7 +345,15 @@ impl App {
             perm_views: vec![],
             devtools_for: None,
             store_page: None,
+            tools_check: None,
+            asks: Default::default(),
+            moments: Default::default(),
+            points: Default::default(),
+            scripts: Default::default(),
+            lock: Default::default(),
+            logins: Default::default(),
         };
+        app.vault_start();
         app.save_pending();
         app.load_tab_sleep();
         app.ext_init();
@@ -361,12 +390,10 @@ impl App {
         let id = match left.map(|t| t.id.clone()) {
             Some(id) => id,
             None => {
-                // Never a private session or one with its own proxy (that one has no port).
-                let s = self
-                    .b
-                    .sessions
-                    .iter()
-                    .find(|s| !s.temporary && s.proxy.is_none());
+                // Never a private session or one with its own proxy or DNS server (those have no port).
+                let s = self.b.sessions.iter().find(|s| {
+                    !s.temporary && s.space.is_none() && s.proxy.is_none() && s.dns_server.is_none()
+                });
                 let Some(sid) = s.map(|s| s.id.clone()) else {
                     return;
                 };
@@ -411,7 +438,9 @@ impl App {
             cache_freed_mb: Some(self.perf.freed_mb),
         };
         let mut st = self.b.state_lite(Metrics::default());
-        self.fill_state(&mut st);
+        st.tabs
+            .retain(|t| t.workspace_id != crate::browser::AGENT_SPACE);
+        self.fill_state(&mut st, false);
         let revs = (self.b.history_rev, self.b.bookmarks_rev);
         let mut stale = vec!["metrics"];
         if self.sent_revs.is_some_and(|r| r.0 == revs.0) {
@@ -455,18 +484,25 @@ impl App {
 
     fn snapshot(&self, m: Metrics) -> State {
         let mut st = self.b.state(m);
-        self.fill_state(&mut st);
+        self.fill_state(&mut st, true);
+        // Only agents get this one.
+        self.b.without_secret(&mut st);
+        self.guard_hide(&mut st);
         st
     }
 
-    fn fill_state(&self, st: &mut State) {
+    fn fill_state(&self, st: &mut State, agent: bool) {
         self.net_fill_state(st);
-        self.shield_fill_state(st);
+        self.shield_fill_state(st, agent);
         self.ext_fill_state(st);
         st.background_rev = self.background_rev;
         st.glass_on = self.glass_on;
         st.agent = self.agents.as_ref().map(|a| crate::model::AgentView {
             tabs: self.agent_marks.clone(),
+            names: match agent || self.agent_marks.is_empty() {
+                true => Default::default(),
+                false => guard::lock(&a.board()).names(self.agent_marks.keys()),
+            },
             ..a.view()
         });
         st.debug_port = self.views.debug_port;
@@ -486,6 +522,7 @@ impl App {
             focused: self.focused,
             fullscreen: self.win.fullscreen().is_some(),
         };
+        self.b.mask(st);
     }
 
     /// Mark state changed; persist + push happen at most every `FLUSH_EVERY`.
@@ -504,14 +541,17 @@ impl App {
     }
 
     pub fn flush_due(&self) -> Option<Instant> {
-        let extra = [self.net.due, self.net.boot_due()];
-        [self.flush_due, extra[0], extra[1]]
+        let extra = [self.net.due, self.net.boot_due(), self.logins.due()];
+        [self.flush_due, extra[0], extra[1], extra[2]]
             .into_iter()
             .flatten()
             .min()
     }
 
     pub fn flush_if_due(&mut self) {
+        if self.logins.due().is_some_and(|d| Instant::now() >= d) {
+            self.login_due();
+        }
         {
             if self.net.boot_due().is_some_and(|d| Instant::now() >= d) {
                 self.boot_expire();
@@ -536,7 +576,12 @@ impl App {
         self.sent_state = None;
         self.persist();
         for id in std::mem::take(&mut self.patched) {
-            let Some(t) = self.b.tab(&id) else { continue };
+            let shown = |t: &&crate::model::Tab| {
+                t.workspace_id != crate::browser::AGENT_SPACE && !self.b.tab_locked(&id)
+            };
+            let Some(t) = self.b.tab(&id).filter(shown) else {
+                continue; // what happens behind the lock or out of sight is not told
+            };
             let Ok(serde_json::Value::Object(all)) = serde_json::to_value(t) else {
                 continue;
             };
@@ -567,7 +612,7 @@ impl App {
     fn persist(&mut self) {
         if self.b.dirty {
             self.b.dirty = false;
-            let st = self.b.state(Metrics::default());
+            let st = self.saved_state();
             if let Err(e) = self.store.save(&st) {
                 tracing::error!("persist failed: {e}");
             }
@@ -623,14 +668,16 @@ impl App {
             self.leave_page_full();
         }
         self.b.drop_stale_errors();
+        crate::notify::set_rules(&self.b.sessions);
         let created = self.views.sync(&self.win, &self.b);
         if !created.is_empty() {
             self.devtools_watch();
         }
+        self.vault_tick();
         self.permissions_sweep();
         let live = self.views.ids();
         self.downloads_lost(|id| live.iter().any(|t| t == id));
-        let private = self.b.sessions.iter().any(|s| s.temporary);
+        let private = self.b.sessions.iter().any(|s| s.discreet() && !s.locked());
         if !private && crate::downloads::forget_private() {
             self.send_downloads();
         }
@@ -647,6 +694,7 @@ impl App {
         }
         self.perf_restore_active();
         self.store_refresh();
+        self.login_sync();
         if let Some(t0) = shown {
             tracing::info!(
                 "bench: tab_activate {:.1}",
@@ -792,17 +840,21 @@ impl App {
 
     /// Periodic (~5s): suspension policy, metrics, window rect flush.
     pub fn tick(&mut self) {
-        // The chrome's one-shot Ready can be lost; reload the chrome (bounded) until it arrives.
-        if should_retry_ready(self.ui_ready, self.ready_retries) {
-            self.ready_retries += 1;
-            tracing::warn!(
-                "chrome UI not ready; reloading UI (retry {}/{MAX_READY_RETRIES})",
-                self.ready_retries
-            );
-            let _ = self.chrome.reload();
-        } else if !self.ui_ready && std::mem::take(&mut self.views.held) {
+        if !self.ui_ready {
+            self.unready = self.unready.saturating_add(1);
+            // The chrome's one-shot Ready can be lost. Not `reload`: before the first page is there that loads
+            // about:blank again and ends the way to the interface.
+            if RETRY_UI.contains(&self.unready) {
+                tracing::warn!(
+                    "chrome UI not ready after {} checks; loading it again",
+                    self.unready
+                );
+                let _ = self.chrome.load_url(webviews::CHROME_AGAIN);
+            }
             // The interface does not start. The pages must not stay hidden with it.
-            self.finish();
+            if self.unready > SHOW_PAGES && std::mem::take(&mut self.views.held) {
+                self.finish();
+            }
         }
         let playing = self.views.playing();
         self.sleep_and_freeze(&playing);
@@ -821,12 +873,28 @@ impl App {
             }
         });
         self.agents_rest();
+        self.guard_tick();
+        self.moments_sweep();
+        self.script_hosts_tick();
+        self.secret_tick();
+        self.vault_tick();
         // The program that started this browser for itself is gone, and nobody else can close it.
         if self.owner.is_some_and(|p| !platform::process_alive(p)) {
             self.quit = true;
         }
         if crate::single::asked_to_show(&self.win) {
             self.user_opened();
+        }
+        // Nobody sees a browser without a window, so nobody would close it either.
+        let forgotten = self.agents.as_ref().is_none_or(|a| {
+            a.idle() > HEADLESS_FOR
+                && crate::START
+                    .get()
+                    .is_some_and(|t| t.elapsed() > HEADLESS_FOR)
+        });
+        if self.headless == Some(true) && forgotten && !crate::downloads::running() {
+            tracing::info!("headless and unused: closing");
+            self.quit = true;
         }
         // The "Agent" mark in the tab strip goes out again.
         let active = self.agents.as_ref().is_some_and(|a| a.view().active);
@@ -865,7 +933,7 @@ impl App {
                 self.chrome = v;
                 self.chrome_dead = false;
                 self.apply_look();
-                (self.ui_ready, self.ready_retries) = (false, 0);
+                (self.ui_ready, self.unready) = (false, 0);
             }
             Err(e) => tracing::error!("could not rebuild the window: {e}"), // the next tick tries again
         }
@@ -876,6 +944,7 @@ impl App {
         self.b
             .active_tab_id
             .as_deref()
+            .filter(|id| self.shows_page(id))
             .is_some_and(|id| self.full_tab.as_deref() == Some(id) && self.views.get(id).is_some())
     }
 
@@ -910,7 +979,7 @@ impl App {
 
     fn send_downloads(&self) {
         self.send(&Msg::Downloads {
-            items: &crate::downloads::list(),
+            items: &crate::downloads::list(|t, _| self.b.tab_locked(t)),
         });
     }
 
@@ -941,28 +1010,18 @@ impl App {
         self.report(r);
     }
 
-    fn open_from(&mut self, tab: &str, url: &str, background: bool) {
-        let Some((sid, gid)) = self
-            .b
-            .tab(tab)
-            .map(|x| (x.session_id.clone(), x.group_id.clone()))
-        else {
-            return;
-        };
-        let prev = self.b.active_tab_id.clone();
-        let r = self.b.new_tab(
-            Some(url),
-            Some(SessionMode::Existing),
-            Some(&sid),
-            gid.as_deref(),
-            now_ms(),
-        );
-        if r.is_ok() && background {
-            if let Some(p) = prev {
-                self.b.activate(&p, now_ms());
-            }
+    /// The user sends this tab somewhere: no list of sites for agents stands in the way.
+    pub(crate) fn user_goes(&mut self, tab: &str) {
+        if guard::user_goes(tab) {
+            self.nav(tab, "stop"); // what an agent sent goes to the page that is there, not to the next
         }
-        self.report(r);
+    }
+
+    fn open_from(&mut self, tab: &str, url: &str, background: bool) {
+        if self.b.tab(tab).is_some() {
+            let r = self.b.open_linked(tab, url, background, now_ms());
+            self.report(r);
+        }
     }
 
     /// Browser process ids behind the chrome and page views (call before the views are dropped).
@@ -979,6 +1038,7 @@ impl App {
     pub fn shutdown(&mut self) {
         self.exit_pids = self.browser_pids(); // the views are gone below
         crate::notify::clear_all();
+        self.login_exit();
         self.agents = None;
         self.window_dirty = true;
         self.save_window();
@@ -988,7 +1048,7 @@ impl App {
             self.pending_profiles.push(p);
         }
         self.temp_saved.clear(); // queued above
-        let st = self.b.state(Metrics::default());
+        let st = self.saved_state();
         if let Err(e) = self.store.save(&st) {
             tracing::error!("the last save failed: {e}");
         }
@@ -1003,7 +1063,16 @@ impl App {
     pub fn event(&mut self, ev: Ev) {
         match ev {
             Ev::Ipc(body) => match ipc::parse(&body) {
-                Ok(cmd) => self.cmd(cmd),
+                Ok(cmd) => {
+                    if let Cmd::Navigate { id, .. }
+                    | Cmd::Back { id }
+                    | Cmd::Forward { id }
+                    | Cmd::Reload { id, .. } = &cmd
+                    {
+                        self.user_goes(id);
+                    }
+                    self.cmd(cmd)
+                }
                 // The body may carry secrets (passphrases, URLs): log only its size and command name.
                 // Neither serde's message (it can quote a value).
                 Err(e) => tracing::warn!(
@@ -1041,7 +1110,10 @@ impl App {
                     self.store_page.take_if(|p| p.0 == t);
                 } else {
                     self.store_refresh();
-                    self.b.record_visit(&t, now_ms());
+                    // Stopped or turned into a download on an error page: the address still did not open.
+                    if !self.b.errors.contains_key(&t) {
+                        self.b.record_visit(&t, now_ms());
+                    }
                     self.apply_site_zoom(&t, &url);
                     self.ext_page_loaded(&t, &url);
                 }
@@ -1049,6 +1121,12 @@ impl App {
                     self.b.set_loading(&t, started);
                 }
                 self.perf_loaded(&t, started, &url);
+                self.login_loaded(&t, !started);
+                self.moment_load(&t, started, &url);
+                self.point_loading(&t, started);
+                if !started {
+                    self.guard_loaded(&t);
+                }
                 self.touch_tab(Some(&t));
             }
             Ev::Ready(t) => {
@@ -1056,14 +1134,20 @@ impl App {
                     self.b.set_loading(&t, false);
                     self.touch_tab(Some(&t));
                 }
+                self.login_arrived(&t);
+                self.login_arm(&t);
+                self.moment_arm(&t);
+                self.point_loading(&t, false);
             }
             Ev::Url(t, url) => {
+                self.guard_moved(&t, &url);
                 if allowed_nav(&url) && !self.booting(&t) {
                     // The zoom of the last site must not stay on this one until it has loaded.
                     self.apply_site_zoom(&t, &url);
                     self.b.arrived(&t, &url);
                     self.permissions_moved(&t, &url);
                     self.store_refresh();
+                    self.login_navigated(&t);
                     self.touch_tab(Some(&t));
                 }
             }
@@ -1075,12 +1159,14 @@ impl App {
                 self.b.set_favicon(&t, icon);
                 self.touch_tab(Some(&t));
             }
-            Ev::LoadError(t, e) => {
-                if e.is_none() {
-                    self.net.asked.remove(&t); // it has begun
-                    self.intercept_release(&t); // requests of the page that is left
-                    self.ua_live_end(&t);
+            Ev::LoadStart(t) => {
+                if let Some(a) = self.net.asked.get_mut(&t) {
+                    a.1 = true;
                 }
+                self.intercept_release(&t); // requests of the page that is left
+                self.ua_live_end(&t);
+            }
+            Ev::LoadError(t, e) => {
                 if e.is_some() {
                     self.b.forget_visit(&t, now_ms());
                 }
@@ -1102,6 +1188,7 @@ impl App {
             Ev::Permissions(None) => self.permissions_list(),
             Ev::PermissionAsks => self.send_permission_asks(),
             Ev::Devtools(win, open) => self.devtools_event(win, open),
+            Ev::DevtoolsUnnamed(win) => crate::devdock::give_back(win),
             Ev::Shot(t, jpeg) => self.shot_event(&t, jpeg),
             // Reports about the old views, after the browser process ended and they were built again.
             Ev::Crashed(_)
@@ -1140,7 +1227,7 @@ impl App {
                 tracing::debug!("extension page asked for without a key");
             }
             Ev::NewWindow(t, url) => {
-                if self.b.tab(&t).is_none() {
+                if self.b.tab(&t).is_none() || self.b.tab_locked(&t) {
                     return;
                 }
                 let ok = self.may_open(&t);
@@ -1155,11 +1242,19 @@ impl App {
                     self.toast("error", "Blocked popup: too many from this tab");
                 } else if url.to_ascii_lowercase().starts_with("blob:") {
                     self.toast("error", "Blocked popup with blob: address");
+                } else if !guard::popup_ok(&t, &url) {
+                    self.guard_kept(&t, &url, true);
                 } else if allowed_nav(&url) {
                     // Popups open as a new tab in the SAME session. We can't know whether a user gesture
                     // caused it, so only a popup from the active tab takes focus; others stay in background.
                     let background = self.b.active_tab_id.as_deref() != Some(&t);
+                    let had: std::collections::HashSet<String> =
+                        self.b.tabs.iter().map(|t| t.id.clone()).collect();
                     self.open_from(&t, &url, background);
+                    let new = self.b.tabs.iter().find(|t| !had.contains(&t.id));
+                    if let Some(new) = new.map(|t| t.id.clone()) {
+                        self.guard_popup(&t, &new);
+                    }
                 } else {
                     self.toast("error", "Blocked popup with unsupported address");
                 }
@@ -1175,7 +1270,8 @@ impl App {
                     self.rebuild_chrome();
                     self.finish();
                 } else {
-                    let _ = self.chrome.reload();
+                    self.unready = 0;
+                    let _ = self.chrome.load_url(webviews::CHROME_AGAIN);
                 }
             }
             Ev::Audio(t, on, muted) => {
@@ -1226,12 +1322,17 @@ impl App {
                 }
                 self.finish();
             }
+            Ev::Password(c) => self.password_checked(*c),
+            Ev::Vault(d) => self.vault_done(d),
             Ev::Downloads => self.send_downloads(),
             Ev::Swept(done) => {
                 self.pending_profiles.retain(|p| !done.contains(p));
                 self.save_pending();
             }
-            Ev::BlockedNav(url) => self.blocked(&url),
+            // A page behind the lock says nothing, not even an address to call.
+            Ev::BlockedNav(tab, _) if self.b.tab_locked(&tab) => {}
+            Ev::BlockedNav(_, url) => self.blocked(&url),
+            Ev::Kept(tab, url) => self.guard_kept(&tab, &url, false),
             Ev::Toast(level, text) => self.toast(level, &text),
             Ev::Behind(tab, jpeg) => self.behind(&tab, jpeg),
             Ev::Auto(r) => {
@@ -1252,6 +1353,9 @@ impl App {
             Ev::Download(t, d) => self.download_event(t, d),
             // The UI shows a finished download itself, with buttons to open it.
             Ev::DownloadDone(Ok(_)) => {}
+            Ev::DownloadDone(Err(_)) if self.b.secret_locked() => {
+                self.toast("error", "A download failed")
+            }
             Ev::DownloadDone(Err(e)) => self.toast("error", &format!("Download failed: {e}")),
             Ev::ExtStore(id) => self.ext_cmd(&Cmd::ExtInstallStore { input: id }),
             Ev::Sample(s) => self.sample_event(*s),
@@ -1262,6 +1366,9 @@ impl App {
                 self.store_refresh();
                 self.touch();
             }
+            Ev::CastNext(t, n) => self.moment_next(&t, n),
+            Ev::Say(v) => self.send_json(&v),
+            Ev::Shortcut(logincmd::WAKE) => self.login_woken(),
             Ev::Shortcut(a) => self.shortcut(a),
         }
     }
@@ -1367,6 +1474,7 @@ impl App {
             }
             "reload" | "hard_reload" | "back" | "forward" => {
                 if let Some(a) = active {
+                    self.user_goes(&a);
                     self.nav(&a, action);
                 }
             }
@@ -1374,6 +1482,9 @@ impl App {
             "zoom_in" | "zoom_out" | "zoom_reset" | "print" | "save_page" | "view_source"
             | "bookmark" | "duplicate" | "mute" | "home" | "pin" | "devtools" => {
                 let Some(id) = active else { return };
+                if action == "home" {
+                    self.user_goes(&id);
+                }
                 let ids = vec![id.clone()];
                 let (pinned, muted) = self
                     .b
@@ -1400,6 +1511,7 @@ impl App {
                     },
                 });
             }
+            "lock_profile" => return self.cmd(Cmd::ProfileLock {}),
             "fullscreen" => return self.cmd(Cmd::ToggleFullscreen {}),
             "close_window" => {
                 self.quit = true;
@@ -1432,6 +1544,9 @@ impl App {
     }
 
     fn nav(&mut self, id: &str, op: &str) {
+        if self.b.tab_locked(id) {
+            return;
+        }
         let now = now_ms();
         match (self.views.get(id), op) {
             (Some(v), "back") => {
@@ -1481,8 +1596,11 @@ impl App {
     pub fn sync_agents(&mut self) {
         let want = self.b.settings.effective().agent_control;
         if !want {
+            self.script_hosts_end();
             // Dropping it stops the listener and deletes the token file.
-            if self.agents.take().is_none() {
+            let had = self.agents.take().is_some();
+            self.guard_end();
+            if !had {
                 // One that a crash left behind.
                 let root = self.views.data_dir.parent().unwrap_or(&self.views.data_dir);
                 let _ = std::fs::remove_file(root.join("automation.json"));
@@ -1490,27 +1608,95 @@ impl App {
         } else if self.agents.is_none() {
             let root = self.views.data_dir.parent().unwrap_or(&self.views.data_dir);
             match crate::automation::start(root, self.proxy.clone()) {
-                Ok(s) => self.agents = Some(s),
+                Ok(s) => {
+                    self.agents = Some(s);
+                    self.guard_rules()
+                }
                 Err(e) => {
                     tracing::error!("automation API failed to start: {e}");
-                    self.toast("error", "Agent control could not start");
+                    self.toast("error", "AI Agent Control could not start");
                 }
             }
         }
     }
 
-    fn auto(&mut self, r: Req) {
+    fn auto(&mut self, mut r: Req) {
         use serde_json::json;
+        r.kind.by_agent();
+        if r.who.is_user() {
+            return self.user_step(r);
+        }
         // The switch was turned off while a request (or a step of a longer action) was on its way.
         if self.agents.is_none() {
             let off = json!({"ok": false, "error": crate::automation::OFF});
             let _ = r.tx.send(off.to_string());
             return;
         }
+        if r.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            let off = json!({"ok": false, "error": guard::PAUSED});
+            let _ = r.tx.send(off.to_string());
+            return;
+        }
+        if self.secret_barred(&r) {
+            let no = json!({"ok": false, "error": "unknown tab, session or workspace"});
+            let _ = r.tx.send(no.to_string());
+            return;
+        }
         if self.agent_barred(&r) {
             let taken = json!({"ok": false, "error": agentcmd::TAKEN});
             let _ = r.tx.send(taken.to_string());
             return;
+        }
+        if let Some(why) = self.guard_barred(&r) {
+            let _ = r.tx.send(json!({"ok": false, "error": why}).to_string());
+            return;
+        }
+        if self.guard_moved_on(&r) {
+            let e = "the tab shows another site than the one the user said yes for, so the step was not done. Look at the page and try again";
+            let _ = r.tx.send(json!({"ok": false, "error": e}).to_string());
+            return;
+        }
+        self.guard_enter(&r);
+        let looks = matches!(&r.kind, Kind::Still | Kind::State)
+            || matches!(&r.kind, Kind::Net(n) if matches!(&**n, crate::automation::Net::Info { .. }));
+        if !looks {
+            for t in &r.tabs {
+                self.net.asked_began(t); // a click or a script can start the next one
+            }
+        }
+        let page_tool = match &r.kind {
+            Kind::Tool(_) => true,
+            Kind::Net(n) => matches!(&**n, crate::automation::Net::Look { .. }),
+            _ => false,
+        };
+        if page_tool && !self.b.settings.effective().page_tools {
+            let off = json!({"ok": false, "error": "the user switched the page tools off (Flux: Settings > Developer > Page tools)"});
+            let _ = r.tx.send(off.to_string());
+            return;
+        }
+        // A page with a saved password in it is the user's until its next document (OD-031).
+        let reads = matches!(
+            r.kind,
+            Kind::Eval { .. }
+                | Kind::Net(_)
+                | Kind::Screenshot { .. }
+                | Kind::Tool(crate::automation::Tool::Moment { .. })
+        );
+        if reads && r.tabs.iter().any(|t| self.login_shields(t)) {
+            let filled = json!({"ok": false, "error": agentcmd::FILLED});
+            let _ = r.tx.send(filled.to_string());
+            return;
+        }
+        let runs = match &r.kind {
+            Kind::Eval { id, .. } => Some(id.clone()),
+            Kind::Net(n) => match &**n {
+                crate::automation::Net::Cdp { id, .. } => Some(id.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(id) = runs {
+            self.login_agent_in(&id);
         }
         // A tab still applying its CDP setup is at about:blank: park evals so callers that wait for
         // readyState/content don't read the placeholder document.
@@ -1520,7 +1706,7 @@ impl App {
                 return;
             }
         }
-        let tx = r.tx;
+        let (tx, who) = (r.tx, r.who);
         let send = |tx: &std::sync::mpsc::Sender<String>, v: serde_json::Value| {
             let _ = tx.send(v.to_string());
         };
@@ -1551,14 +1737,39 @@ impl App {
                     json!({"ok": false, "error": "only the user can approve an extension, in the Flux window"}),
                 )
             }
-            Kind::Cmd(cmd) => {
+            // It would sign the user out of the secret profile, and an agent cannot leave that one out.
+            Kind::Cmd(Cmd::ClearBrowsingData { .. })
+                if self.b.secret().is_some_and(|s| !s.locked()) =>
+            {
+                let e = "the user has a profile open that agents may not touch; ask the user to clear the data";
+                send(&tx, json!({"ok": false, "error": e}))
+            }
+            Kind::Cmd(mut cmd) => {
+                use crate::model::SessionMode as M;
                 *self.err.borrow_mut() = None;
+                // Is a session this makes the agent's own? The first one of the user is not.
+                let mut own = true;
+                if let Cmd::NewTab { mode, hidden, .. } = &mut cmd {
+                    let apart = self.b.settings.effective().isolated_accounts
+                        && self.b.settings.default_session_mode != "shared";
+                    own = match mode {
+                        Some(M::Isolated | M::Temporary) => true,
+                        None => apart,
+                        _ => false,
+                    };
+                    // Every tab in front of a profile is that profile's: "isolated" would be signed in as the user.
+                    let ws = &self.b.active_workspace_id;
+                    if *mode == Some(M::Isolated) && self.b.space_owner(ws).is_some() {
+                        *hidden = true;
+                    }
+                }
                 self.agent_asks(&cmd);
                 let opens = matches!(cmd, Cmd::NewTab { .. });
                 let had: std::collections::HashSet<String> = match opens {
                     true => self.b.tabs.iter().map(|t| t.id.clone()).collect(),
                     false => Default::default(),
                 };
+                let known: Vec<String> = self.b.sessions.iter().map(|s| s.id.clone()).collect();
                 self.cmd(cmd);
                 let failed = self.err.borrow_mut().take();
                 let new = self.b.tabs.iter().find(|t| opens && !had.contains(&t.id));
@@ -1567,7 +1778,22 @@ impl App {
                     match failed {
                         Some(e) => json!({"ok": false, "error": e}),
                         None => {
-                            json!({"ok": true, "active_tab_id": self.b.active_tab_id, "tab_id": new.map(|t| &t.id)})
+                            let front = self.b.active_tab_id.as_ref();
+                            let front = front.filter(|t| !self.is_secret(t));
+                            // Only a session this very command made: who opened it may delete it again. Without
+                            // Isolated sessions a new one is the user's first shared one.
+                            let apart = self.b.settings.effective().isolated_accounts;
+                            let made = new
+                                .map(|t| &t.session_id)
+                                .filter(|s| own && apart && !known.contains(s));
+                            let v = json!({"ok": true, "active_tab_id": front, "tab_id": new.map(|t| &t.id), "new_session": made});
+                            // For the rules a private tab's session is the agent's own too.
+                            let mut fresh = self.b.sessions.iter().filter(|_| own);
+                            let fresh = fresh.find(|s| !known.contains(&s.id));
+                            let fresh = fresh.map(|s| s.id.clone());
+                            let new = new.map(|t| t.id.clone());
+                            self.guard_made(new.as_deref(), fresh.as_deref());
+                            v
                         }
                     },
                 );
@@ -1582,8 +1808,42 @@ impl App {
                 }
                 self.eval_script(id, &script, tx);
             }
+            Kind::ScriptHost(h) => self.script_host(h, tx),
+            Kind::Still => send(&tx, json!({"ok": true})),
+            Kind::Tool(t) => {
+                use crate::automation::Tool;
+                match t {
+                    Tool::UserRequests { action, ask, reply } => {
+                        self.ask_tool(&who, &action, ask, reply, tx)
+                    }
+                    Tool::Moment {
+                        id,
+                        seconds,
+                        pictures,
+                    } => self.moment_tool(&id, seconds, pictures, tx),
+                    Tool::MomentRecord { id, on } => {
+                        if on {
+                            self.ensure_live(&id);
+                        }
+                        let v = match self.moment_record(&id, on, Some(who.id.clone())) {
+                            Ok(()) => json!({"ok": true}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        };
+                        send(&tx, v)
+                    }
+                    Tool::SavePoint {
+                        action,
+                        id,
+                        name,
+                        point,
+                    } => self.point_tool(&who, &action, id, name, point, tx),
+                }
+            }
             Kind::Net(n) => self.auto_net(*n, tx),
-            Kind::Downloads => send(&tx, json!({"ok": true, "items": crate::downloads::list()})),
+            Kind::Downloads => send(
+                &tx,
+                json!({"ok": true, "items": crate::downloads::list(|t, p| self.not_for_agents(t, p))}),
+            ),
             Kind::CacheTrim { keep_minutes } => {
                 let n = self.cache_trim(keep_minutes);
                 send(&tx, json!({"ok": true, "profiles": n}));
@@ -1601,12 +1861,17 @@ impl App {
                     let _ = tx.send(v.to_string());
                 }),
             ),
+            Kind::Ask { kind, what, tab } => self.guard_ask((*who).clone(), tab, kind, what, tx),
             Kind::Flow(_) => send(&tx, json!({"ok": false, "error": "flow runs off-loop"})),
             Kind::Screenshot { id } => {
                 if !self.ensure_live(&id) {
                     return send(&tx, json!({"ok": false, "error": "unknown tab"}));
                 }
-                if self.b.active_tab_id.as_deref() != Some(&id) {
+                let hidden = self
+                    .b
+                    .tab(&id)
+                    .is_some_and(|t| t.workspace_id == crate::browser::AGENT_SPACE);
+                if !hidden && self.b.active_tab_id.as_deref() != Some(&id) {
                     self.b.activate(&id, now_ms());
                     self.finish();
                 }
@@ -1661,6 +1926,9 @@ impl App {
             );
             return;
         }
+        if self.lock_gate(&cmd) {
+            return self.toast("error", crate::browser::LOCKED);
+        }
         match cmd {
             Cmd::Ready { patches } => {
                 crate::mark("chrome UI ready");
@@ -1712,6 +1980,10 @@ impl App {
                 return;
             }
             Cmd::AgentPause { id, paused } => self.agent_pause(&id, paused),
+            Cmd::AgentAnswer { ask, ok, always } => return self.guard_answer(ask, ok, always),
+            Cmd::AgentsList {} => return self.agents_list(),
+            Cmd::AgentStop { agent, paused } => self.agent_stop(&agent, paused),
+            Cmd::AgentShow { id } => self.agent_show(&id),
             Cmd::WindowSize { width, height } => {
                 if !(400..=7680).contains(&width) || !(300..=4320).contains(&height) {
                     return self
@@ -1729,6 +2001,7 @@ impl App {
                 (self.update.relaunch, self.quit) = (true, true);
             }
             Cmd::UpdateInstall {} => self.toast("error", "No update is ready"),
+            Cmd::Restart {} => (self.update.relaunch, self.quit) = (true, true),
             Cmd::OpenExternal { id, url } => {
                 match self.ext.take(&id, url.as_deref(), Instant::now()) {
                     Some(u) => {
@@ -1832,7 +2105,15 @@ impl App {
                 session_id,
                 group_id,
                 background,
+                hidden,
             } => {
+                if hidden {
+                    let r = self
+                        .b
+                        .open_hidden(url.as_deref(), mode, session_id.as_deref(), now);
+                    self.report(r);
+                    return self.finish();
+                }
                 let open = if background {
                     Browser::open_behind
                 } else {
@@ -1873,7 +2154,10 @@ impl App {
                     // Settings is drawn by the chrome: `sync` closes the page view instead.
                     if !retargeted && u != crate::browser::SETTINGS {
                         if let Some(v) = self.views.get(&id) {
-                            let _ = v.load_url(&u);
+                            // With the new address, so the error page does not say that this one failed.
+                            if v.load_url(&u).is_ok() && self.b.errors.contains_key(&id) {
+                                self.b.set_loading(&id, true);
+                            }
                         }
                     }
                 }
@@ -1980,6 +2264,7 @@ impl App {
                 }
             }
             Cmd::PinTabs { ids, pinned } => self.b.pin_tabs(&ids, pinned),
+            Cmd::IconTabs { ids, icon_only } => self.b.icon_tabs(&ids, icon_only),
             Cmd::RenameTab { id, title } => self.b.rename_tab(&id, title),
             Cmd::AssignGroup { ids, group_id } => {
                 let r = self.b.assign_group(&ids, group_id.as_deref());
@@ -2024,25 +2309,74 @@ impl App {
                 user_agent,
                 proxy,
             } => {
-                let old = self
-                    .b
-                    .session(&id)
-                    .map(|s| (s.user_agent.clone(), s.proxy.clone(), s.profile.clone()));
+                let old = self.with_dns_sessions(&id);
                 let r = self.b.update_session(&id, name, color, user_agent, proxy);
                 if r.is_ok() {
-                    self.session_net_changed(&id, old);
+                    self.sessions_net_changed(old);
                 }
                 self.report(r);
             }
+            Cmd::SetTabDns { ids, server } => {
+                let server = server.filter(|s| !s.trim().is_empty());
+                for id in ids {
+                    let was = self.b.tab(&id).map(|t| t.session_id.clone());
+                    match self
+                        .b
+                        .set_tab_dns(&id, server.as_deref().map(str::trim), now)
+                    {
+                        Ok(Some((sid, old))) => self.session_net_changed(&sid, Some(old)),
+                        // The tab moved to another session: its page is built again there.
+                        Ok(None) if self.b.tab(&id).map(|t| t.session_id.clone()) != was => {
+                            self.views.drop_tab(&id);
+                            // Requests seen in the old session stay out of the new one.
+                            self.net_forget_tab(&id);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            self.toast("error", &e);
+                            break;
+                        }
+                    }
+                }
+            }
             Cmd::DeleteSession { id } => {
+                let secret = self.b.secret().is_some_and(|s| s.id == id);
+                let profile = self.b.session(&id).is_some_and(|s| s.space.is_some());
                 let r = self.b.delete_session(&id, now);
                 self.report(r);
+                if profile && self.b.session(&id).is_none() {
+                    self.login_profile_gone(&id);
+                }
+                if secret && self.b.secret().is_none() {
+                    self.views.sync(&self.win, &self.b); // its pages close first
+                    self.secret_gone(&id);
+                }
+            }
+            c @ (Cmd::ProfileCreate { .. }
+            | Cmd::ProfileUpdate { .. }
+            | Cmd::ProfileSwitch { .. }
+            | Cmd::TabsToMain { .. }
+            | Cmd::ProfileLock {}
+            | Cmd::ProfileUnlock { .. }
+            | Cmd::ProfileDisable { .. }
+            | Cmd::ProfilePassword { .. }) => self.profile_cmd(c),
+            c @ (Cmd::LoginsList {}
+            | Cmd::LoginFill { .. }
+            | Cmd::LoginSave { .. }
+            | Cmd::LoginPut { .. }
+            | Cmd::LoginDelete { .. }
+            | Cmd::LoginReveal { .. }
+            | Cmd::LoginCopy { .. }
+            | Cmd::LoginsImport { .. }
+            | Cmd::LoginsExport { .. }) => {
+                self.login_cmd(c);
+                return;
             }
             Cmd::ClearSessionData { id } => {
                 let profile = self.b.session(&id).map(|s| s.profile.clone());
                 // Leftovers of this profile in other (non-current) proxy environments go too.
                 if let Some(s) = self.b.session(&id) {
-                    let cur = crate::webviews::env_of(s.proxy.as_deref());
+                    let cur = Env::of(s, &self.b.settings.effective()).dir();
                     let stale: Vec<String> = self
                         .views
                         .env_names()
@@ -2088,6 +2422,7 @@ impl App {
                 );
                 let old_look = (self.b.settings.theme.clone(), self.b.settings.glass);
                 let old_ua = self.b.settings.user_agent.clone();
+                let old_rules = self.b.settings.agent_rules.clone();
                 let old_dev = self.b.settings.effective();
                 let (old_cache, old_saver) = (
                     self.b.settings.cache.clone(),
@@ -2095,6 +2430,9 @@ impl App {
                 );
                 match self.b.settings.apply(*settings) {
                     Ok(()) => {
+                        if self.b.settings.agent_rules != old_rules {
+                            self.guard_rules();
+                        }
                         if (&self.b.settings.theme, self.b.settings.glass)
                             != (&old_look.0, old_look.1)
                         {
@@ -2229,6 +2567,45 @@ impl App {
                 self.tab_mem(id);
                 return;
             }
+            Cmd::SnippetRun { id, code } => return self.snippet_run(id, code),
+            Cmd::PageCheck { id } => return self.page_check(id),
+            Cmd::PageCheckShow { id, at } => return self.page_check_show(id, at),
+            Cmd::SiteReset { id } => return self.site_reset(id),
+            Cmd::LocalServers {} => return self.local_servers(),
+            Cmd::AskPick { id } => return self.ask_pick(id),
+            Cmd::AskPickEnd {} => return self.ask_pick_end(),
+            Cmd::AskSend { note } => return self.ask_send(note),
+            Cmd::AskDelete { ask } => return self.ask_delete(ask),
+            Cmd::AsksList {} => return self.asks_send(),
+            Cmd::MomentRec { id, on } => {
+                if let Err(e) = self.moment_record(&id, on, None) {
+                    self.toast("error", &format!("Not recorded: {e}"));
+                }
+                return self.moment_send(&id, 0);
+            }
+            Cmd::MomentGet { id, since } => return self.moment_send(&id, since.unwrap_or(0)),
+            Cmd::PageCompare { id, action, reload } => {
+                let f = crate::automation::Flow::Compare {
+                    id: id.clone(),
+                    action,
+                    reload,
+                };
+                return self.page_flow(id, f);
+            }
+            Cmd::PageSpeed { id, reload } => {
+                let f = crate::automation::Flow::Speed {
+                    id: id.clone(),
+                    reload,
+                };
+                return self.page_flow(id, f);
+            }
+            Cmd::PointSave { id, name } => return self.user_point_save(&id, name),
+            Cmd::PointRestore { id, point } => return self.user_point_restore(&id, point),
+            Cmd::PointDelete { point } => {
+                self.point_delete(&guard::Who::user().id, point);
+                return self.points_send();
+            }
+            Cmd::PointsList {} => return self.points_send(),
             Cmd::Screenshot { ids } => {
                 for id in ids {
                     let p = self.proxy.clone();
@@ -2298,6 +2675,13 @@ impl App {
             self.win.set_minimized(false);
         }
         self.win.set_focus();
+        if self.b.session(&sid).is_some_and(Session::locked) {
+            // Only that there was something; what it was waits behind the lock.
+            crate::notify::close(n);
+            return self.send(&Msg::Shortcut {
+                action: "unlock_profile",
+            });
+        }
         let cmd = if same {
             Cmd::ActivateTab { id: tab }
         } else {
@@ -2314,6 +2698,7 @@ impl App {
                 session_id: Some(sid),
                 group_id: None,
                 background: false,
+                hidden: false,
             }
         };
         self.cmd(cmd);
@@ -2324,12 +2709,13 @@ impl App {
     /// main profile (through a hidden view when none of its pages is open). `all` = every normal profile, so a
     /// site blocked here is not still allowed in an account that happens to be closed.
     fn permission_views(&mut self, all: bool) -> Vec<&WebView> {
-        let accounts = self.b.settings.effective().isolated_accounts;
-        let mut profiles: Vec<(String, Option<String>)> = vec![];
-        for s in self.b.sessions.iter().filter(|s| !s.temporary) {
+        let eff = self.b.settings.effective();
+        let mut profiles: Vec<(String, Env)> = vec![];
+        // Not of the locked profile: the list would name its sites.
+        let open = |s: &&Session| !s.temporary && !s.locked();
+        for s in self.b.sessions.iter().filter(open) {
             if !profiles.iter().any(|p| p.0 == s.profile) {
-                let proxy = s.proxy.clone().filter(|_| accounts);
-                profiles.push((s.profile.clone(), proxy));
+                profiles.push((s.profile.clone(), Env::of(s, &eff)));
             }
         }
         let tabs: Vec<String> = profiles
@@ -2337,10 +2723,10 @@ impl App {
             .filter_map(|p| self.views.tab_of_profile(&p.0))
             .collect();
         let wanted = if all { profiles.len() } else { 1 };
-        for (p, proxy) in profiles.into_iter().take(wanted) {
+        for (p, env) in profiles.into_iter().take(wanted) {
             if self.views.tab_of_profile(&p).is_none() && !self.perm_views.iter().any(|v| v.0 == p)
             {
-                if let Some(v) = self.profile_view(&p, proxy.as_deref()) {
+                if let Some(v) = self.profile_view(&p, &env) {
                     self.perm_views.push((p, v));
                 }
             }
@@ -2445,6 +2831,25 @@ impl App {
             });
             failed |= r.is_err();
         }
+        // What a profile left in an environment that is not in use now has no view: its folder goes.
+        if cookies && start == 0.0 {
+            let eff = self.b.settings.effective();
+            let names = self.views.env_names();
+            let stale: Vec<String> = self
+                .b
+                .sessions
+                .iter()
+                .filter(|s| done.contains(&s.profile))
+                .flat_map(|s| {
+                    let cur = Env::of(s, &eff).dir();
+                    let other = names.iter().filter(move |e| **e != cur);
+                    other.map(|e| crate::webviews::env_entry(&s.profile, e))
+                })
+                .collect();
+            let queued = sweep_profiles(&self.views.data_dir, &stale);
+            self.pending_profiles.extend(queued);
+            self.save_pending();
+        }
         let left = self
             .b
             .sessions
@@ -2482,23 +2887,15 @@ fn ipc_summary(body: &str) -> String {
     )
 }
 
-const MAX_READY_RETRIES: u8 = 3;
-
-/// Reload the chrome while its Ready is missing, at most `MAX_READY_RETRIES` times.
-fn should_retry_ready(ready: bool, retries: u8) -> bool {
-    !ready && retries < MAX_READY_RETRIES
-}
+/// Checks (`tick`, about 5 s apart) without a Ready after which the chrome is loaded again. The first one gives a slow
+/// disk time: loading again throws away what is there.
+const RETRY_UI: [u8; 3] = [3, 6, 10];
+/// Checks after which the pages are shown without the chrome.
+const SHOW_PAGES: u8 = 4;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ready_retry_is_bounded() {
-        assert!(should_retry_ready(false, 0));
-        assert!(!should_retry_ready(false, MAX_READY_RETRIES));
-        assert!(!should_retry_ready(true, 0));
-    }
 
     #[test]
     fn ipc_summary_hides_body() {

@@ -12,20 +12,21 @@ The developer commands (`devtools`, `devtools_area`, `devtools_close`, `agent_pa
 the public binary too. They are refused at one point
 (`Cmd::dev_gate`, called first in `App::cmd`) unless `Settings::effective()` has the matching toggle on; a refused
 command is dropped, a warning names only the command, and the UI gets an error toast. Toggles: devtools_shortcut
-(`devtools*`), agent_control (`agent_pause`, `window_size`), network_console_panels (`net_*`), request_rules
+(`devtools*`), agent_control (`agent_pause`, `window_size`, `agent_answer`, `agents_list`, `agent_stop`, `agent_show`), page_tools
+("Page tools" and "Tools for agents and people" below), network_console_panels (`net_*`), request_rules
 (`net_rule_*`, `net_intercept`), cookie_tools, responsive_toolbar (`set_emulation`), per_tab_ua,
 load_unpacked_extensions, isolated_accounts (`update_session.proxy`). While Developer Mode is off,
 `effective()` still has `devtools_shortcut` on (OD-025), so the `devtools*` commands pass in public mode. `set_user_agent` scope `all` is public
 and writes `settings.user_agent`, the same field as `set_settings.user_agent` (validated by `valid_ua`).
 `net_export_har` has a new field `confirm: boolean` (default false), required when `include_secrets` is true.
-`session_export` only includes cookies when `cookie_tools` is on and never exports private sessions. Agent control
+`session_export` only includes cookies when `cookie_tools` is on and never exports private sessions. AI Agent Control
 (the automation API and MCP server, docs/MCP.md) is one more switch: `developer.agent_control`, off by default. There is
 one build, with no Cargo feature `dev` (OD-021).
 
 ## UI → Rust: `window.ipc.postMessage(JSON.stringify(cmd))`
 
 ```ts
-type SessionMode = "isolated" | "shared" | "existing" | "temporary";
+type SessionMode = "isolated" | "shared" | "existing" | "temporary" | "main"; // main = the session of the main tabs, whichever tab is in front (agents)
 type Cmd =
   | { cmd: "ready" }                                   // UI loaded; Rust replies with full state
   | { cmd: "layout"; top: number; left: number; right: number; bottom: number } // page-area insets, logical px
@@ -34,9 +35,10 @@ type Cmd =
   | { cmd: "focus_page" }                              // give the keyboard back to the active page
   | { cmd: "overlay"; open: boolean }                  // legacy: hide the whole page view. The UI uses `cutout` instead
   | { cmd: "overlay_commit" }                          // legacy: accepted, does nothing
-  | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean } // background: load behind the current tab
+  | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean; hidden?: boolean } // background: load behind the current tab; hidden: in no tab strip and not saved (agents)
   | { cmd: "agent_pause"; id: string; paused: boolean } // the user takes a tab over from an agent, or hands it back; refused over the automation API
-  | { cmd: "window_size"; width: number; height: number } // logical px, 400-7680 x 300-4320 (agent control)
+  | { cmd: "window_size"; width: number; height: number } // logical px, 400-7680 x 300-4320 (AI Agent Control)
+  | { cmd: "restart" }          // close and start again, for settings that apply at the start; not over automation
   | { cmd: "update_check" }     // look for a new version of Flux now; not over automation
   | { cmd: "update_install" }   // state "ready" only: closes, updates, starts again; not over automation
   | { cmd: "close_tabs"; ids: string[] }
@@ -64,6 +66,7 @@ type Cmd =
   | { cmd: "move_tab"; id: string; index: number; group_id?: string | null }
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
+  | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean } // show only the icon; the tab stays where it is
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }
@@ -86,6 +89,7 @@ type Cmd =
   | { cmd: "permission_answer"; id: number; answer: "always" | "visit" | "block" | "dismiss" } // to `permission_asks`; refused over automation
   | { cmd: "tab_shot" }               // picture of the visible page for the tab hover card; answers with `tab_shot`
   | { cmd: "tab_mem"; id: string }    // memory of the tab's process; answers with `tab_mem`
+  | { cmd: "set_tab_dns"; ids: string[]; server: string | null } // per_tab_dns; null = as other tabs; not over automation (docs/NETWORK.md)
   | { cmd: "net_intercept"; id: string; req: InterceptReq } // request_rules; see "Request interceptor" below
   | { cmd: "screenshot"; ids: string[] }
   | { cmd: "find"; id: string; text: string; forward: boolean }  // same text again = next/previous match; answers with find_result
@@ -112,7 +116,10 @@ type Msg =
   | { type: "tab_shot"; id: string; rev: number }    // picture at `/shot/<rev>`, handed out once; none if minimised or no page
   | { type: "tab_mem"; id: string; mb: number; tabs: number } // `tabs` = tabs sharing that process
   | { type: "store_theme"; id: string; url: string } // the Web Store page in front offers a theme, which Flux cannot install
-  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[] }
+  | { type: "net_held"; tab_id: string; on: boolean; pattern: string | null; responses: boolean; all: boolean; items: HeldItem[];
+      log: PastItem[] }  // what went through, newest first, at most 100 per tab, memory only
+  | { type: "net_resent"; tab_id: string; request_id: string; error?: string; status?: number;
+      headers?: [string, string][]; body?: string; truncated?: boolean; binary?: boolean }  // answer to `resend`; the body is cut at 200000 characters
   | { type: "net_held_detail"; tab_id: string; request_id: string; headers: [string, string][]; body: string | null;
       truncated?: boolean; binary?: boolean; no_body?: boolean }  // the last three only for a held response
   // `net_batch`, `net_detail`, `cookies`, `console`: docs/NETWORK.md. `tab_patch`, `processes`, `file_picked`: below.
@@ -131,6 +138,7 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
   zoom?: number | null;          // page zoom of the tab now (1.0 = 100%)
   net_capture: boolean; net_conditions_active: boolean;
   net_conditions?: object | null; // docs/NETWORK.md
+  user_agent?: string | null;    // set for this tab alone
   net_held?: number | null;      // interceptor on: how many requests wait; null = off
   shield_blocked: number; emulation?: Emulation | null;
   keep_awake: boolean;
@@ -141,7 +149,8 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
 interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean; }
 interface Session { id: string; name: string; profile: string; color: string | null; temporary: boolean;
   created_at: number; last_used_at: number; user_agent?: string | null; proxy?: string | null;
-  shields?: boolean | null; }
+  shields?: boolean | null;
+  dns_server?: string | null; home?: string | null; } // made by `set_tab_dns`: its server, and the session its tabs came from
 interface Workspace { id: string; name: string; }
 interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "compact" | "dots";
   default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
@@ -152,6 +161,7 @@ interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "c
   proxy?: string | null;        // global proxy for the default environment; applied at next start (toast says so)
   https_upgrade: boolean; show_bookmarks_bar: boolean; // bookmarks bar default true
   auto_update: boolean;         // default true; agents cannot change it (docs/AUTO_UPDATE.md)
+  agent_rules: AgentRules;      // see "Agents"; a patch may carry any part; agents cannot change it
   devtools_side: "right" | "bottom" | "left" | "window"; // default "right"
   dns_server?: string | null;   // DNS-over-HTTPS https:// address, null/"" clears; after a restart (docs/NETWORK.md)
   user_agent?: string | null;   // overall User-Agent (null/"" clears)
@@ -164,13 +174,14 @@ interface Settings { theme: "system" | "light" | "dark"; tab_mode: "normal" | "c
     ram_cap_mb: number | null; never_freeze: string[] }; } // docs/MEMORY.md
 interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy";
   tab_width: number;            // 120-360 px, default 240
-  motion: "full" | "less"; tab_preview: boolean; // picture card on tab hover
+  motion: "full" | "always" | "less"; // full = as Windows says
+  tab_preview: boolean; // picture card on tab hover
   hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session")[]; }
 interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: boolean; dock: boolean;
   network_console_panels: boolean; // Settings label "Network conditions"
   isolated_accounts: boolean;      // "Isolated sessions"
-  cookie_tools: boolean; load_unpacked_extensions: boolean; per_tab_ua: boolean; request_rules: boolean;
-  agent_control: boolean;          // Settings > Developer > Agent control (docs/MCP.md)
+  cookie_tools: boolean; load_unpacked_extensions: boolean; per_tab_ua: boolean; per_tab_dns: boolean; request_rules: boolean; page_tools: boolean;
+  agent_control: boolean;          // Settings > Developer > AI Agent Control (docs/MCP.md)
   debug_port: boolean; }           // Debugging port for outside Playwright scripts, off by default (OD-022); applies after a restart
 interface State { workspaces: Workspace[]; active_workspace_id: string;
   groups: Group[];          // ordered
@@ -178,7 +189,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   sessions: Session[]; active_tab_id: string | null;
   recently_closed: { url: string; title: string; session_id: string }[];
   settings: Settings;
-  agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused"> } | null; // tabs under an agent's control, or taken over by the user // set while agent control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
+  agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused">; names?: Record<string, string> /* tab -> name of its agent, only for the UI */ } | null; // tabs under an agent's control, or taken over by the user // set while AI Agent Control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
   debug_port?: number | null; // the debugging port open in this run; null = none
   devtools: string[];         // ids of tabs whose DevTools are docked beside the page
   window: { maximized: boolean; focused: boolean; fullscreen: boolean };
@@ -200,7 +211,7 @@ interface Download { id: number; kind: "file" | "extension"; name: string; host:
   state: "in_progress" | "paused" | "completed" | "cancelled" | "failed"; at: number; }
 // Tab additions: audible: boolean; muted: boolean. State.window addition: fullscreen: boolean.
 // Tab.error: null | "offline" | "not_found" | "refused" | "timeout" | "failed": the main document did not load. The chrome draws
-// its own page and the native view is hidden until the next navigation. Certificate errors keep WebView2's own page (null).
+// its own page and the native view is hidden until another document arrives, so the error stays while a retry is loading. Certificate errors keep WebView2's own page (null).
 // Settings.glass?: boolean (default true): liquid glass look. State.glass_on: Windows draws it (11 22H2 or later).
 // Settings additions: startup: "restore" | "new_tab"; accent: "default" | "#rrggbb";
 //   page_background: "theme" | "#rrggbb" | "grad:<preset>" | "grad:#rrggbb,#rrggbb" | "wall:<preset>"
@@ -234,10 +245,14 @@ type InterceptReq =
   | { action: "get"; request_id: string; include_secrets?: boolean } // UI: answered with `net_held_detail`
   | { action: "continue"; request_id?: string; edit?: HeldEdit }    // no request_id = all, unchanged
   | { action: "abort"; request_id?: string }                        // no request_id = all
+  | { action: "resend"; request_id: string; edit?: HeldEdit }        // one of the log, sent again from its page: `net_resent`
+  | { action: "clear" }                                              // empty the log
   | { action: "respond"; request_id: string; status?: number; headers?: [string, string][]; body?: string }; // status 200
 interface HeldEdit { url?: string; method?: string; headers?: [string, string][]; body?: string; status?: number }
 interface HeldItem { request_id: string; url: string; method: string; type: string;
   stage: "request" | "response"; status: number | null; since: number }
+interface PastItem { request_id: string; url: string; method: string; type: string; status: number | null;
+  outcome: "passed" | "changed" | "answered" | "dropped"; since: number } // `get` works on it too
 ```
 `include_secrets` matters only over automation: without it, headers are redacted there. The UI gets them as they are.
 
@@ -277,14 +292,166 @@ interface Emulation { name: string; width: number; height: number; device_scale_
   `into_session_id` and `confirm:true` are both given. `local_storage_origins` is rejected (not implemented).
   `pick_file` is chrome-only (refused over automation). Format and threat model: [SESSION_IO.md](SESSION_IO.md).
 
+## Profiles (OD-028, OD-030; behaviour: docs/SESSION_MANAGEMENT.md)
+
+A profile is a session with a workspace of its own (`Session.space`). At most one is the secret one (`space.secret`). All of these
+are refused over the automation API. While the secret profile is locked, Rust sends its tabs without address, title and icon
+(`Tab.locked`), and refuses every command that names one, except `activate_tab`, `close_tabs`, `move_tab`, `pin_tabs`, `icon_tabs`, `delete_session`, and `tabs_to_main` with `main: false`.
+
+```ts
+type ProfileSpace = { workspace_id: string; ua_fixed: boolean; notify: boolean; avatar?: string | null; secret: SecretSpace | null };
+type SecretSpace = { notify_locked: boolean; lock_after_min: number; disabled: boolean; locked: boolean };
+type ProfileCmd =
+  | { cmd: "profile_create"; name: string; color: string | null; user_agent: string | null; ua_fixed: boolean; notify: boolean;
+      avatar: string | null; secret?: { password: string; notify_locked: boolean; lock_after_min: number } }
+  | { cmd: "profile_update"; id: string; name?: string; color?: string; user_agent?: string | null; ua_fixed?: boolean;
+      notify?: boolean; notify_locked?: boolean; lock_after_min?: number; avatar?: string }  // avatar "" = the first letter
+  | { cmd: "profile_switch"; id: string | null }          // null = the main tabs
+  | { cmd: "tabs_to_main"; ids: string[]; main: boolean } // show tabs of a profile among the main ones, or send them back
+  | { cmd: "profile_lock" }
+  | { cmd: "profile_unlock"; password: string; open: boolean } // open = go to its tabs
+  | { cmd: "profile_disable"; password: string }
+  | { cmd: "profile_password"; old: string; new: string };
+type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null }; // to create, update, unlock, disable, password
+```
+
+`Settings.interface` has `main_color` (`#rrggbb`) and `main_avatar` for the main tabs, `toast_place` (`top_left`, `top`,
+`top_right`, `bottom_left`, `bottom`, `bottom_right`) and `toast_stay` (`short`, `normal`, `long`). `Settings.accent == "default"`
+means the colour of the profile in front.
+
+## Page tools (switch `developer.page_tools`; refused for locked tabs)
+
+```ts
+type ToolCmd =
+  | { cmd: "snippet_run"; id: string; code: string }   // in the page itself, as in the DevTools console; at most 256 KB, 30 s; answers with `snippet_result`
+  | { cmd: "page_check"; id: string }                  // reads the page in a world of its own; answers with `page_check`
+  | { cmd: "page_check_show"; id: string; at: number } // scroll to an element of the last check and mark it for 2 s
+  | { cmd: "site_reset"; id: string }                  // cookies, storage and service workers of the origin in this session, then a reload without the cache
+  | { cmd: "local_servers" };                          // answers with `local_servers`
+type Msg = ...
+  | { type: "snippet_result"; tab_id: string; ok: boolean; value: string; logs: { level: string; text: string }[]; ms: number }
+  | { type: "page_check"; tab_id: string; url: string; error?: string;
+      facts: { label: string; value: string; level: "good" | "warn" | "bad" | "info" }[];
+      items: { group: "access" | "page" | "speed"; level: "bad" | "warn"; text: string; help: string; at: number[]; count: number }[] }
+  | { type: "local_servers"; items: { port: number; process: string; pid: number; open: boolean }[] }; // open = also reachable from the network
+// Settings.snippets: { id: string; name: string; code: string }[]   at most 100, names 1..60, all code together at most 64 KB; not over automation
+```
+
+## Tools for agents and people (OD-033; agent side: docs/MCP.md)
+
+These are the commands of the chrome. All are refused over the automation API: agents have tools of their own.
+Asks, moments, save points and comparison pictures are kept in memory only.
+
+### Point and ask, what just happened, before and after, save points (switch `developer.page_tools`)
+
+```ts
+type AskCmd =
+  | { cmd: "ask_pick"; id: string }          // the user points at a part of the tab's page (http, https, file; not the secret profile); answers with `ask_picked`
+  | { cmd: "ask_pick_end" }                  // stop pointing, drop what was chosen
+  | { cmd: "ask_send"; note: string }        // the wish for the chosen part, cut at 4000 characters; empty does nothing; answers with `asks`
+  | { cmd: "ask_delete"; ask: number }       // answers with `asks`
+  | { cmd: "asks_list" }                     // answers with `asks`
+  | { cmd: "moment_rec"; id: string; on: boolean }  // record a tab, or stop and drop what was kept; answers with `moment`
+  | { cmd: "moment_get"; id: string; since?: number }  // answers with `moment`; `since`: only frames newer than this (ms)
+  | { cmd: "page_compare"; id: string; action: "before" | "after" | "forget"; reload: boolean }  // http(s) only; answers with `page_compare`
+  | { cmd: "page_speed"; id: string; reload: boolean }  // http(s) only; answers with `page_speed`
+  | { cmd: "point_save"; id: string; name: string | null }   // null = the host; name cut at 60; answers with `save_points`
+  | { cmd: "point_restore"; id: string; point: number }      // into this tab; the result is a toast
+  | { cmd: "point_delete"; point: number }   // answers with `save_points`
+  | { cmd: "points_list" };                  // answers with `save_points`
+
+type Msg = ...
+  | { type: "ask_picked"; tab_id: string; picked: { what: string; source: string; selector: string;
+      picture: string | null } | null }      // picture: JPEG base64, null if the page holds a password Flux filled in; source: "" = not known
+  | { type: "asks"; items: { id: number; tab_id: string; url: string; title: string; note: string; what: string; source: string;
+      state: "waiting" | "taken" | "done"; by: string; reply: string; at: number }[] }   // newest first, at most 50
+  | { type: "moment"; tab_id: string; on: boolean; now: number;
+      events: { at: number; kind: "click" | "typed" | "key" | "sent" | "load" | "loaded" | "error" | "warn" | "log" | "request" | "failed";
+        text: string }[];                    // the last 30 s, oldest first
+      frames: { at: number; jpeg: string }[] }   // JPEG base64, about one a second, at most 30
+  | { type: "page_compare"; tab_id: string; error: string | null;      // when `error` is set, ignore `result`
+      result: { text: string; url?: string; at?: number; changed?: boolean; percent?: number;
+        regions?: { x: number; y: number; w: number; h: number; what: string }[]; better?: string[]; worse?: string[];
+        picture?: string | null; before_at?: number; numbers?: object } | null }   // picture: PNG base64
+  | { type: "page_speed"; tab_id: string; error: string | null;
+      result: { url: string; text: string; facts: { label: string; value: string; level: "good" | "warn" | "bad" | "info" }[];
+        items: { what: string; cost: string; fix: string; at: string[] }[] } | null }   // worst first, at most 10
+  | { type: "save_points"; items: { id: number; name: string; url: string; at: number; cookies: number; stored: number }[] };
+      // the user's own only, newest first; no cookie or storage values
+```
+
+- **Refused:** `moment_rec` in a private tab (toast). `point_save` and `point_restore` in the secret profile, or outside http(s).
+- **Recording:** requests are in it only while Network conditions is on. Typed text is never kept. No pictures while the page
+  holds a password Flux filled in.
+- **Save points:** cookies of the site, local and session storage, and the address. Not IndexedDB, caches or service workers.
+  At most 30, at most 10 MB of storage each. Gone when Flux closes.
+- The source file is what the page says about itself. It is known only for some development builds.
+
+### Agents (switch `developer.agent_control`; only the user can send these)
+
+```ts
+type AgentCmd =
+  | { cmd: "agent_answer"; ask: number; ok: boolean; always?: boolean }  // to `agent_ask`. always = until Flux closes, for this agent, site and kind
+  | { cmd: "agents_list" }                               // answers with `agents`
+  | { cmd: "agent_stop"; agent: string; paused: boolean } // pause one agent in all its tabs, or let it go on; answers with `agents`
+  | { cmd: "agent_show"; id: string };                   // bring a hidden tab into the tab strip and to the front; answers with `agents`
+
+type Msg = ...
+  | { type: "agent_ask"; ask: { ask: number; agent: string; site: string; kind: "act" | "script" | "request" | "data";
+      what: string; tab_id: string | null; title: string | null } | null }   // one question at a time; null = none. No answer in 60 s = no. `site` "" and `tab_id` null: not about one page, and the yes is for one time
+  | { type: "agents";
+      items: { id: string; name: string; since: number; last: number; doing: string; count: number; paused: boolean;
+        active: boolean;                  // a command in the last 5 s
+        tabs: { id: string; title: string; url: string; favicon: string | null; hidden: boolean;
+          state: "working" | "paused" | null }[] }[];
+      log: { at: number; agent: string; cmd: string; tab_id: string | null; error: string | null;
+        title: string | null }[] };       // newest first, at most 300, memory only. Tabs of the secret profile are left out or untitled
+
+interface AgentRules { only: boolean; sites: string[]; ask: boolean; signed_in: boolean; sessions: string[] }  // sessions: ids of the user's sessions agents may use while signed_in is off (at most 100)
+// defaults: false, [], false, true, []. sites: "host" (with its subdomains) or "host:port", at most 200; a patch replaces the list.
+```
+
+- `name` is what the program calls itself. It is a label, not proof of who it is.
+- What the rules do: [MCP.md](MCP.md#safety-rules).
+- A headless run (`--headless`) uses `window` with `show` and `hide`.
+
+## Saved passwords (OD-031; behaviour: docs/PRIVACY.md)
+
+`scope` is `""` for the main tabs, else the id of a profile. Every command below is refused over the automation API, and so is
+`privacy.password_manager` in `set_settings`. The scope of the secret profile answers only while it is unlocked. A password goes
+to the chrome only as the answer to `login_reveal`; it is never in `state`, a log or an error.
+
+```ts
+type LoginCmd =
+  | { cmd: "logins_list" }                                       // answers with `logins`
+  | { cmd: "login_fill"; tab_id: string; scope: string; login_id: string } // only for a login of the open `login_offer`
+  | { cmd: "login_save"; ask: number; answer: "save" | "never" | "no"; username?: string }
+  | { cmd: "login_put"; scope: string; login_id?: string; url: string; username: string; password?: string } // no password = keep it (login_id only)
+  | { cmd: "login_delete"; scope: string; login_id: string }
+  | { cmd: "login_reveal" | "login_copy"; scope: string; login_id: string; pin?: string; sure?: boolean }
+  | { cmd: "logins_import"; scope: string }                      // file dialog of the system, CSV of Chrome, Edge or Firefox
+  | { cmd: "logins_export"; scope: string; pin?: string; sure?: boolean };
+type Msg = ...
+  | { type: "logins"; items: { id: string; scope: string; origin: string; username: string; created: number; changed: number;
+      used: number; never: boolean }[]; error?: string }         // every scope that is open; `never` = do not ask for this site
+  | { type: "login_offer"; tab_id: string; rect: { x: number; y: number; w: number; h: number }; insecure: boolean;
+      items: { id: string; scope: string; username: string; origin: string; exact: boolean }[] } // the field in focus, window logical px; no items = close it
+  | { type: "login_ask"; ask: number | null; tab_id: string; origin: string; username: string; update: boolean } // null = withdrawn
+  | { type: "login_revealed"; login_id: string; password: string }
+  | { type: "login_result"; op: string; ok: boolean; error?: string; need?: "sure" | "pin"; added?: number; updated?: number; skipped?: number };
+```
+
+Showing, copying and exporting ask Windows Hello first. `need: "sure"` = Windows has no such check here: ask the user, then send
+the command again with `sure: true`. `need: "pin"` = the secret profile wants its password. A check counts for two minutes.
+
 ## Shields and privacy (docs/PRIVACY.md)
 
 ```ts
 // Settings.shields  { enabled, cosmetic, lists: { id, enabled, name?, last_updated?, rules?, error? }[] }
 //   list ids: easylist, easyprivacy, ublock-filters, ublock-privacy, peter-lowe, easylist-cookie (off by default).
 //   name/last_updated (ms)/rules/error are status filled by Rust; a patch only needs { id, enabled }.
-// Settings.privacy  { block_3p_cookies, tracking_strict, https_upgrade, strip_params, webrtc_protect, gpc, password_save }
-//   block_3p_cookies needs a restart (browser argument). password_save=false disables password save and autofill.
+// Settings.privacy  { block_3p_cookies, tracking_strict, https_upgrade, strip_params, webrtc_protect, gpc, password_save, password_manager }
+//   block_3p_cookies needs a restart (browser argument). password_save = the engine's own autofill of addresses and cards; its password saving is always off. password_manager = Flux saves and fills passwords.
 // Tab.shield_blocked: number               requests blocked on the page currently in the tab (restarts per document)
 // Session.shields: boolean | null          per-session override of Settings.shields.enabled
 // State.shield_stats { total_blocked (since app start), per_tab: { [tab_id]: number } }

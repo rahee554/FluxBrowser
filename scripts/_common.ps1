@@ -14,6 +14,28 @@ function Run([string]$exe, [string[]]$arguments, [string]$dir = $script:Root) {
     } finally { Pop-Location }
 }
 
+# A shared Rust folder on this computer (RUST_SHARED_ROOT, else Z:\RUST) takes all build output, with sccache.
+# Without one, and in CI, cargo builds into target\ as usual. An existing .cargo\config.toml is never changed.
+function Use-SharedRust {
+    $shared = if ($env:RUST_SHARED_ROOT) { $env:RUST_SHARED_ROOT } else { 'Z:\RUST' }
+    # Not Join-Path: it stops on a drive that is not there.
+    if ($env:CI -or -not (Test-Path "$shared\builds")) { return }
+    $config = Join-Path $script:Root '.cargo\config.toml'
+    $s = $shared.TrimEnd('\', '/') -replace '\\', '/'
+    if (-not (Test-Path $config)) {
+        $lines = @('# This machine only (ignored by git, written by scripts\setup.ps1): every cargo run, the editor''s too, builds here.',
+            '[build]', "target-dir = `"$s/builds/flux`"")
+        if (Test-Path "$s/tools/bin/sccache.exe") {
+            $lines += "rustc-wrapper = `"$s/tools/bin/sccache.exe`"", '[env]', "SCCACHE_DIR = `"$s/cache/sccache`""
+        }
+        New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
+        [IO.File]::WriteAllLines($config, $lines)   # no BOM: cargo refuses one
+        Write-Host "cargo builds into $s/builds/flux"
+    }
+    # The scripts look for flux.exe there. A config changed by hand stays in charge.
+    if (-not $env:CARGO_TARGET_DIR -and (Select-String -Path $config -SimpleMatch "`"$s/builds/flux`"" -Quiet)) { $env:CARGO_TARGET_DIR = "$s/builds/flux" }
+}
+
 function Test-Prereqs {
     foreach ($t in 'rustc', 'cargo', 'node', 'npm') {
         if (-not (Get-Command $t -ErrorAction SilentlyContinue)) {
@@ -41,3 +63,5 @@ function Install-Ui {
         if (Test-Path $stamp) { (Get-Item $stamp).LastWriteTime = Get-Date }
     }
 }
+
+Use-SharedRust

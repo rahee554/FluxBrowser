@@ -3,6 +3,7 @@ import { send } from "./ipc.svelte";
 import { ui, toggleSidebar, closeMenu } from "./ui.svelte";
 import { toggleDock } from "./dock.svelte";
 import { dev, feat } from "./edition";
+import { secretProfile } from "./profiles.svelte";
 import type { DeveloperSettings } from "./types";
 import { closeWithUndo, groupNow, newGroupDialog } from "./actions";
 
@@ -91,6 +92,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "history", label: "History", group: "Library", keys: ["Ctrl+H"], run: () => (ui.library = ui.library === "history" ? null : "history") },
   { id: "downloads", label: "Downloads", group: "Library", keys: ["Ctrl+J"], run: () => (ui.downloads = !ui.downloads) },
   { id: "clear_data", label: "Clear browsing data", group: "Library", keys: ["Ctrl+Shift+Delete"], run: () => (ui.clearData = true) },
+  { id: "lock_profile", label: "Lock the secret profile", group: "Browser", keys: ["Ctrl+Shift+L"], run: () => send({ cmd: "profile_lock" }) },
   { id: "fullscreen", label: "Full screen", group: "Browser", keys: ["F11"], run: () => send({ cmd: "toggle_fullscreen" }) },
   { id: "menu", label: "Main menu", group: "Browser", keys: ["Alt+F"], run: openMainMenu },
   { id: "settings", label: "Settings", group: "Browser", keys: ["Ctrl+,"], run: () => openSettings() },
@@ -104,7 +106,7 @@ export const SHORTCUTS: Shortcut[] = [
 ];
 
 /** The shortcuts that work now: those of a Developer Mode feature only while it is on. */
-export const shortcuts = () => SHORTCUTS.filter((s) => !s.dev || (s.dev === true ? dev.on : feat(s.dev)));
+export const shortcuts = () => SHORTCUTS.filter((s) => (s.id !== "lock_profile" || !!secretProfile()) && (!s.dev || (s.dev === true ? dev.on : feat(s.dev))));
 
 /** Display string of a shortcut, e.g. for tooltips: hint("duplicate") -> "Ctrl+Shift+K". */
 export const hint = (id: string) => SHORTCUTS.find((s) => s.id === id)?.keys[0] ?? "";

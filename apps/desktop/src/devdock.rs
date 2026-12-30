@@ -9,10 +9,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowExW, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, IsWindow, PostMessageW, SetParent, SetWindowLongPtrW, SetWindowPos,
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, GWL_STYLE, HWND_TOP,
-    OBJID_WINDOW, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CHILD,
+    GetWindowTextW, IsIconic, IsWindow, PostMessageW, SetForegroundWindow, SetParent,
+    SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, GWL_STYLE, HWND_TOP, OBJID_WINDOW,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_RESTORE, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP,
 };
 
@@ -25,23 +26,35 @@ struct Watch {
     hooks: HashMap<u32, Vec<HWINEVENTHOOK>>,
     /// Windows reported as DevTools and not yet gone.
     known: HashSet<isize>,
+    /// Our main window while DevTools belong inside it; None = they stay windows of their own.
+    main: Option<isize>,
+    /// Windows taken in when they were created, before they had a name or were shown: no window flashes up.
+    early: HashMap<isize, (DevWin, isize)>,
 }
+
+/// How long such a window may stay without a name.
+const UNNAMED: std::time::Duration = std::time::Duration::from_secs(4);
 
 thread_local! {
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
 /// Report the DevTools windows of these browser processes from now on (`Ev::Devtools`). Cheap to call again.
-pub fn watch(pids: Vec<u32>, px: &EventLoopProxy<Ev>) {
+/// `main` = the window they are docked in.
+pub fn watch(pids: Vec<u32>, main: Option<isize>, px: &EventLoopProxy<Ev>) {
     WATCH.with_borrow_mut(|w| {
         let w = w.get_or_insert_with(|| Watch {
             px: px.clone(),
             hooks: HashMap::new(),
             known: HashSet::new(),
+            main: None,
+            early: HashMap::new(),
         });
+        w.main = main;
         for pid in pids {
             w.hooks.entry(pid).or_insert_with(|| {
                 [
+                    EVENT_OBJECT_CREATE,
                     EVENT_OBJECT_SHOW,
                     EVENT_OBJECT_NAMECHANGE,
                     EVENT_OBJECT_DESTROY,
@@ -89,8 +102,17 @@ unsafe extern "system" fn on_event(
         return;
     }
     let id = hwnd.0 as isize;
+    if event == EVENT_OBJECT_CREATE {
+        return take_early(hwnd);
+    }
     let gone = event == EVENT_OBJECT_DESTROY;
-    if !gone && !is_devtools(hwnd) {
+    if gone {
+        WATCH.with_borrow_mut(|w| w.as_mut().and_then(|w| w.early.remove(&id)));
+    } else if !is_devtools(hwnd) {
+        // A name of something else: not ours after all.
+        if event == EVENT_OBJECT_NAMECHANGE && named(hwnd) {
+            give_back(id);
+        }
         return;
     }
     WATCH.with_borrow_mut(|w| {
@@ -104,6 +126,71 @@ unsafe extern "system" fn on_event(
             let _ = w.px.send_event(Ev::Devtools(id, !gone));
         }
     });
+}
+
+/// Only the DevTools have a window with a title bar in the browser process (dialogs and menus are drawn in ours or
+/// have none). It is created about 30 ms before it is shown and gets its name much later, so it is taken in now; if
+/// the name says something else, or never comes, `give_back` undoes it.
+fn take_early(hwnd: HWND) {
+    let Some(main) = WATCH.with_borrow(|w| w.as_ref().and_then(|w| w.main)) else {
+        return;
+    };
+    let mut c = [0u16; 32];
+    // SAFETY: as in `is_devtools`.
+    let (n, style) = unsafe {
+        (
+            GetClassNameW(hwnd, &mut c),
+            GetWindowLongPtrW(hwnd, GWL_STYLE),
+        )
+    };
+    let class = String::from_utf16_lossy(&c[..n.max(0) as usize]);
+    if class != "Chrome_WidgetWin_1"
+        || style & FRAME != FRAME
+        || style & (WS_CHILD.0 | WS_POPUP.0) as isize != 0
+    {
+        return;
+    }
+    let id = hwnd.0 as isize;
+    let mut d = DevWin::new(String::new(), id);
+    d.dock(main);
+    if !d.docked() {
+        return;
+    }
+    WATCH.with_borrow_mut(|w| {
+        let Some(w) = w else { return };
+        w.early.insert(id, (d, main));
+        let px = w.px.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(UNNAMED);
+            let _ = px.send_event(Ev::DevtoolsUnnamed(id));
+        });
+    });
+}
+
+/// A window taken in too early becomes a window of its own again.
+pub fn give_back(id: isize) {
+    let d = WATCH.with_borrow_mut(|w| w.as_mut()?.early.remove(&id));
+    if let Some((mut d, main)) = d {
+        d.undock(main);
+    }
+}
+
+/// The DevTools window that was just reported, already docked when it was taken in early.
+pub fn claim(tab: String, id: isize) -> DevWin {
+    let early = WATCH.with_borrow_mut(|w| w.as_mut().and_then(|w| w.early.remove(&id)));
+    match early {
+        Some((mut d, _)) => {
+            d.tab = tab;
+            d
+        }
+        None => DevWin::new(tab, id),
+    }
+}
+
+fn named(h: HWND) -> bool {
+    let mut t = [0u16; 8];
+    // SAFETY: as in `is_devtools`.
+    unsafe { GetWindowTextW(h, &mut t) > 0 }
 }
 
 fn is_devtools_title(class: &str, title: &str) -> bool {
@@ -122,7 +209,13 @@ fn is_devtools(h: HWND) -> bool {
         )
     };
     let s = |b: &[u16], n: i32| String::from_utf16_lossy(&b[..n.max(0) as usize]);
-    style & WS_CHILD.0 as isize == 0 && is_devtools_title(&s(&c, c_len), &s(&t, t_len))
+    let early = || {
+        WATCH.with_borrow(|w| {
+            w.as_ref()
+                .is_some_and(|w| w.early.contains_key(&(h.0 as isize)))
+        })
+    };
+    (style & WS_CHILD.0 as isize == 0 || early()) && is_devtools_title(&s(&c, c_len), &s(&t, t_len))
 }
 
 /// The DevTools of one tab: docked while `host` is set, else a window of their own.
@@ -284,6 +377,17 @@ impl DevWin {
                 SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
             );
             let _ = DestroyWindow(host);
+        }
+    }
+
+    /// Bring a window of its own to the front. Its process may not do that itself while Flux is in front.
+    pub fn front(&self) {
+        // SAFETY: plain window calls; one that is gone makes them fail without effect.
+        unsafe {
+            if IsIconic(self.win).as_bool() {
+                let _ = ShowWindowAsync(self.win, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.win);
         }
     }
 

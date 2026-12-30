@@ -6,12 +6,13 @@
   import { dev, feat } from "./edition";
   import { COMPAT } from "./extcompat";
   import type { ExtInfo } from "./types";
+  import { isLocked } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
 
   let input = $state("");
   let open = $state<string | null>(null);
   const exts = $derived(app.s.extensions ?? []);
-  const accounts = $derived(app.s.sessions.filter((s) => !s.temporary));
+  const accounts = $derived(app.s.sessions.filter((s) => !s.temporary && !isLocked(s)));
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
   // This is already the page to manage them.

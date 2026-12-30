@@ -38,13 +38,15 @@ Source: `ui/src/lib/TabStrip.svelte`, `ui/src/lib/DevButton.svelte`.
     accounts on (Developer Mode).
   - Network conditions active: a `--warn` dot at the top right. Device emulation active: an `--accent` dot. When both are on,
     the network dot shows. Both need Developer Mode.
+- **Agent in a tab** (`TabStrip.svelte`, `.held`): the `agent` icon on a plate of `--accent-soft` that breathes three times and then rests, before the title (in place of the icon on small tabs). Muted and still after the user took the tab over. The name of the agent is in the tooltip (`agentSays`).
+- **No movement without end** in the bars, except while something loads: one small pulse keeps the graphics card drawing 60 pictures a second (measured: 140 to 200 ms of work per second).
 - **Dev button.** Only in Developer Mode, in the tab strip. It opens a panel with:
   - quick tools: DevTools, Device, Dock and Sidebar. A tool shows only when its switch is on (Sidebar always);
   - one switch per Developer Mode feature (`FEATURES` in `ui/src/lib/edition.ts`);
   - a switch that turns Developer Mode off;
   - a link to Settings > Developer.
 
-  The button reads "Dev". While an agent is working it reads "Agent" with a pulsing dot. With agent control on and no
+  The button reads "Dev". While an agent is working it reads "Agent" with a pulsing dot. With AI Agent Control on and no
   agent working, it shows a steady dot.
 Selection: ctrl toggles, shift ranges; >1 selected shows the bulk bar (close w/ undo toast, reload, group, suspend, wake, pin, duplicate, navigate all w/ confirm).
 DnD: HTML5; drop on a tab = `move_tab {index, group_id: target.group_id}`, drop on group label = end of group, drop on empty strip = end (group unchanged).
@@ -90,7 +92,7 @@ opened from menu -> Settings or Ctrl+, (shortcut action `settings`); overlay ref
 ## Round 2
 - Tab width is layout-only (flex 0 1 180px); the close button is absolute and the title fades under it via mask on hover/focus/active (no padding/width change).
 - Tab strip: 16px logo mark left of sidebar toggle; empty drag area (>=40px) before window controls; tabs scroll.
-- confirm_external renders a dialog (Open -> open_external {id,url}). Settings > Developer has an Agent control switch; About section with tagline. No-tabs start screen with logo, buttons, shortcut hints.
+- confirm_external renders a dialog (Open -> open_external {id,url}). Settings > Developer has an AI Agent Control switch; About section with tagline. No-tabs start screen with logo, buttons, shortcut hints.
 
 ## Developer dock (Phase 10)
 Toggle: nav-row `<>` button (left-click; right-click menu has "Open native DevTools"), Ctrl+Shift+E, Rust shortcut `toggle_dock`. `DevDock.svelte` is chrome layout (not an overlay): bottom (default) or right,
@@ -103,6 +105,19 @@ Contract gaps: no rule-reorder command (UI re-appends via delete+upsert), condit
 Session settings (`SessionDialog.svelte`, opened from the sidebar Sessions row gear button or right-click): name, colour, User-Agent (presets + custom), proxy
 (validated client-side like Rust, `netopts.ts`), saved with `update_session` (null clears). Sidebar rows show `UA` / globe+host badges; the session chip tooltip lists them.
 Settings -> Privacy has the global proxy ("Applies after restart") via `set_settings {proxy}`.
+
+## Dock panels and question for agents (OD-033)
+
+Commands and messages: [IPC.md](IPC.md#tools-for-agents-and-people-od-033-agent-side-docsmcpmd). Panels sit in `DevDock.svelte`; a panel shows only when its switch is on.
+
+| Part | Switch | Design rules |
+|---|---|---|
+| Agents (`AgentsPanel.svelte`) | `agent_control` | Rules summary line with "Change rules". Agent cards with Pause / Let it go on; a hidden tab has "Bring into view", others "Show". Log beside, or below under 640 px of panel width |
+| Point and ask (`AskPanel.svelte`) | `page_tools` | One main button to start and stop pointing; Esc ends. The source line is titled "As the page says". "Copy as text" works without an agent |
+| What happened (`MomentPanel.svelte`) | `page_tools` | Newest first, picture beside. The dock tab has a dot while the shown tab is recorded. Say that typing is never kept |
+| Page check (`CheckPanel.svelte`) | `page_tools` | Also holds the speed report and before/after |
+| Save points (`PointsPanel.svelte`) | `page_tools` | Say what a point holds and that it is gone when Flux closes |
+| Question (`AgentAsk.svelte`) | `agent_control` | Popup at the top right over the page (`cutout`), `role=alertdialog`. Allow and "always" wait 500 ms so a stray click is not a yes; No works at once. No "always" button for scripts |
 
 ## Drag URL to tab, and shortcuts
 
@@ -147,7 +162,7 @@ This file describes the design, not the status of each item.
 | Ctrl+G | Groups the chosen tabs at once ("Group N"); again on the same tabs ungroups. Ctrl+Shift+G asks for a name. | `actions.ts` `groupNow` |
 | Hover card | Picture, title, site, unusual states, memory. Opens after 450 ms (40 ms from tab to tab). Can be switched off. | `TabStrip.svelte` |
 | Tab drag | Neighbours slide; the tab glides into place; Esc cancels. Pinned tabs stay among pinned. | `TabStrip.svelte` |
-| Logo | The F animates when a tab is new. | `Logo.svelte` |
+| Logo | A globe whose bands make an F, with a cursor (from 26 px up); `word` adds "FLUX Browser". It builds itself when a tab is new. Brand sheet: `assets/brand/brand.html`. | `Logo.svelte` |
 | Address bar | Zoom icon when zoomed; `view-source:` stays visible. | `AddressBar.svelte` |
 | Sidebar | One list of tabs in their groups, sessions below. Row actions in the three-dot or right-click menu. New isolated sessions are "Session N", each with a colour. | `Sidebar.svelte`, `browser.rs` `add_numbered_session` |
 | Window settings | Corners (square, soft, round), bar height (low, normal, high), tab size, widest tab, motion (full, less), hover card, hide buttons, reset. | `model.rs` `InterfaceSettings`, `Settings.svelte`, `app.css` `data-corners`, `data-density`, `data-motion` |
@@ -171,3 +186,17 @@ This file describes the design, not the status of each item.
 - `Settings.glass` (default on). `State.glass_on` says whether Windows draws the acrylic backdrop; the UI then sets `data-glass` on the root. The tokens are in `app.css` under `:root[data-glass]`.
 - Over a page, the native window is cut without smoothing. `ipc.svelte.ts` therefore sends `behind`, shows the picture (`/behind/<n>`) under the popup, and makes the hole 2 px larger, so CSS smooths the edge. The picture is renewed every second while something is open, and dropped after that.
 - A popup over a page (`.cut`) has no outer shadow: it would end at the hole as a dark rim.
+
+## Profiles, messages and icon-only tabs (0.2, Unreleased)
+
+Behaviour: [SESSION_MANAGEMENT](SESSION_MANAGEMENT.md#profiles-od-028). Status: [FEATURE_INVENTORY](audit/FEATURE_INVENTORY.md) section 2.9.
+
+- **Glass messages** (`Toasts.svelte`): blurred background under `:root[data-glass]`. Place from `Settings.interface.toast_place`
+  (six places); time on screen from `toast_stay` (short, normal, long).
+- **Avatars** (`Avatar.svelte`, also on the unlock window and the page of a locked tab): a disc in the profile colour with a picture from the list in that file, or the first letter
+  of the name. Without a name it shows a user figure. A secret profile adds a padlock on the corner (`lock`).
+- **Main colour:** `Settings.interface.main_color`, orange `#f26b21` by default (`edition.ts`). With `Settings.accent`
+  set to "default", the accent follows the profile in front. The colour is a setting, not a token in `app.css`.
+- **Locked tab:** the title reads "Locked tab" and the tab has no icon (`store.svelte.ts` `tabTitle`).
+- **Icon-only tabs:** "Show icon only" in the tab menu. Widths follow the tab strip rules above.
+- **Manage profiles:** a window over the page (`ProfilesDialog.svelte`, `ProfileDialog.svelte`), not a Settings page.

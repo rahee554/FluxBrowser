@@ -5,7 +5,7 @@ use crate::{
     assets,
     browser::{is_chrome_page, Browser},
     ipc::{self, Hole},
-    model::valid_proxy,
+    model::{valid_proxy, DeveloperSettings, Session},
     platform, Ev,
 };
 use std::{
@@ -78,10 +78,12 @@ struct Entry {
 
 pub struct Views {
     ctx: WebContext,
-    /// One WebContext (= own user data dir + own WebView2 environment) per distinct session proxy.
-    pctx: HashMap<String, WebContext>,
+    /// One WebContext (= own user data dir + own WebView2 environment) per distinct `Env`.
+    pctx: HashMap<Env, WebContext>,
     /// Global proxy of the default environment; fixed at startup (changing it needs a restart).
     global_proxy: Option<String>,
+    /// The DNS server of all pages, as read at startup.
+    global_dns: Option<String>,
     /// A global proxy was configured but is invalid: unproxied sessions must not run (fail closed).
     global_bad: bool,
     map: HashMap<String, Entry>,
@@ -195,20 +197,90 @@ fn browser_args(proxy: Option<&str>, cache_mb: u32, port: Option<u16>) -> String
     a
 }
 
+/// What makes a session need a WebView2 environment (browser process and data folder) of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Env {
+    pub proxy: Option<String>,
+    pub dns: Option<String>,
+    /// Session id of the secret profile: its pages share no browser process with any other, the debugging port
+    /// never reaches them, and locking it gives its memory back.
+    pub own: Option<String>,
+}
+
+impl Env {
+    /// As saved with the session.
+    pub fn saved(s: &Session) -> Self {
+        Self {
+            proxy: s.proxy.clone(),
+            dns: s.dns_server.clone(),
+            own: s.secret().map(|_| s.id.clone()),
+        }
+    }
+
+    /// As used now: each part counts while its Developer Mode switch is on.
+    pub fn of(s: &Session, d: &DeveloperSettings) -> Self {
+        Self {
+            proxy: s.proxy.clone().filter(|_| d.isolated_accounts),
+            dns: s.dns_server.clone().filter(|_| d.per_tab_dns),
+            own: s.secret().map(|_| s.id.clone()),
+        }
+    }
+
+    /// Folder of its data under the data dir; empty = the default environment.
+    pub fn dir(&self) -> String {
+        if let Some(id) = &self.own {
+            // Everything of it lies in one folder, which is encrypted as a whole (vault.rs).
+            let shared = Self {
+                own: None,
+                ..self.clone()
+            };
+            let inner = Some(shared.dir()).filter(|d| !d.is_empty());
+            let inner = inner.unwrap_or_else(|| "main".into());
+            return format!("{}/{inner}", own_dir(id));
+        }
+        match (&self.proxy, &self.dns) {
+            (None, None) => String::new(),
+            (Some(p), None) => proxy_dir(p),
+            (p, Some(d)) => proxy_dir(&format!("{}\n{d}", p.as_deref().unwrap_or(""))),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.proxy.as_ref().is_none_or(|p| valid_proxy(p).is_ok())
+            && self
+                .dns
+                .as_ref()
+                .is_none_or(|d| crate::dns::valid_server(d))
+    }
+}
+
+/// Folder (under the data dir) of everything the secret profile stores.
+pub fn own_dir(session: &str) -> String {
+    format!("secret-{:016x}", fnv(session))
+}
+
 /// Folder (under the data dir) holding the WebView2 user data of sessions that use `proxy`.
 /// Stable FNV-1a hash: the same proxy string always maps to the same folder.
-pub fn proxy_dir(proxy: &str) -> String {
-    let h = proxy.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100000001b3)
-    });
-    format!("proxy-{h:016x}")
+fn proxy_dir(proxy: &str) -> String {
+    format!("proxy-{:016x}", fnv(proxy))
 }
+
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+/// The interface.
+const CHROME_URL: &str = "flux://ui/index.html";
+/// The same for `load_url`: wry turns a protocol of its own into this address only when it builds a view.
+pub const CHROME_AGAIN: &str = "http://flux.ui/index.html";
 
 impl Views {
     pub fn new(
         data_dir: PathBuf,
         proxy: EventLoopProxy<Ev>,
-        global_proxy: Option<String>,
+        (global_proxy, global_dns): (Option<String>, Option<String>),
         cache_mb: u32,
         debug_port: bool,
     ) -> Self {
@@ -233,6 +305,7 @@ impl Views {
                 .as_ref()
                 .is_some_and(|p| valid_proxy(p).is_err()),
             global_proxy: global_proxy.filter(|p| valid_proxy(p).is_ok()),
+            global_dns,
             map: HashMap::new(),
             proxy,
             layout: Layout {
@@ -255,10 +328,40 @@ impl Views {
         }
     }
 
-    /// Arguments of the environment that serves `sproxy`. A session with its own proxy never gets the port.
-    fn page_args(&self, sproxy: Option<&str>) -> String {
-        let port = self.debug_port.filter(|_| sproxy.is_none());
-        browser_args(sproxy.or(self.global_proxy.as_deref()), self.cache_mb, port)
+    /// Arguments of an environment. A session with one of its own never gets the port.
+    fn page_args(&self, env: &Env) -> String {
+        let port = self.debug_port.filter(|_| *env == Env::default());
+        let proxy = env.proxy.as_deref().or(self.global_proxy.as_deref());
+        browser_args(proxy, self.cache_mb, port)
+    }
+
+    /// Fail closed: no view goes out directly, or asks another DNS server, when its own setting cannot be used.
+    fn env_ready(&mut self, env: &Env) -> Result<(), &'static str> {
+        if !env.valid() {
+            return Err("the proxy or DNS server of this session is not valid");
+        }
+        if env.proxy.is_none() && self.global_bad {
+            return Err("the global proxy is not valid");
+        }
+        if *env == Env::default() || self.pctx.contains_key(env) {
+            return Ok(());
+        }
+        if let Some(id) = &env.own {
+            if crate::vault::closed(&self.data_dir.join(own_dir(id))) {
+                return Err("the secret profile is locked");
+            }
+        }
+        let dir = self.data_dir.join(env.dir());
+        // Read by the browser process of this folder when it starts, which the first view makes it do.
+        // The folder of the secret profile gets the server of all pages: other folders of their own have one, or a
+        // proxy that looks names up.
+        let dns = env.dns.as_ref().or(self.global_dns.as_ref());
+        let own = env.dns.is_some() || env.own.is_some();
+        if own && !crate::dns::apply(&dir, dns.map(String::as_str)) {
+            return Err("the DNS server of this session could not be set");
+        }
+        self.pctx.insert(env.clone(), WebContext::new(Some(dir)));
+        Ok(())
     }
 
     pub fn full_rect(&self) -> Rect {
@@ -356,7 +459,7 @@ impl Views {
             // "Paste and go" in the address bar reads the clipboard. Only this trusted view may.
             .with_clipboard(true)
             .with_custom_protocol("flux".into(), |_id, req| assets::serve(req.uri().path()))
-            .with_url("flux://ui/index.html")
+            .with_url(CHROME_URL)
             .with_bounds(full)
             // Only the chrome view has IPC, and only for its own origin.
             .with_ipc_handler(move |req| {
@@ -383,8 +486,8 @@ impl Views {
         win: &Window,
         tab: &str,
         profile: &str,
-        sproxy: Option<&str>,
-        visible: bool,
+        env: &Env,
+        private: bool,
         start: Option<String>,
     ) -> wry::Result<WebView> {
         let (p1, p3, p4, p5) = (
@@ -395,20 +498,16 @@ impl Views {
         );
         let (t1, t3, t4) = (tab.to_string(), tab.to_string(), tab.to_string());
         let rect = self.page_rect();
-        let (px_nav, t_nav) = (self.proxy.clone(), tab.to_string());
-        // Sessions with a proxy get their own environment: separate data dir + browser args.
-        let args = self.page_args(sproxy);
-        let ctx = match sproxy {
-            Some(p) => self
-                .pctx
-                .entry(p.to_string())
-                .or_insert_with(|| WebContext::new(Some(self.data_dir.join(proxy_dir(p))))),
-            None => &mut self.ctx,
-        };
+        let t5 = tab.to_string();
+        // Sessions with a proxy or DNS server get their own environment: separate data dir + browser args.
+        let args = self.page_args(env);
+        let ctx = self.pctx.get_mut(env).unwrap_or(&mut self.ctx);
         // Always starts at about:blank: the app applies CDP setup first, then navigates (no first-request race).
         let start_b = WebViewBuilder::new_with_web_context(ctx)
             .with_additional_browser_args(args)
             .with_browser_extensions_enabled(true)
+            // A private tab is WebView2's own InPrivate: cookies and storage stay in memory.
+            .with_incognito(private)
             .with_profile_name(profile.to_string());
         let start_b = match start {
             Some(html) => start_b.with_html(html),
@@ -416,7 +515,7 @@ impl Views {
         };
         let view = start_b
             .with_bounds(rect)
-            .with_visible(visible)
+            .with_visible(false)
             .with_devtools(false) // enabled at runtime by `platform::set_devtools_view` (Developer Mode)
             // NO ipc handler on page views.
             .with_document_title_changed_handler(move |t| {
@@ -424,12 +523,10 @@ impl Views {
             })
             .with_navigation_handler(move |u| {
                 if allowed_nav(&u) {
-                    // NavigationStarting is when the user expects the spinner. The end of the load comes from
-                    // `platform::hook_page`, which knows whether it still is the current one.
-                    let _ = px_nav.send_event(Ev::Load(t_nav.clone(), true, u));
+                    // `platform::hook_page` tells the rest.
                     return true;
                 }
-                let _ = p3.send_event(Ev::BlockedNav(u));
+                let _ = p3.send_event(Ev::BlockedNav(t5.clone(), u));
                 false
             })
             .with_new_window_req_handler(move |u, _| {
@@ -437,11 +534,39 @@ impl Views {
                 NewWindowResponse::Deny
             })
             .build_as_child(win)?;
-        if let Err(e) = platform::hook_page(&view, t4, p5) {
-            tracing::warn!("hook_page failed: {e}");
-        }
+        // Without these the tab would keep to no rule and its spinner would never end.
+        platform::hook_page(&view, t4, p5)
+            .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         platform::set_devtools_view(&view, platform::devtools_allowed());
+        platform::no_messages(&view);
         Ok(view)
+    }
+
+    /// Hidden helper for a script of an agent (scriptcmd.rs): InPrivate, out of sight, and it can go nowhere.
+    pub fn build_script_host(&mut self, win: &Window, page: &str) -> wry::Result<WebView> {
+        let env = Env::default();
+        self.env_ready(&env)
+            .map_err(|e| wry::Error::Io(std::io::Error::other(e)))?;
+        let args = self.page_args(&env);
+        WebViewBuilder::new_with_web_context(&mut self.ctx)
+            .with_additional_browser_args(args)
+            .with_browser_extensions_enabled(true)
+            .with_incognito(true)
+            .with_profile_name("flux-script".to_string())
+            .with_html(page)
+            .with_bounds(Rect {
+                position: LogicalPosition::new(-20_000.0, -20_000.0).into(),
+                size: LogicalSize::new(8.0, 8.0).into(),
+            })
+            .with_visible(false)
+            .with_focused(false)
+            .with_devtools(false)
+            // Its own page is handed over as text, which counts as a navigation to a `data:` address. A page itself
+            // cannot go to one.
+            .with_navigation_handler(|u| u.starts_with("data:text/html") || u == "about:blank")
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .build_as_child(win)
     }
 
     /// Extension popup: a small child view in the same environment + profile as the account's tabs, so it
@@ -451,27 +576,20 @@ impl Views {
         &mut self,
         win: &Window,
         profile: &str,
-        sproxy: Option<&str>,
+        (env, private): (&Env, bool),
         origin: std::rc::Rc<std::cell::RefCell<String>>,
         rect: Rect,
         n: u64,
     ) -> wry::Result<WebView> {
-        // Fail closed, like the page views in `sync`.
-        if sproxy.map_or(self.global_bad, |p| valid_proxy(p).is_err()) {
-            return Err(wry::Error::Io(std::io::Error::other("invalid proxy")));
-        }
-        let args = self.page_args(sproxy);
-        let ctx = match sproxy {
-            Some(p) => self
-                .pctx
-                .entry(p.to_string())
-                .or_insert_with(|| WebContext::new(Some(self.data_dir.join(proxy_dir(p))))),
-            None => &mut self.ctx,
-        };
+        self.env_ready(env)
+            .map_err(|e| wry::Error::Io(std::io::Error::other(e)))?;
+        let args = self.page_args(env);
+        let ctx = self.pctx.get_mut(env).unwrap_or(&mut self.ctx);
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
         WebViewBuilder::new_with_web_context(ctx)
             .with_additional_browser_args(args)
             .with_browser_extensions_enabled(true)
+            .with_incognito(private)
             .with_profile_name(profile.to_string())
             .with_url(crate::browser::BLANK)
             .with_bounds(rect)
@@ -501,6 +619,16 @@ impl Views {
                 }
             })
             .build_as_child(win)
+    }
+
+    /// Nothing of the secret profile `session` runs any more: let go of its folder, so that it can be encrypted.
+    /// False = a page of it is still there.
+    pub fn close_own(&mut self, session: &str, profile: &str) -> bool {
+        if self.map.values().any(|e| e.profile == profile) {
+            return false;
+        }
+        self.pctx.retain(|e, _| e.own.as_deref() != Some(session));
+        true
     }
 
     /// Names of all environment folders ("" = default, then `proxy-<hash>`).
@@ -541,6 +669,10 @@ impl Views {
             if self.map.contains_key(&t.id) || is_chrome_page(&t.url) {
                 continue;
             }
+            // The last word on the lock: whatever a tab's state says, no page is made behind it.
+            if b.tab_locked(&t.id) {
+                continue;
+            }
             let Some(profile) = b.profile_of(&t.id) else {
                 continue;
             };
@@ -550,22 +682,10 @@ impl Views {
                 t.url.clone()
             };
             let sess = b.session(&t.session_id);
-            // Per-session proxy is a Dev-edition feature; the general build only has the global proxy.
-            let sproxy = sess
-                .and_then(|s| s.proxy.clone())
-                .filter(|_| b.settings.effective().isolated_accounts);
-            // Fail closed: never fall back to a direct connection for a proxy that cannot be used.
-            let refuse = match &sproxy {
-                Some(p) if valid_proxy(p).is_err() => Some(format!(
-                    "Invalid proxy for session {}",
-                    sess.map_or("?", |s| &s.name)
-                )),
-                None if self.global_bad => {
-                    Some("Invalid global proxy: tabs not loaded".to_string())
-                }
-                _ => None,
-            };
-            if let Some(msg) = refuse {
+            let private = sess.is_some_and(|s| s.temporary);
+            let env = sess.map_or_else(Env::default, |s| Env::of(s, &b.settings.effective()));
+            if let Err(why) = self.env_ready(&env) {
+                let msg = format!("Tab not loaded: {why}");
                 tracing::error!("{msg}");
                 let _ = self.proxy.send_event(Ev::Toast("error", msg));
                 let _ = self.proxy.send_event(Ev::Crashed(t.id.clone()));
@@ -573,7 +693,7 @@ impl Views {
             }
             let start =
                 (url == crate::browser::BLANK).then(|| crate::newtab::page(&b.settings.theme));
-            match self.build_page(win, &t.id, &profile, sproxy.as_deref(), false, start) {
+            match self.build_page(win, &t.id, &profile, &env, private, start) {
                 Ok(view) => {
                     tracing::info!("webview created tab={} profile={profile}", t.id);
                     let _cdp =
@@ -745,11 +865,6 @@ fn folder_is(name: &str, id: &str) -> bool {
             .is_some_and(|pre| pre.ends_with([' ', '_', '-']) && pre.len() <= 16)
 }
 
-/// Environment folder name for a session proxy ("" = the default environment).
-pub fn env_of(proxy: Option<&str>) -> String {
-    proxy.map(proxy_dir).unwrap_or_default()
-}
-
 /// Pending-sweep entry limited to one environment: `<profile>@<env>` (plain `<profile>` = every environment).
 pub fn env_entry(profile: &str, env: &str) -> String {
     format!("{profile}@{env}")
@@ -890,6 +1005,33 @@ mod tests {
         assert_eq!(proxy_dir("http://a:1"), proxy_dir("http://a:1"));
         assert_ne!(proxy_dir("http://a:1"), proxy_dir("http://a:2"));
         assert!(proxy_dir("http://a:1").starts_with("proxy-"));
+        // One environment for each pair of proxy and DNS server; the folders of plain proxies keep their names.
+        let env = |p: Option<&str>, d: Option<&str>| Env {
+            proxy: p.map(String::from),
+            dns: d.map(String::from),
+            own: None,
+        };
+        let (p, d) = (Some("http://a:1"), Some("https://dns.google/dns-query"));
+        assert_eq!(env(None, None).dir(), "");
+        assert_eq!(env(p, None).dir(), proxy_dir("http://a:1"));
+        let all = [env(p, None).dir(), env(None, d).dir(), env(p, d).dir()];
+        assert!(all.iter().all(|x| x.starts_with("proxy-")));
+        assert!(all[0] != all[1] && all[1] != all[2] && all[0] != all[2]);
+        assert!(env(p, d).valid() && !env(p, Some("1.1.1.1")).valid());
+        assert!(!env(Some("ftp://x"), d).valid());
+        // The secret profile has a browser process and a folder of its own, whatever its proxy and DNS server are.
+        let own = |p, d, id: &str| Env {
+            own: Some(id.into()),
+            ..env(p, d)
+        };
+        let s = own(None, None, "s-1").dir();
+        assert_eq!(s, format!("{}/main", own_dir("s-1")));
+        assert!(own_dir("s-1").starts_with("secret-") && !all.contains(&s));
+        // All of it is in the one folder that is encrypted.
+        assert!(own(p, d, "s-1").dir().starts_with(&own_dir("s-1")));
+        assert_ne!(s, own(None, None, "s-2").dir());
+        assert_ne!(s, own(p, None, "s-1").dir());
+        assert!(!all.contains(&own(p, d, "s-1").dir()));
     }
 
     #[test]

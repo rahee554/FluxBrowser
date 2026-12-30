@@ -18,6 +18,9 @@ parts of the tab, group, and workspace features. Wire contract:
 | WebView manager | `apps/desktop/src/webviews.rs`, `platform.rs` | Creates, positions, shows, hides, and destroys page WebViews. Navigation allow-list. Wry/WebView2 specifics. |
 | Automation API | `apps/desktop/src/automation.rs` | Optional localhost JSON API (token, audit log). Forwards to the event loop. Driven by `crates/flux-mcp`. |
 | Store | `apps/desktop/src/store.rs` | SQLite metadata. WAL. Migrations via `PRAGMA user_version`. Corrupt-DB recovery. History is written row by row, in one transaction, touching only rows that came or went. An unreadable settings row is copied to a backup and the readable parts are kept (`settings_backup`). |
+| Encryption at rest | `apps/desktop/src/crypt.rs`, `apps/desktop/src/vault.rs` | Seals `flux.db` values (`crypt.rs`) and the secret profile while locked (`vault.rs`). See [SECURITY](docs/SECURITY.md#encryption-at-rest-od-030). |
+| Saved passwords | `apps/desktop/src/logins.rs`, `apps/desktop/src/app/logincmd.rs` | Logins sealed in `flux.db`; matching, fill on click, CSV. See [PRIVACY](docs/PRIVACY.md#saved-passwords-od-031). |
+| Script helper | `apps/desktop/src/app/scriptcmd.rs`, `crates/flux-mcp/src/run.rs` | Hidden helper view that runs `run_script` steps; it cannot reach the network or Flux. See [SECURITY](docs/SECURITY.md#page-tools-and-run_script-od-032). |
 | Single instance | `apps/desktop/src/single.rs` | One process per data root. A `Local\` mutex; a second launch brings the first window forward and exits. |
 | Fetch | `apps/desktop/src/fetch.rs` | Flux's own HTTPS requests (extension packages, filter lists). Uses the global proxy. HTTPS only. A SOCKS proxy is refused, never skipped. |
 | Downloads | `apps/desktop/src/downloads.rs` | Download names, progress and actions for the downloads button. Kept in memory for this run only; nothing is written to disk. |
@@ -43,7 +46,8 @@ parts of the tab, group, and workspace features. Wire contract:
 - Page content is untrusted. Pages get no native bridge and no injected IPC.
 - Any IPC message whose origin is not the chrome origin, or that does not parse into the command
   enum (`deny_unknown_fields`), is dropped and logged.
-- Secrets and cookies live in WebView2 profile directories, not in SQLite or source.
+- Cookies live in WebView2 profile directories. Saved passwords are sealed in `flux.db`, and the secret profile's folder is
+  sealed while it is locked. No secret is in source. See [SECURITY](docs/SECURITY.md#encryption-at-rest-od-030).
 
 ## Data flow
 
@@ -86,7 +90,8 @@ Workspace  (visual/logical container; has an active tab)
 
 Rules:
 - Groups and workspaces never change a tab's session.
-- A session is one profile. Its cookies, storage, and cache are shared by every tab that references it.
+- A session is one profile. Its cookies, storage, and cache are shared by every tab that references it. A profile (OD-028)
+  is a session with a workspace of its own; see [SESSION_MANAGEMENT](docs/SESSION_MANAGEMENT.md#profiles-od-028).
 - Deleting a group or workspace never deletes sessions.
 - Deleting a session first closes its tabs, then deletes the profile data.
 

@@ -384,10 +384,10 @@ impl ShieldView {
                 .Settings()
                 .and_then(|s| s.cast::<ICoreWebView2Settings4>())
             {
-                let a = st.SetIsPasswordAutosaveEnabled(p.password_save);
+                let a = st.SetIsPasswordAutosaveEnabled(false);
                 let b = st.SetIsGeneralAutofillEnabled(p.password_save);
                 tracing::info!(
-                    "password autosave/general autofill set to {} (ok: {}, {})",
+                    "password autosave off, general autofill set to {} (ok: {}, {})",
                     p.password_save,
                     a.is_ok(),
                     b.is_ok()

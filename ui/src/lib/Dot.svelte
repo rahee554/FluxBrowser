@@ -20,7 +20,7 @@
   .dot.active { opacity: 1; }
   .dot.active::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid var(--c); }
   .dot.loading { background: transparent; box-sizing: border-box; min-width: 10px; min-height: 10px; border: 2px solid color-mix(in srgb, var(--c) 30%, transparent); border-top-color: var(--c); opacity: 1; animation: spin 0.7s linear infinite; }
-  @media (prefers-reduced-motion: reduce) { .dot.loading { animation: none; border-color: var(--c); } }
+  :global(:root[data-motion="less"]) .dot.loading { animation: none !important; border-color: var(--c); }
   .dot.suspended { background: transparent; border: 1.5px solid var(--c); opacity: 0.8; }
   .dot.frozen { background: color-mix(in srgb, var(--c) 45%, #8fb4e0); box-shadow: 0 0 0 1px var(--surface), 0 0 0 2.5px color-mix(in srgb, #8fb4e0 55%, transparent); opacity: 0.85; }
   .dot.idle { background: transparent; border: 1.5px solid var(--c); opacity: 0.65; }

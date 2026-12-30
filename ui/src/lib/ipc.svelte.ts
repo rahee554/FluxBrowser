@@ -14,6 +14,10 @@ export function listen(onMsg: (m: Msg) => void): void {
 // Page cutouts (docs/IPC.md). Pages are native windows above the chrome. Everything drawn over the page area carries
 // `use:cutout`; its rectangle is cut out of the page window, so the page stays visible and live around it.
 const cuts = new Set<HTMLElement>();
+/** Elements that wait for the picture before their hole is cut (`glide`). */
+const late = new Set<() => void>();
+/** Room around an element while it moves, px: left, top, right, bottom. The picture fills it. */
+const room = new Map<HTMLElement, number[]>();
 let sent = "[]";
 // Windows cuts holes without smoothing. A picture of the page lies under what is drawn there, and the hole is a little
 // larger, so that the soft edge of the element blends into the page. Glass blurs the same picture.
@@ -21,7 +25,7 @@ const EDGE = 2, REFRESH = 1000;
 export const under = $state<{ src: string }>({ src: "" });
 let asked = false, turn = 0, timer: ReturnType<typeof setTimeout> | undefined;
 function look(): void {
-  if (asked || !cuts.size) return;
+  if (asked || !(cuts.size || late.size)) return;
   asked = true;
   send({ cmd: "behind" });
   // A view that goes away while its picture is taken may never answer.
@@ -44,10 +48,16 @@ export async function onBehind(rev: number): Promise<void> {
   if (was !== turn) return;
   asked = false;
   clearTimeout(timer);
-  under.src = cuts.size ? src : "";
+  if (cuts.size || late.size) under.src = src; else bare();
+  for (const f of [...late]) f();
   requestAnimationFrame(recut);
   // The page goes on underneath: keep up with it while the user can see it.
   if (cuts.size) timer = setTimeout(function again() { if (document.hidden) timer = setTimeout(again, REFRESH); else look(); }, REFRESH);
+}
+
+/** The picture goes when the hole is surely closed. Before that, the empty window would show in it for a moment. */
+function bare(): void {
+  setTimeout(() => { if (!cuts.size && !late.size) under.src = ""; }, 300);
 }
 
 let queued = false;
@@ -59,8 +69,9 @@ function flush(): void {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
     const e = under.src ? EDGE : 0;
-    const x = Math.floor(r.left) - e, y = Math.floor(r.top) - e;
-    rects.push({ x, y, w: Math.ceil(r.right) + e - x, h: Math.ceil(r.bottom) + e - y, r: (parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0) + e });
+    const [l, t, ri, b] = room.get(el) ?? [0, 0, 0, 0];
+    const x = Math.floor(r.left - l) - e, y = Math.floor(r.top - t) - e;
+    rects.push({ x, y, w: Math.ceil(r.right + ri) + e - x, h: Math.ceil(r.bottom + b) + e - y, r: (parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0) + e });
   }
   const key = JSON.stringify(rects);
   if (key === sent) return;
@@ -87,7 +98,7 @@ export function cutout(el: HTMLElement, _moved?: unknown) {
     update: recut,
     destroy() {
       cuts.delete(el);
-      if (!cuts.size) { clearTimeout(timer); under.src = ""; }
+      if (!cuts.size) { clearTimeout(timer); bare(); }
       sizes.unobserve(el);
       recut();
       // The keyboard goes back to the page unless something in the chrome took it.
@@ -97,6 +108,23 @@ export function cutout(el: HTMLElement, _moved?: unknown) {
       }, 0);
     },
   };
+}
+
+/** The hole of `el` is this much larger for `ms`, so that what is drawn in it can move without being cut off. */
+export function moveRoom(el: HTMLElement, sides: number[], ms: number): void {
+  room.set(el, sides);
+  recut();
+  setTimeout(() => { if (room.get(el) === sides) { room.delete(el); recut(); } }, ms);
+}
+
+/** Like `cutout`, for something that comes in with a movement: first the picture of the page, then the hole, then `shown`.
+ *  Otherwise the empty window would flash up around it. */
+export function glide(el: HTMLElement, p: { key: unknown; shown: () => void }) {
+  let cut: ReturnType<typeof cutout> | undefined, off = false;
+  const go = () => { late.delete(go); clearTimeout(wait); if (off || cut) return; cut = cutout(el); p.shown(); };
+  const wait = setTimeout(go, 160); // no page there, or one that does not answer
+  if (under.src) go(); else { late.add(go); look(); }
+  return { update: recut, destroy() { off = true; late.delete(go); clearTimeout(wait); room.delete(el); cut?.destroy(); } };
 }
 
 /** Copy text. The chrome page is not a "secure context" in WebView2, so it has no clipboard API: use the copy command. */

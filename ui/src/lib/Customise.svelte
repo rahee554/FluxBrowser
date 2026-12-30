@@ -16,6 +16,7 @@
   let a = $state("#5b8def"), b = $state("#8b6cf0");
   $effect(() => { if (own) { a = own[1]; b = own[2]; } });
   const picture = $derived(cur === "image" || (app.s.background_rev ?? 0) > 0);
+  import { hereColour } from "./profiles.svelte";
   const accent = $derived(s.accent ?? "default");
   const customAccent = $derived(!ACCENTS.some(([v]) => v === accent));
   const SHOW: [keyof NewTabSettings, string][] = [["search", "Search box"], ["clock", "Clock and date"], ["bookmarks", "Bookmarks"], ["visited", "Most visited sites"], ["recent", "Recently closed tabs"]];
@@ -54,8 +55,8 @@
 
   <h3>Accent</h3>
   <div class="acc" role="radiogroup" aria-label="Accent colour" use:radios>
-    {#each ACCENTS as [v, l]}<button role="radio" aria-checked={accent === v} aria-label={l} title={l} style:background={v === "default" ? "#4f7fe0" : v} onclick={() => send({ cmd: "set_settings", settings: { accent: v } })}></button>{/each}
-    <label class="any" class:on={customAccent} title="Any colour"><input type="color" aria-label="Any accent colour" value={customAccent ? accent : "#4f7fe0"} onchange={(e) => send({ cmd: "set_settings", settings: { accent: e.currentTarget.value } })} /></label>
+    {#each ACCENTS as [v, l]}<button role="radio" aria-checked={accent === v} aria-label={l} title={l} class:own={v === "default"} style:background={v === "default" ? hereColour() : v} onclick={() => send({ cmd: "set_settings", settings: { accent: v } })}>{#if v === "default"}<Icon name="user" size={14} />{/if}</button>{/each}
+    <label class="any" class:on={customAccent} title="Any colour"><input type="color" aria-label="Any accent colour" value={customAccent ? accent : hereColour()} onchange={(e) => send({ cmd: "set_settings", settings: { accent: e.currentTarget.value } })} /></label>
   </div>
 
   {#if n}
@@ -88,6 +89,8 @@
   .acc button, .any { width: 24px; height: 24px; border-radius: 50%; border: 1px solid #0000002e; }
   .acc button[aria-checked="true"], .any.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
   .acc button:focus-visible, .any:focus-within { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+  /* The one that changes with the profile has a figure in it. */
+  .own { display: grid; place-items: center; color: #fff; }
   .any { overflow: hidden; background: conic-gradient(#e5654f, #e8a23a, #5bb26a, #2fa8a0, #5b8def, #8b6cf0, #e0699a, #e5654f); }
   .any input { width: 100%; height: 100%; opacity: 0; }
   .panel .grid:not(.sm) { grid-template-columns: repeat(3, 1fr); }
