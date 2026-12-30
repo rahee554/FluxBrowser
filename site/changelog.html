@@ -34,9 +34,35 @@
 </div></header>
 <main id="main" tabindex="-1">
 <div class="phead"><div class="wrap"><h1>Changelog</h1><p class="lead">What is new, changed and fixed in each version. The newest is at the top.</p>
-<nav class="toc" aria-label="Versions"><ul><li><a href="#v0.2.5">0.2.5</a></li><li><a href="#v0.2.0">0.2.0</a></li><li><a href="#v0.1.0">0.1.0</a></li></ul></nav></div></div>
+<nav class="toc" aria-label="Versions"><ul><li><a href="#v0.2.6">0.2.6</a></li><li><a href="#v0.2.5">0.2.5</a></li><li><a href="#v0.2.0">0.2.0</a></li><li><a href="#v0.1.0">0.1.0</a></li></ul></nav></div></div>
 <div class="wrap">
-<section class="doc first" id="v0.2.5" aria-labelledby="h-025"><div><h2 id="h-025">0.2.5</h2><p class="small"><time datetime="2026-12-30">30 December 2026</time><br><a href="https://github.com/rahee554/FluxBrowser/releases/tag/v0.2.5">Download this version</a></p></div><div>
+<section class="doc first" id="v0.2.6" aria-labelledby="h-026"><div><h2 id="h-026">0.2.6</h2><p class="small"><time datetime="2026-12-30">30 December 2026</time><br><a href="https://github.com/rahee554/FluxBrowser/releases/tag/v0.2.6">Download this version</a></p></div><div>
+<p>Isolated tabs for everyone, and extensions that keep their windows and their data.</p>
+<h3>New</h3>
+<ul>
+<li>Isolated tabs work without Developer Mode. Switch them on in Settings, General, then hold Ctrl and click the New tab button. An isolated tab has its own cookies and sign-ins, so you can use one site with several accounts. Other new tabs stay as they are.</li>
+<li>Isolated tabs are easy to tell apart: a ring in the colour of their session on the tab, on the new tab page and in the toolbar.</li>
+<li>Put a colour behind the icon of a tab when the icon is too dark or too light to see. Right-click the tab, Icon background.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>The secret profile unlocks as soon as you enter the right PIN. Its pages follow once their files are decrypted, which is also faster.</li>
+<li>In the list of extensions the pin is at the right, and the bin shows when you point at a row. Turning an extension off is in its right-click menu and in Settings.</li>
+<li>Flux no longer looks for data from before 0.2.5 under an earlier name. If you still have 0.1.0 or 0.2.0, install 0.2.5 first and start it once: that keeps your tabs and sign-ins.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>The window of an extension stays open while you choose a file, or while another program is in front.</li>
+<li>Extensions can open small windows of their own, as in Chrome, for example to unlock a password manager. Before, they opened as a tab.</li>
+<li>An update of an extension keeps its settings and its sign-in. Until now they were lost.</li>
+<li>The pictures and titles of the Ctrl+Tab window no longer lie on top of each other.</li>
+<li>After Ctrl+Shift+L you can type the PIN at once.</li>
+<li>Unlocking again right after locking no longer waits until all files are encrypted.</li>
+<li>With Developer Mode off, a new tab always opens among your normal sign-ins, also when an isolated or a private tab is in front.</li>
+<li>With Liquid glass, the coloured dot on the icon of a tab no longer has an outline.</li>
+</ul>
+</div></section>
+<section class="doc" id="v0.2.5" aria-labelledby="h-025"><div><h2 id="h-025">0.2.5</h2><p class="small"><time datetime="2026-12-30">30 December 2026</time><br><a href="https://github.com/rahee554/FluxBrowser/releases/tag/v0.2.5">Download this version</a></p></div><div>
 <p>Extensions that open as they should, DevTools inside the window, an API client, and a quick way between tabs.</p>
 <h3>New</h3>
 <ul>
@@ -58,7 +84,7 @@
 <li>Glass is calmer and easier to read.</li>
 <li>When you drag a tab, the others glide to their new place.</li>
 <li>The browsers in the user agent list are the ones of today. Chrome and Edge follow the engine. With Developer Mode and automatic updates on, Flux asks Mozilla once a week which Firefox is the latest.</li>
-<li>Flux keeps its data in <code>%LOCALAPPDATA%\FluxBrowser</code>. If yours is still in a folder with the former name, <code>Dotlane</code>, Flux moves it at the first start. Your tabs, sign-ins and extensions stay.</li>
+<li>Flux keeps its data in <code>%LOCALAPPDATA%\FluxBrowser</code>. If yours is still in the folder of an earlier version, Flux moves it at the first start. Your tabs, sign-ins and extensions stay.</li>
 </ul>
 <h3>Fixed</h3>
 <ul>
@@ -176,7 +202,7 @@
 </ul>
 <h3>New name</h3>
 <ul>
-<li>The browser was called DotLane. The program is now <code>flux.exe</code>, its variables start with <code>FLUX_</code>, and its data folder is <code>%LOCALAPPDATA%\FluxBrowser</code>. A profile from before stays in use where it is.</li>
+<li>The browser is called Flux. The program is now <code>flux.exe</code>, its variables start with <code>FLUX_</code>, and its data folder is <code>%LOCALAPPDATA%\FluxBrowser</code>. A profile from before stays in use where it is.</li>
 </ul>
 <h3>Known limits</h3>
 <ul>
