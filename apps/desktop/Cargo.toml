@@ -35,7 +35,7 @@ png = "0.18"
 # Brave's engine (MPL-2.0). Thread-safe build (no "single-thread") so it can be built off-thread and shared.
 adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 # 3.6 switches its rustls provider to aws-lc-rs (C build, cmake); 3.5 keeps ring.
-ureq = "~3.5"
+ureq = "~3.6"
 # Saved passwords (logins.rs): which hosts belong to one site (Public Suffix List, the version adblock already
 # brings) and the same URL parser and punycode rules a browser uses (already built for tao).
 psl = "2.1.284"
