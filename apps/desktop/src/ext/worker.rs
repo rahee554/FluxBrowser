@@ -51,7 +51,7 @@ set(W,'update',(i,o,f)=>cb(of(i).then(([t])=>{if(t&&(t.url||'').startsWith(home)
 const mw=W.create.bind(W),mine=u=>{try{return new URL(u,home).href.startsWith(home)}catch{return false}};
 set(W,'create',(o,f)=>{const u=[].concat((o&&o.url)||[]);if(!u.length||!u.every(mine))return cb(mw(o),f);
 const pop=o.type==='popup'||o.type==='panel',go=pop?x=>raw({url:x.url+ask(o)+(o.focused===false?',2':'')}):undefined;
-return cb(Promise.all(u.map(x=>open({url:x},go))).then(async t=>{const w=await W.get(t[0].windowId,{populate:true});return pop?{...w,type:'popup'}:w}),f)})}
+return cb(Promise.all(u.map(x=>open({url:x},go))).then(async t=>{if(!t[0])throw Error('Could not open the window.');const w=await W.get(t[0].windowId,{populate:true});return pop?{...w,type:'popup'}:w}),f)})}
 const none={id:-1,index:0,windowId:-1,active:true,highlighted:true,pinned:false,incognito:false,url:'chrome://newtab/',title:''};
 const run=(L,...a)=>{for(const f of L)try{f(...a)}catch(x){console.error(x)}};
 const told=(what,f)=>self.addEventListener('message',e=>{const[k,n,bare]=Array.isArray(e.data)?e.data:[];if(k!==what||!e.source||e.source.url.split('#')[0]!==home+'manifest.json')return;
@@ -77,7 +77,7 @@ pub fn from_worker(url: &str) -> (&str, bool) {
 }
 
 fn shim_js(suffix: &str) -> String {
-    format!("{}{JS}", super::base::BASE_JS)
+    format!("{}{}{JS}", super::base::FRAME_JS, super::base::BASE_JS)
         .replace("@KEY@", suffix)
         .replace("@WEB@", WEB)
         .replace("@ASK@", ASK)

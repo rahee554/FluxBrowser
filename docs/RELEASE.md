@@ -59,6 +59,16 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.2.8 (2026-12-31)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
+- The white passkey window was reproduced in the installed 0.2.7 with the owner's Bitwarden: its page was drawn beside the window, moved by the
+  position of the window. In a test copy with the same extension and the fix, the passkey page is seen in the window, three times in a row, and 44
+  windows opened and closed without a crash.
+- Sessions and icons in the running app: a new tab is normal in Developer Mode too, isolated tabs are named after their website and keep the name after
+  a restart, and a mistyped address does not name one.
+- Not done: a whole sign-in with a passkey on the new version, installing on a clean computer.
+
 ## Checks for 0.2.7 (2026-12-31)
 
 - Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).

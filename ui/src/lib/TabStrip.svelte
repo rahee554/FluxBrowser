@@ -3,7 +3,7 @@
   import { dev, feat, look, pinned, shows, acct, calm } from "./edition";
   import { uaName } from "./uas";
   import { dnsName } from "./dns";
-  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf, iconPlate, isolatedOf } from "./store.svelte";
+  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf, iconFails, iconPlate, isolatedOf, siteIcon } from "./store.svelte";
   import { ui, toggleSidebar, openMenu, menuAt, type MenuItem } from "./ui.svelte";
   import { cutout, send } from "./ipc.svelte";
   import { uaItems, dnsItems, barMenu, groupMenu, pickTab, tabMenu, targetIds, closeWithUndo, newIsolated, newTabModeItems } from "./actions";
@@ -382,9 +382,9 @@
             <span class="fav" class:faded={!t.locked && ASLEEP.includes(t.state)}>
               {#if mark && small}<span class="held" class:paused={mark === "paused"}><Icon name="agent" size={13} /></span>
               {:else if t.locked}<span class="ic" style:color={sess?.color}><Icon name="lock" size={15} /></span>
-              {:else if isBusy(t)}<svg class="fav-spin" width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Loading"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--accent-soft)" stroke-width="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" /></svg>
+              {:else if isBusy(t)}{#if siteIcon(t.favicon)}<img class="mid" src={t.favicon} alt="" onerror={iconFails} draggable="false" />{/if}<svg class="fav-spin" width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Loading"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--accent-soft)" stroke-width="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" /></svg>
               {:else if t.state === "crashed" || t.state === "error"}<span class="ic bad"><Icon name="warn" size={15} /></span>
-              {:else if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" style={iconPlate(t)} />
+              {:else if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" onerror={iconFails} width="16" height="16" draggable="false" style={iconPlate(t)} />
               {:else if ring}<span class="ic" style:color={iso?.color}><Icon name="isolated" size={15} /></span>
               {:else}<span class="ic"><Icon name={t.url === "about:settings" ? "gear" : isPrivate(t) && small ? "private" : "globe"} size={15} /></span>{/if}
               {#if !t.locked && (guest(t) || iso) && !ring}<i class="who" class:alt={iso && !small} style:background={guest(t)?.color ?? iso?.color ?? "var(--dot-neutral)"} aria-hidden="true"></i>{/if}
@@ -548,6 +548,7 @@
   @container (max-width: 90px) { .marks { display: none; } .who.alt { display: block; } .fav:has(> .who.alt) { --cut-who: var(--at-who); } .snd { margin-right: 18px !important; } .scroller:not(.hold) .tab:not(.active) .x { display: none; } .tab:not(.active) .title { mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); } }
   @container (max-width: 64px) { .tab:not(.active) .title { display: none; } .tab:not(.active) .in { justify-content: center; padding: 0; } }
   img { border-radius: 3px; }
+  .fav > :is(.mid, .fav-spin) { grid-area: 1 / 1; } .mid { width: 9px; height: 9px; border-radius: 2px; } /* the icon within the ring while the page loads */
   .fav-spin { flex: none; width: 16px; height: 16px; animation: spin 0.8s linear infinite; }
 
   .glabel { position: relative; display: flex; align-items: center; flex: none; padding: 4px 3px 5px 2px; }

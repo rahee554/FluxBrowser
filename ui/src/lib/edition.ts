@@ -42,7 +42,7 @@ export const calm = (): boolean => { const m = look().motion; return m === "less
 export const shows = (b: BarButton): boolean => !app.s.settings.interface?.hidden?.includes(b);
 export const BUTTONS: { key: BarButton; label: string; needs?: () => boolean }[] = [
   { key: "forward", label: "Forward" }, { key: "reload", label: "Reload" }, { key: "star", label: "Bookmark star" }, { key: "shield", label: "Ad blocking" }, { key: "extensions", label: "Extensions" },
-  { key: "sidebar", label: "Sidebar", needs: () => dev.on }, { key: "session", label: "Session of the tab", needs: () => feat("isolated_accounts") },
+  { key: "sidebar", label: "Sidebar", needs: () => dev.on }, { key: "session", label: "Name of an isolated tab", needs: () => feat("isolated_accounts") },
   { key: "device", label: "Device mode", needs: () => feat("responsive_toolbar") }, { key: "dock", label: "Developer dock", needs: () => feat("dock") },
 ];
 

@@ -1217,8 +1217,11 @@ impl App {
                 self.ua_live_end(&t);
             }
             Ev::LoadError(t, e) => {
-                if e.is_some() {
-                    self.b.forget_visit(&t, now_ms());
+                match e {
+                    Some(_) => self.b.forget_visit(&t, now_ms()),
+                    // The name of a session is in the full state only, not in what is sent for one tab.
+                    None if self.b.landed(&t) => self.touch(),
+                    None => {}
                 }
                 if self.b.set_error(&t, e) {
                     self.finish(); // the page view hides or comes back
@@ -1292,15 +1295,17 @@ impl App {
                     );
                     return;
                 }
-                let ok = self.may_ask(&t, &size);
                 if url.starts_with("chrome-extension://") {
                     // Only with the key of that extension; anything else may come from a website.
                     let key = |id: &str| self.xt.page_key(id);
-                    match crate::ext::worker::own_page(&url, key).filter(|_| ok) {
+                    match crate::ext::worker::own_page(&url, key) {
+                        None => tracing::info!("extension page not opened: wrong key"),
+                        Some(_) if !self.may_ask_ext(&t) => {
+                            tracing::warn!("extension page not opened: more than 10 in 5 seconds");
+                        }
                         Some((_, page)) => self.ext_open_page(&t, &page, size),
-                        None => tracing::info!("extension page not opened: wrong key or too many"),
                     }
-                } else if !ok {
+                } else if !self.may_ask(&t, &size) {
                     self.toast("error", "Blocked popup: too many from this tab");
                 } else if url.to_ascii_lowercase().starts_with("blob:") {
                     self.toast("error", "Blocked popup with blob: address");
@@ -1840,14 +1845,26 @@ impl App {
                 *self.err.borrow_mut() = None;
                 // Is a session this makes the agent's own? The first one of the user is not.
                 let mut own = true;
-                if let Cmd::NewTab { mode, hidden, .. } = &mut cmd {
-                    let apart = self.b.settings.effective().isolated_accounts
-                        && self.b.settings.default_session_mode != "shared";
+                if let Cmd::NewTab {
+                    mode,
+                    hidden,
+                    session_id,
+                    ..
+                } = &mut cmd
+                {
+                    let apart = self.agent_apart();
                     own = match mode {
                         Some(M::Isolated | M::Temporary) => true,
                         None => apart,
                         _ => false,
                     };
+                    // "A new tab is a main one" is for the user. An agent that names nothing stays apart from their sign-ins,
+                    // and "shared" is the tab in front.
+                    match (*mode, &*session_id) {
+                        (None, None) if apart => *mode = Some(M::Isolated),
+                        (Some(M::Shared), None) if !*hidden => *session_id = self.b.front_session(),
+                        _ => {}
+                    }
                     // Every tab in front of a profile is that profile's: "isolated" would be signed in as the user.
                     let ws = &self.b.active_workspace_id;
                     if *mode == Some(M::Isolated) && self.b.space_owner(ws).is_some() {
@@ -1874,13 +1891,16 @@ impl App {
                             // Only a session this very command made: who opened it may delete it again. Without
                             // Isolated sessions a new one is the user's first shared one.
                             let apart = self.b.settings.effective().isolated_accounts;
+                            // The main session is the user's, also when this command had to make it.
+                            let main = self.b.main_session().map(|s| s.id.clone());
+                            let theirs = |s: &String| known.contains(s) || main.as_ref() == Some(s);
                             let made = new
                                 .map(|t| &t.session_id)
-                                .filter(|s| own && apart && !known.contains(s));
+                                .filter(|s| own && apart && !theirs(s));
                             let v = json!({"ok": true, "active_tab_id": front, "tab_id": new.map(|t| &t.id), "new_session": made});
                             // For the rules a private tab's session is the agent's own too.
                             let mut fresh = self.b.sessions.iter().filter(|_| own);
-                            let fresh = fresh.find(|s| !known.contains(&s.id));
+                            let fresh = fresh.find(|s| !theirs(&s.id));
                             let fresh = fresh.map(|s| s.id.clone());
                             let new = new.map(|t| t.id.clone());
                             self.guard_made(new.as_deref(), fresh.as_deref());

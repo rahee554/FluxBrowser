@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, groupOf, iconPlate, isolatedOf, tabTitle } from "./store.svelte";
+  import { app, groupOf, iconFails, iconPlate, isolatedOf, siteIcon, tabTitle } from "./store.svelte";
   import { ui } from "./ui.svelte";
   import { cutout, modal } from "./ipc.svelte";
   import { flipDone, flipOff, flipTo } from "./flip";
@@ -36,10 +36,10 @@
             <span class="pic">
               {#if pic}<img src={pic} alt="" draggable="false" />
               {:else if t.locked}<Icon name="lock" size={26} />
-              {:else if t.favicon}<img class="ico" src={t.favicon} alt="" draggable="false" style={iconPlate(t)} />
+              {:else if siteIcon(t.favicon)}<img class="ico" src={t.favicon} alt="" onerror={iconFails} draggable="false" style={iconPlate(t)} />
               {:else}<Icon name="globe" size={26} />{/if}
             </span>
-            <span class="ln">{#if t.favicon && pic}<img src={t.favicon} alt="" width="14" height="14" style={iconPlate(t)} />{/if}<span class="truncate">{t.locked ? "Locked" : tabTitle(t)}</span>{#if isolatedOf(t)}<span class="iso" role="img" aria-label="Isolated tab" style:color={isolatedOf(t)!.color}><Icon name="isolated" size={13} /></span>{/if}{#if mark}<i style:background={mark}></i>{/if}</span>
+            <span class="ln">{#if siteIcon(t.favicon) && pic}<img onerror={iconFails} src={t.favicon} alt="" width="14" height="14" style={iconPlate(t)} />{/if}<span class="truncate">{t.locked ? "Locked" : tabTitle(t)}</span>{#if isolatedOf(t)}<span class="iso" role="img" aria-label="Isolated tab" style:color={isolatedOf(t)!.color}><Icon name="isolated" size={13} /></span>{/if}{#if mark}<i style:background={mark}></i>{/if}</span>
           </button>
         {/each}
       </div>

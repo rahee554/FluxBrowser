@@ -45,7 +45,7 @@ nothing away.
 | Native DevTools beside the page, Inspect in the right-click menu | ✓ | ✓ |
 | Your own DNS server, user agent for every site or a single one | ✓ | ✓ |
 | Request interceptor, request rules, device mode, cookie tools | | ✓ |
-| Isolated sessions: a tab with its own sign-ins | | ✓ |
+| Isolated tabs: a website with sign-ins of its own (a switch in Settings) | ✓ | ✓ |
 | AI Agent Control over MCP, debugging port for Playwright scripts | | ✓ |
 
 Every developer tool has its own switch and is off until you turn it on. What is off does not run.

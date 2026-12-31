@@ -816,6 +816,15 @@ impl App {
             st.recently_closed.clear();
             st.sessions.retain(|s| self.session_ok(&s.id));
         }
+        // A session of an isolated tab carries the name of its website.
+        for s in &mut st.sessions {
+            let strange = |site: &String| !self.site_ok(&format!("https://{site}/"));
+            if let Some(site) = s.site.take_if(|x| strange(x))
+                && s.name.starts_with(&site)
+            {
+                s.name = crate::browser::ISOLATED.into();
+            }
+        }
         st.site_zoom.clear();
         st.net_rules.clear();
         st.shield_sites_disabled.clear();

@@ -45,9 +45,9 @@ Limits, told to the user (full text in [OD-028](decisions/OD-028-profiles.md)):
 
 | Mode | IPC `mode` | Behavior |
 |---|---|---|
-| A. Isolated (default) | `isolated` | New session and profile. |
+| A. Isolated | `isolated` | New session and profile, named after the first website it opens (OD-039). |
 | B. Existing | `existing` + `session_id` | Use a chosen session. |
-| C. Shared | `shared` | Use the active tab's session. |
+| C. Shared (default) | `shared` | The main session, whichever tab is in front. For an agent: the session of the tab in front. |
 | D. Temporary | `temporary` | Profile deleted when the last tab closes or the app exits. |
 
 ## Actions (planned)

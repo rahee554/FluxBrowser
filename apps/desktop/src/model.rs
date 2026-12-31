@@ -166,6 +166,16 @@ pub struct Session {
     /// Set when the session is a profile the user made (OD-028).
     #[serde(default)]
     pub space: Option<ProfileSpace>,
+    /// The website of an isolated tab: the first one it opened, without "www.". None for the main session.
+    #[serde(default)]
+    pub site: Option<String>,
+}
+
+impl Session {
+    /// Neither private, nor a profile, nor made for a DNS server. The first of these is the main one, the others isolated.
+    pub fn may_be_main(&self) -> bool {
+        !self.temporary && self.home.is_none() && self.space.is_none()
+    }
 }
 
 /// What makes a session a profile: tabs of its own, rules of its own, and for the secret one a lock.

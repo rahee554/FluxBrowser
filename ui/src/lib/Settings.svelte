@@ -129,7 +129,7 @@
         {@render seg("When Flux starts", "Tabs reopen without loading until you click them.", [["restore", "Reopen my tabs"], ["new_tab", "New tab"]], s.startup ?? "restore", (v) => set({ startup: v as "restore" | "new_tab" }))}
       </section>
       <section><h2>Tabs</h2>
-        {@render sw("Isolated tabs", "An isolated tab has its own cookies and sign-ins, so you can use one site with several accounts. Ctrl+click the New tab button to open one, or right-click it. Other new tabs stay as they are.", feat("isolated_accounts"), (v) => set({ isolated_tabs: v, ...(!v && dev.on ? { developer: { isolated_accounts: false } } : {}) }))}
+        {@render sw("Isolated tabs", "An isolated tab has its own cookies and sign-ins, for a second account on a website, and is named after it. Hold Ctrl and click the New tab button to open one. Every other new tab is a normal one.", feat("isolated_accounts"), (v) => set({ isolated_tabs: v, ...(!v && dev.on ? { developer: { isolated_accounts: false } } : {}) }))}
         {#if feat("isolated_accounts")}{@render sw("Button for a new isolated tab", "Beside the New tab button.", look().pinned.includes("isolated_tab"), (v) => win({ pinned: [...look().pinned.filter((x) => x !== "isolated_tab"), ...(v ? ["isolated_tab" as const] : [])] }))}{/if}
       </section>
       <section><h2>Search</h2>
@@ -314,11 +314,6 @@
           <div class="set block" data-k="developer tool button toolbar main bar pin isolated tab api interceptor">{@render text("Buttons in the main bar", "Give a tool a button of its own there. The one for isolated tabs stands beside the New tab button.")}
             <div class="btns">{#each TOOLS.filter(usable) as t (t.id)}{@const on = !!look().pinned.includes(t.id)}<button aria-pressed={on} onclick={() => win({ pinned: on ? look().pinned.filter((x) => x !== t.id) : [...look().pinned, t.id] })}><Icon name={on ? "check" : "plus"} size={13} />{t.label}</button>{/each}</div></div>
         </section>
-        {#if feat("isolated_accounts")}
-          <section><h2>Isolated sessions</h2>
-            {@render seg("A new tab opens in", "", [["shared", "The same session"], ["isolated", "A new session"]], s.default_session_mode, (v) => set({ default_session_mode: v as "isolated" | "shared" }))}
-          </section>
-        {/if}
         <section><h2>Network</h2><Dns /></section>
       {/if}
     {/if}

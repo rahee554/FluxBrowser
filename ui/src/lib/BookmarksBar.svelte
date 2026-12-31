@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, activeTab, newTab, hostOf } from "./store.svelte";
+  import { app, activeTab, iconFails, newTab, hostOf, siteIcon } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import { ui, menuAt, openMenu } from "./ui.svelte";
   import { hint } from "./shortcuts";
@@ -56,7 +56,7 @@
     <div class="list" bind:this={row}>
       {#each marks as b, i (b.id)}
         <button class="bm" class:out={i >= fit} tabindex={i >= fit ? -1 : 0} aria-hidden={i >= fit} title={b.title ? `${b.title}\n${b.url}` : b.url} onauxclick={(e) => e.button === 1 && open(e, b.url)} onclick={(e) => open(e, b.url)} oncontextmenu={(e) => menu(e, b)}>
-          {#if b.favicon}<img src={b.favicon} alt="" width="16" height="16" />{:else}<Icon name="globe" size={14} />{/if}
+          {#if siteIcon(b.favicon)}<img src={b.favicon} alt="" width="16" height="16" onerror={iconFails} />{:else}<Icon name="globe" size={14} />{/if}
           <span class="truncate">{b.title || hostOf(b.url)}</span>
         </button>
       {/each}

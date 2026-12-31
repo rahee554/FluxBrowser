@@ -27,7 +27,7 @@ const st: State = {
     { id: "g1", workspace_id: "w1", name: "Work", color: "#5b8def", collapsed: false },
     { id: "g2", workspace_id: "w1", name: "Testing", color: "#e8a23a", collapsed: false },
   ],
-  sessions: [sess("s1", "Personal", "#5bb26a"), sess("s2", "Client A", "#8b6cf0"), sess("s3", "QA admin", "#e0699a"), sess("s4", "Temp", null, true)],
+  sessions: [sess("s1", "Main", null), { ...sess("s2", "github.com", "#8b6cf0"), site: "github.com" }, { ...sess("s3", "github.com 2", "#e0699a"), site: "github.com" }, sess("s4", "Temp", null, true)],
   tabs: [
     tab({ url: "https://mail.example.com/inbox", title: "Inbox", session_id: "s1", pinned: true }),
     tab({ url: "https://calendar.example.com", title: "Calendar", session_id: "s1", pinned: true }),
@@ -257,8 +257,10 @@ export function mockHandle(c: Cmd): void {
     case "layout": case "cutout": case "focus_page": case "find_stop": console.debug("[mock ipc]", c); return;
     case "new_tab": {
       let s = c.session_id;
-      if (c.mode === "isolated" || (!s && c.mode !== "shared")) {
-        s = id("s"); st.sessions.push(sess(s, `Session ${st.sessions.length + 1}`, ["#5b8def", "#2fa8a0", "#e5654f"][n % 3]));
+      if (c.mode === "isolated") {
+        const site = c.url ? hostOf(norm(c.url)).replace(/^www\./, "") : null;
+        const base = site ?? "Isolated tab", same = st.sessions.filter((x) => x.name === base || x.name.startsWith(`${base} `)).length;
+        s = id("s"); st.sessions.push({ ...sess(s, same ? `${base} ${same + 1}` : base, ["#5b8def", "#2fa8a0", "#e5654f"][n % 3]), site });
       } else if (st.sessions.some((x) => x.space?.workspace_id === st.active_workspace_id)) s = st.sessions.find((x) => x.space?.workspace_id === st.active_workspace_id)!.id;
       else if (c.mode === "temporary") { s = id("s"); st.sessions.push(sess(s, "Temporary", null, true)); }
       else if (!s) s = sid();

@@ -11,6 +11,14 @@
 //!
 //! Tab groups exist only for the extension that makes them, in its session storage; the tab strip does not show them.
 
+/// Wherever an extension runs, tabs included. For the engine the page is the window: `windows.update` with a size or a place
+/// moves the page inside the window or tab that shows it, out of sight, also when nothing changes (Bitwarden sets the width
+/// it already has). So these never reach the engine; what moves is our own window (`worker::ASK`).
+pub const FRAME_JS: &str = r#"(()=>{const c=self.chrome,W=c&&c.windows;if(!W||!W.update||self.location.protocol!=='chrome-extension:')return;
+const up=W.update.bind(W),get=W.get.bind(W);try{Object.defineProperty(W,'update',{value:(i,o,f)=>{const{left,top,width,height,state,...r}=o||{},p=Object.keys(r).length?up(i,r):get(i);
+if(typeof f==='function'){p.then(f,()=>f());return}return p},configurable:true,writable:true})}catch{}})();
+"#;
+
 pub const BASE_JS: &str = r#"(()=>{const g=self,c=g.chrome,T=c&&c.tabs,R=c&&c.runtime;if(!T||!R||!R.getManifest||g.location.protocol!=='chrome-extension:'||(g.window&&g!==g.top))return;
 const perm=R.getManifest().permissions||[],gr=perm.includes('tabGroups'),SP=perm.includes('sidePanel')&&c.sidePanel,L=g.navigator.locks;if((!gr&&!SP)||!L)return;
 const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
@@ -67,7 +75,7 @@ T.getCurrent().then(t=>t&&navigator.locks.request('flux-panel '+t.id,()=>new Pro
 
 /// `BASE_JS` for a page: what opens in its name is known by the page itself and needs no key.
 pub fn page_js() -> String {
-    BASE_JS
+    format!("{FRAME_JS}{BASE_JS}")
         .replace("@KEY@", "")
         .replace("@ASK@", super::worker::ASK)
 }

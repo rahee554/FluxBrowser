@@ -1,9 +1,9 @@
 <script lang="ts">
   import { netTip } from "./netopts";
-  import { app, activeTab, isolatedOf, sessionOf, isBusy, isChromePage, newTab, openSettings } from "./store.svelte";
+  import { app, activeTab, isolatedOf, isBusy, isChromePage, newTab, openSettings } from "./store.svelte";
   import { ui, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
-  import { barMenu, newTabModeItems } from "./actions";
+  import { barMenu, sessionMenu } from "./actions";
   import AddressBar from "./AddressBar.svelte";
   import ShieldButton from "./ShieldButton.svelte";
   import DownloadsButton from "./DownloadsButton.svelte";
@@ -17,7 +17,7 @@
 
   const tab = $derived(activeTab(app.s));
   const web = $derived(!!tab && !isChromePage(tab.url));
-  const sess = $derived(tab ? sessionOf(app.s, tab.session_id) : undefined);
+  const iso = $derived(tab ? isolatedOf(tab) : undefined);
   const loading = $derived(isBusy(tab));
   const fresh = $derived(app.s.update?.state === "ready");
 
@@ -93,10 +93,10 @@
   {#if ui.memChip && app.s.metrics.total_mem_mb != null}
     <button class="chip" aria-label="Memory in use: {Math.round(app.s.metrics.total_mem_mb)} MB. Open the task manager" title={withHint("Memory in use. Open the task manager", "task_manager")} onclick={() => (ui.tasks = true)}>{Math.round(app.s.metrics.total_mem_mb)} MB</button>
   {/if}
-  {#if feat("isolated_accounts") && shows("session") && !(sess?.space && sess === here())}<!-- The picture of the profile says it already. -->
-    <button class="chip" aria-haspopup="menu" aria-label="Session: {sess?.name ?? 'none'}" title={sess ? ["Session", netTip(sess)].filter(Boolean).join(" · ") : "Session"} onclick={(e) => menuAt(e.currentTarget, newTabModeItems())}>
-      {#if tab && isolatedOf(tab)}<span class="ring" style:color={isolatedOf(tab)?.color}><Icon name="isolated" size={14} /></span>{:else}<i style:background={sess?.color ?? "var(--dot-neutral)"} class:temp={sess?.temporary}></i>{/if}
-      <span class="truncate">{sess?.name ?? "No session"}</span>
+  {#if iso && shows("session")}<!-- Only an isolated tab has a name here. A normal tab is a normal tab. -->
+    <button class="chip" aria-haspopup="menu" aria-label="Isolated tab: {iso.name}" title={["Isolated tab: its own cookies and sign-ins", netTip(iso)].filter(Boolean).join(" · ")} onclick={(e) => menuAt(e.currentTarget, sessionMenu(iso))}>
+      <span class="ring" style:color={iso.color}><Icon name="isolated" size={14} /></span>
+      <span class="truncate">{iso.name}</span>
       <Icon name="down" size={14} />
     </button>
   {/if}
@@ -121,7 +121,5 @@
   .chip { display: flex; align-items: center; gap: 6px; height: 26px; max-width: 150px; margin: 0 4px; padding: 0 8px; border-radius: var(--r-full); border: 1px solid var(--border); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; transition: background var(--dur); }
   .chip:hover { background: var(--surface-2); color: var(--text); }
   .chip .ring { display: grid; flex: none; }
-  .chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
   @media (max-width: 640px) { .chip, .pin, .bar :global(.ext) { display: none; } } /* extensions stay in the puzzle menu */
-  .chip i.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }
 </style>

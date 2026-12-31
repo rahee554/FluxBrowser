@@ -46,14 +46,19 @@ export const isolatedOf = (t: Tab): Session | undefined => {
   const x = own?.home ? sessionOf(app.s, own.home) : own; // with a DNS server of its own it belongs to the session it came from
   return x && isMain(x) && x !== app.s.sessions.find(isMain) ? x : undefined;
 };
+/** Every session of isolated tabs: all but the main one, private tabs, profiles and those made for a DNS server. */
+export const isolatedSessions = (): Session[] => app.s.sessions.filter(isMain).slice(1);
+/** An icon that did not load (an address kept by an older version) makes room for the globe. */
+const failed = $state<Record<string, true>>({});
+export const iconFails = (e: Event) => { failed[(e.currentTarget as Element).getAttribute("src") ?? ""] = true; };
+export const siteIcon = (icon?: string | null) => (icon && !failed[icon] ? icon : undefined);
 /** The colour the user put behind the icon of a tab, a little wider than the icon. */
 export const iconPlate = (t: Tab) => (t.icon_background ? `background:${t.icon_background};box-shadow:0 0 0 2px ${t.icon_background};border-radius:2px` : undefined);
 export const hostOf = (u: string) => { try { return new URL(u).host || u; } catch { return u; } };
 
-/** Where a new tab opens is a choice of Developer Mode. Without it a tab is only isolated when it is asked for. */
-const mode = () => (app.s.settings.developer_mode ? app.s.settings.default_session_mode : "shared");
+/** A new tab is a normal one, whichever tab is in front. Isolated only when asked for (`newIsolated`). */
 export function newTab(url?: string) {
-  send({ cmd: "new_tab", url, mode: mode() });
+  send({ cmd: "new_tab", url, mode: "shared" });
 }
 
 /** Settings opens as a tab, like a web page. An open Settings tab is focused instead of a second one. */
@@ -62,5 +67,5 @@ export function openSettings(sec?: string) {
   const t = visibleTabs(app.s).find((x) => x.url === "about:settings"), a = activeTab(app.s);
   if (t) send({ cmd: "activate_tab", id: t.id });
   else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url: "about:settings" });
-  else send({ cmd: "new_tab", url: "about:settings", mode: app.s.tabs.length ? "shared" : mode() });
+  else send({ cmd: "new_tab", url: "about:settings", mode: "shared" });
 }

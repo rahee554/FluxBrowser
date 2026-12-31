@@ -207,6 +207,11 @@ impl App {
         if !crate::Ask::changes(ask) {
             return self.may_open(from);
         }
+        self.may_ask_ext(from)
+    }
+
+    /// The wider limit, also for pages an extension opens with its key: no website can.
+    pub(super) fn may_ask_ext(&mut self, from: &str) -> bool {
         self.popups
             .entry(format!("{CHANGE}{from}"))
             .or_insert_with(|| RateLimiter::new(10, Duration::from_secs(5)))

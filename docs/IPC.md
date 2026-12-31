@@ -151,13 +151,14 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
   audible: boolean; muted: boolean;
   error?: null | "offline" | "not_found" | "refused" | "timeout" | "failed"; }
 interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean; }
-interface Session { id: string; name: string; profile: string; color: string | null; temporary: boolean;
+interface Session { site?: string | null; // the website of an isolated session, set by Rust from the first page it opens (OD-039)
+  id: string; name: string; profile: string; color: string | null; temporary: boolean;
   created_at: number; last_used_at: number; user_agent?: string | null; proxy?: string | null;
   shields?: boolean | null;
   dns_server?: string | null; home?: string | null; } // made by `set_tab_dns`: its server, and the session its tabs came from
 interface Workspace { id: string; name: string; }
 interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "dark" | "black" /* how dark the dark theme is; default "dark" */; tab_mode: "normal" | "compact" | "dots";
-  default_session_mode: "isolated" | "shared"; // where a new tab opens; only counts in Developer Mode
+  default_session_mode: "isolated" | "shared"; // no longer shown; a new tab is always a main one (OD-039). Counts only for an agent that names no mode
   perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string;

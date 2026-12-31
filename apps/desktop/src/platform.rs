@@ -366,11 +366,24 @@ pub fn hook_page(
                     {
                         let mut s = windows::core::PWSTR::null();
                         wv15.FaviconUri(&mut s)?;
-                        let u = take_pwstr(s);
-                        let _ = p.send_event(Ev::Favicon(
-                            t.clone(),
-                            if u.is_empty() { None } else { Some(u) },
-                        ));
+                        let uri = take_pwstr(s);
+                        if uri.is_empty() {
+                            return Ok(());
+                        }
+                        // The picture the engine has, not its address: asked for a second time from our interface, many
+                        // sites refuse it, and one on http:// is never asked for.
+                        let (p, t, page) = (p.clone(), t.clone(), wv15.clone());
+                        let done = GetFaviconCompletedHandler::create(Box::new(move |r, png| {
+                            let mut s = windows::core::PWSTR::null();
+                            let now = page.FaviconUri(&mut s).map(|()| take_pwstr(s));
+                            // Another page by now: its icon has its own event.
+                            if now.is_ok_and(|n| n == uri) {
+                                let icon = png.filter(|_| r.is_ok()).and_then(|s| icon_text(&s));
+                                let _ = p.send_event(Ev::Favicon(t, icon.or(Some(uri))));
+                            }
+                            Ok(())
+                        }));
+                        wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done)?;
                     }
                     Ok(())
                 })),
@@ -379,6 +392,26 @@ pub fn hook_page(
         }
     }
     Ok(())
+}
+
+/// A PNG as a data: address. None when it is empty or too large to keep with every tab.
+fn icon_text(stream: &windows::Win32::System::Com::IStream) -> Option<String> {
+    use base64::Engine;
+    let (mut all, mut part) = (Vec::new(), [0u8; 8192]);
+    loop {
+        let mut n = 0u32;
+        // SAFETY: a live stream of this call; it writes at most `part.len()` bytes into `part` and their number into `n`.
+        let r = unsafe { stream.Read(part.as_mut_ptr().cast(), 8192, Some(&mut n)) };
+        if r.is_err() || n == 0 {
+            break;
+        }
+        all.extend_from_slice(&part[..n as usize]);
+        if all.len() > crate::browser::ICON_MAX * 3 / 4 - 32 {
+            return None;
+        }
+    }
+    let text = base64::prelude::BASE64_STANDARD.encode(&all);
+    (!all.is_empty()).then(|| format!("data:image/png;base64,{text}"))
 }
 
 /// A page of an extension opens another page of the same extension. We navigate the new tab ourselves, which

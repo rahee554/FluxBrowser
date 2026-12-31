@@ -219,6 +219,8 @@ Explicit waits:
 | `temporary` | A session that is discarded on exit |
 | a session id | An existing session (see `list_sessions`, `create_session`) |
 
+A new `isolated` session is named after the first website it opens (`github.com`, then `github.com 2`).
+
 If Isolated sessions is off in Settings, `isolated` opens in the shared profile instead of a new one. Check the
 setting before you rely on isolation.
 

@@ -674,9 +674,9 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     a.user_opened();
                 }
             }
+            // No view may be built here: while WebView2 is waited for, a timer would call this handler from within itself, and
+            // Tao ends the program. In the two events below that cannot happen.
             Event::MainEventsCleared => {
-                a.ext_windows_open(target);
-                a.flush_if_due();
                 if a.quit {
                     let t = Instant::now();
                     single::unmark_window(&root, hwnd);
@@ -721,10 +721,16 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::Moved(_),
                 ..
             } => a.moved(),
-            Event::UserEvent(ev) => a.event(ev),
-            Event::NewEvents(_) if Instant::now() >= next => {
-                next = Instant::now() + tick;
-                a.tick();
+            Event::UserEvent(ev) => {
+                a.event(ev);
+                a.ext_windows_open(target);
+            }
+            Event::NewEvents(_) => {
+                a.flush_if_due();
+                if Instant::now() >= next {
+                    next = Instant::now() + tick;
+                    a.tick();
+                }
             }
             _ => {}
         }

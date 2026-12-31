@@ -3,7 +3,22 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.8] - 2026-12-31
+
+Windows of extensions show their page, and a new tab is a normal tab.
+
+### Changed
+- Every new tab is a normal tab, in Developer Mode too. Only Ctrl+click on the New tab button, or its menu, opens an isolated one.
+- An isolated tab belongs to a website and is named after it, for example "github.com", and "github.com 2" for a second account. The numbers
+  (Session 4, Session 5) are gone, and a normal tab has no label in the toolbar any more.
+- The menu of the New tab button lists your isolated websites, in Developer Mode the sidebar too. Click one to open it again, signed in as
+  before.
+- An isolated tab that you close before you open a website leaves nothing behind.
+
+### Fixed
+- The window that Bitwarden opens for a passkey was white. The same could happen to every extension that sets the size of its window.
+- Flux could close by itself at the moment an extension opened a window.
+- Icons of websites show earlier, while the page still loads, and also on local and `http://` pages.
 
 ## [0.2.7] - 2026-12-31
 

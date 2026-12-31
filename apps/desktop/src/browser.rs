@@ -85,6 +85,20 @@ const SESSION_COLOURS: [&str; 7] = [
     "#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#e8a23a", "#5bb26a", "#2fa8a0",
 ];
 
+/// The session of every normal tab, and what an isolated one is called until it opens a website.
+const MAIN: &str = "Main";
+pub const ISOLATED: &str = "Isolated tab";
+
+/// Still the name Flux gave it: "Isolated tab", "Isolated tab 2", and "Session 4" of older versions.
+fn auto_named(name: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+    name == ISOLATED
+        || [ISOLATED, "Session"]
+            .iter()
+            .filter_map(|b| name.strip_prefix(b)?.strip_prefix(' '))
+            .any(number)
+}
+
 impl Browser {
     /// Rebuild from persisted state: no views exist at startup, temporary sessions are discarded.
     pub fn from_state(s: State) -> Self {
@@ -131,6 +145,7 @@ impl Browser {
         }
         // A tab in a temporary session must not survive a restart (it would point at a deleted session).
         b.tabs.retain(|t| !temp.contains(&t.session_id));
+        b.name_old_sessions();
         if b.workspaces.is_empty() {
             let ws = Workspace {
                 id: new_id(),
@@ -402,9 +417,112 @@ impl Browser {
             dns_server: None,
             home: None,
             space: None,
+            site: None,
         });
         self.dirty = true;
         id
+    }
+
+    /// An isolated tab belongs to one website and is called after it: the first one it opens. "x.com 2" is a second account
+    /// there. What the user named keeps its name.
+    fn note_site(&mut self, sid: &str, url: &str) -> bool {
+        // A search is on the way to the website, not the website.
+        let search = self.settings.search_url.split(['?', '%', '{']).next();
+        if search.is_some_and(|s| !s.is_empty() && url.starts_with(s)) {
+            return false;
+        }
+        if host_of(url).is_none() {
+            return false;
+        }
+        // With its port: two servers on localhost are two websites.
+        let host = url.split("://").nth(1).unwrap_or("").split(['/', '?', '#']);
+        let host = host
+            .take(1)
+            .filter_map(|h| h.rsplit('@').next())
+            .collect::<String>();
+        let host = host.to_ascii_lowercase();
+        let site = host.strip_prefix("www.").unwrap_or(&host).to_string();
+        let isolated = self
+            .session(sid)
+            .is_some_and(|s| s.site.is_none() && s.may_be_main())
+            && self.main_session().is_some_and(|m| m.id != sid);
+        if !isolated {
+            return false;
+        }
+        let name = self.free_name(&site);
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+            if auto_named(&s.name) {
+                s.name = name;
+            }
+            s.site = Some(site);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// `base`, or `base 2` and so on: no two sessions look the same.
+    fn free_name(&self, base: &str) -> String {
+        (1..)
+            .map(|n| match n {
+                1 => base.to_string(),
+                n => format!("{base} {n}"),
+            })
+            .find(|n| !self.sessions.iter().any(|s| s.name == *n))
+            .unwrap_or_default()
+    }
+
+    /// Older versions numbered every session, the main one too. One whose website is not known keeps its number: it may
+    /// hold sign-ins.
+    fn name_old_sessions(&mut self) {
+        let main = self.main_session().map(|s| s.id.clone());
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| Some(&s.id) == main.as_ref())
+            && auto_named(&s.name)
+        {
+            s.name = MAIN.into();
+            self.dirty = true;
+        }
+        let tabs = self.tabs.iter().map(|t| (&t.session_id, &t.url));
+        let closed = self.recently_closed.iter().map(|c| (&c.session_id, &c.url));
+        let seen: Vec<(String, String)> = tabs
+            .chain(closed)
+            .map(|(s, u)| (s.clone(), u.clone()))
+            .collect();
+        for (sid, url) in seen {
+            self.note_site(&sid, &url);
+        }
+    }
+
+    /// Isolated tabs that were opened and closed again without any website leave nothing behind.
+    /// `closed`: the sessions of the tabs that were closed just now. Any other one is the user's to delete.
+    fn drop_unused(&mut self, closed: &[String]) {
+        let main = self.main_session().map(|s| s.id.clone());
+        let unused = |s: &&Session| {
+            closed.contains(&s.id)
+                && s.may_be_main()
+                && Some(&s.id) != main.as_ref()
+                && s.site.is_none()
+                && s.name.starts_with(ISOLATED)
+                && auto_named(&s.name)
+                && (&s.proxy, &s.user_agent) == (&None, &None)
+                && !self.tabs.iter().any(|t| t.session_id == s.id)
+                && !self.recently_closed.iter().any(|c| c.session_id == s.id)
+                && !self
+                    .sessions
+                    .iter()
+                    .any(|x| x.home.as_deref() == Some(&s.id))
+        };
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(unused)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in ids {
+            self.remove_session(&id);
+        }
     }
 
     pub fn create_session(
@@ -417,6 +535,10 @@ impl Browser {
         let name = name.trim();
         if name.is_empty() {
             return Err("Session name is empty".into());
+        }
+        // The first one would be the main session, where every normal tab opens.
+        if !temporary && self.main_session().is_none() {
+            self.add_main(now);
         }
         Ok(self.add_session(name.to_string(), color, temporary, now))
     }
@@ -479,10 +601,24 @@ impl Browser {
         Ok(())
     }
 
+    /// The main session is the first one, so it goes before any other.
+    fn add_main(&mut self, now: i64) -> String {
+        let id = self.add_session(MAIN.into(), None, false, now);
+        if let Some(s) = self.sessions.pop() {
+            self.sessions.insert(0, s);
+        }
+        id
+    }
+
     fn remove_session(&mut self, id: &str) {
         if let Some(i) = self.sessions.iter().position(|s| s.id == id) {
+            let main = self.main_session().is_some_and(|m| m.id == id);
             let s = self.sessions.remove(i);
             self.deleted_profiles.push(s.profile);
+            // An isolated session never becomes the one that new tabs open in.
+            if main && self.main_session().is_some() {
+                self.add_main(s.last_used_at);
+            }
             self.recently_closed.retain(|c| c.session_id != id);
             self.dirty = true;
         }
@@ -530,7 +666,7 @@ impl Browser {
         if mode == Some(SessionMode::Main) {
             return Ok(match self.main_session() {
                 Some(s) => s.id.clone(),
-                None => self.add_session("Session 1".into(), None, false, now),
+                None => self.add_main(now),
             });
         }
         // Where a profile lives, every new tab is that profile's: no other session gets in by accident.
@@ -543,18 +679,14 @@ impl Browser {
                 _ => return Ok(p.id.clone()),
             }
         }
-        // Product rule: without Developer Mode every normal tab shares one profile (OD-001). A tab is isolated only
-        // when the user asks for it, and only with the switch for it (OD-035).
+        // Product rule: every new tab is a main one (OD-001, OD-039). A tab is isolated only when the user asks for it, and
+        // only with the switch for it (OD-035). An isolated or a private tab in front changes nothing.
         let accounts = self.settings.effective().isolated_accounts;
-        let dev = self.settings.developer_mode;
         let mode = mode.filter(|m| accounts || *m != SessionMode::Isolated);
-        let mode = mode.unwrap_or(if session_id.is_some() {
-            SessionMode::Existing
-        } else if !accounts || !dev || self.settings.default_session_mode == "shared" {
-            SessionMode::Shared
-        } else {
-            SessionMode::Isolated
-        });
+        let mode = match (mode, session_id) {
+            (None | Some(SessionMode::Shared), Some(_)) => SessionMode::Existing,
+            (m, _) => m.unwrap_or(SessionMode::Shared),
+        };
         match mode {
             SessionMode::Existing => {
                 let id = session_id.ok_or("session_id required for existing mode")?;
@@ -562,35 +694,16 @@ impl Browser {
                     .map(|s| s.id.clone())
                     .ok_or_else(|| "Unknown session".to_string())
             }
-            // An isolated tab in front does not make the next new tab isolated as well, also when the switch is off again.
-            SessionMode::Shared if !dev && session_id.is_none() => match self.main_session() {
+            SessionMode::Main | SessionMode::Shared => match self.main_session() {
                 Some(s) => Ok(s.id.clone()),
-                None => Ok(self.add_session("Session 1".into(), None, false, now)),
+                None => Ok(self.add_main(now)),
             },
-            SessionMode::Shared => {
-                let active = self
-                    .active_tab_id
-                    .as_deref()
-                    .and_then(|id| self.tab(id))
-                    .map(|t| t.session_id.clone())
-                    // Another DNS server is for the tabs it was chosen for, not for the next new one.
-                    .map(|s| self.home_of(&s).unwrap_or(s))
-                    // Nor is the profile of a tab that was brought here.
-                    .filter(|s| self.session(s).is_some_and(|s| s.space.is_none()))
-                    // A normal new tab never lands in a private session just because one is in front.
-                    .filter(|s| accounts || self.session(s).is_some_and(|s| !s.temporary));
-                match active.or_else(|| {
-                    self.sessions
-                        .iter()
-                        .rev()
-                        .find(|s| !s.temporary && s.home.is_none() && s.space.is_none())
-                        .map(|s| s.id.clone())
-                }) {
-                    Some(id) => Ok(id),
-                    None => Ok(self.add_session("Session 1".into(), None, false, now)),
+            SessionMode::Isolated => {
+                if self.main_session().is_none() {
+                    self.add_main(now);
                 }
+                Ok(self.add_isolated_session(now))
             }
-            SessionMode::Main | SessionMode::Isolated => Ok(self.add_numbered_session(now)),
             SessionMode::Temporary => {
                 let n = self.sessions.iter().filter(|s| s.temporary).count() + 1;
                 Ok(self.add_session(format!("Temporary {n}"), None, true, now))
@@ -600,23 +713,29 @@ impl Browser {
 
     /// The first session of the main tabs: the one a Flux without Developer Mode has.
     pub fn main_session(&self) -> Option<&Session> {
-        self.sessions
-            .iter()
-            .find(|s| !s.temporary && s.home.is_none() && s.space.is_none())
+        self.sessions.iter().find(|s| s.may_be_main())
     }
 
-    /// "Session 3" in a colour of its own: the first free number, so that no two look the same.
-    fn add_numbered_session(&mut self, now: i64) -> String {
-        let n = (1..)
-            .find(|n| {
-                !self
-                    .sessions
-                    .iter()
-                    .any(|s| s.name == format!("Session {n}"))
-            })
-            .unwrap_or(1);
-        let color = SESSION_COLOURS[(n - 1) % SESSION_COLOURS.len()];
-        self.add_session(format!("Session {n}"), Some(color.into()), false, now)
+    /// The session of the tab in front, for an agent that asks for it by "shared".
+    pub fn front_session(&self) -> Option<String> {
+        let id = self.tab(self.active_tab_id.as_deref()?)?.session_id.clone();
+        // Another DNS server is for the tabs it was chosen for, not for the next new one.
+        let id = self.home_of(&id).unwrap_or(id);
+        // Nor is the profile of a tab that was brought here.
+        let accounts = self.settings.effective().isolated_accounts;
+        self.session(&id)
+            .is_some_and(|s| s.space.is_none() && (accounts || !s.temporary))
+            .then_some(id)
+    }
+
+    /// One isolated tab, in the first colour that no other session has. Its website gives it its name (`note_site`).
+    fn add_isolated_session(&mut self, now: i64) -> String {
+        let taken = |c: &str| self.sessions.iter().any(|s| s.color.as_deref() == Some(c));
+        let color = SESSION_COLOURS
+            .into_iter()
+            .find(|c| !taken(c))
+            .unwrap_or(SESSION_COLOURS[self.sessions.len() % SESSION_COLOURS.len()]);
+        self.add_session(self.free_name(ISOLATED), Some(color.into()), false, now)
     }
 
     /// The session the tabs of `id` came from, when `id` was made for a DNS server of their own.
@@ -882,6 +1001,7 @@ impl Browser {
         let id = new_id();
         let workspace_id = self.space_for(&session_id);
         let group_id = group_id.filter(|_| workspace_id == self.active_workspace_id);
+        let favicon = self.known_icon(&session_id, &url);
         let tab = Tab {
             id: id.clone(),
             workspace_id,
@@ -894,7 +1014,7 @@ impl Browser {
             },
             url,
             custom_title: None,
-            favicon: None,
+            favicon,
             state: TabState::Unloaded,
             pinned: false,
             icon_only: false,
@@ -989,7 +1109,7 @@ impl Browser {
     }
 
     fn close_inner(&mut self, ids: &[String], remember: bool, now: i64) -> Vec<String> {
-        let mut closed = vec![];
+        let (mut closed, mut sids) = (vec![], vec![]);
         let was_active = self.active_tab_id.clone();
         let active_pos = was_active
             .as_ref()
@@ -999,6 +1119,7 @@ impl Browser {
                 let t = self.tabs.remove(i);
                 let secret = self.is_secret_tab(&t);
                 let hidden = t.workspace_id == AGENT_SPACE;
+                sids.push(t.session_id.clone());
                 if remember && !secret && !hidden && !t.url.starts_with(BLANK) && !t.url.is_empty()
                 {
                     self.recently_closed.insert(
@@ -1038,6 +1159,7 @@ impl Browser {
                 self.activate(&n, now);
             }
         }
+        self.drop_unused(&sids);
         self.dirty = true;
         closed
     }
@@ -1050,7 +1172,8 @@ impl Browser {
         let sid = if self.session(&c.session_id).is_some() {
             c.session_id
         } else {
-            self.add_numbered_session(now)
+            // Its own is gone: a main tab, as any other new one.
+            self.resolve_session(Some(SessionMode::Main), None, now)?
         };
         let space = self.session(&sid).and_then(|s| s.space.as_ref());
         let space = space.map(|p| p.workspace_id.clone());
@@ -1089,8 +1212,10 @@ impl Browser {
             normalize_url(input, &self.settings.search_url)?,
             self.settings.https_upgrade,
         );
+        let icon = self.next_icon(id, &url);
         let t = self.tab_mut(id).ok_or("Unknown tab")?;
         t.url = url.clone();
+        t.favicon = icon;
         if is_chrome_page(&url) {
             t.title = if url == SETTINGS {
                 "Settings"
@@ -1962,11 +2087,38 @@ impl Browser {
         }
     }
 
+    /// The icon this website has in another tab of this session or in a bookmark, so that it is there before the page is.
+    /// Not from another session: an icon can show which account is signed in, or how many messages it has.
+    fn known_icon(&self, sid: &str, url: &str) -> Option<String> {
+        let host = host_of(url)?;
+        let same = |u: &str| host_of(u).as_ref() == Some(&host);
+        let tab = self.tabs.iter().filter(|t| t.session_id == sid);
+        let mut tab = tab.filter(|t| t.favicon.is_some() && same(&t.url));
+        let mark = || {
+            self.bookmarks
+                .iter()
+                .find(|b| b.favicon.is_some() && same(&b.url))
+        };
+        let icon = tab.next().map(|t| t.favicon.clone());
+        icon.or_else(|| mark().map(|b| b.favicon.clone()))?
+    }
+
+    /// The icon of a tab on its way to `url`: the one it has, within one website.
+    fn next_icon(&self, id: &str, url: &str) -> Option<String> {
+        let t = self.tab(id)?;
+        match host_of(&t.url) == host_of(url) {
+            true => t.favicon.clone(),
+            false => self.known_icon(&t.session_id, url),
+        }
+    }
+
     pub fn set_url(&mut self, id: &str, url: &str) {
+        let icon = self.next_icon(id, url);
         if let Some(t) = self.tab_mut(id) {
             let url = trunc(url, 4096);
             if t.url != url {
-                t.url = url;
+                t.url = url.clone();
+                t.favicon = icon;
                 if t.url == BLANK {
                     t.title = "New tab".into();
                     t.favicon = None;
@@ -1974,6 +2126,13 @@ impl Browser {
                 self.dirty = true;
             }
         }
+    }
+
+    /// The tab shows a page of its website, not an error page: an address with a typing mistake is no website.
+    /// True: its session got its website now.
+    pub fn landed(&mut self, id: &str) -> bool {
+        let at = self.tab(id).map(|t| (t.session_id.clone(), t.url.clone()));
+        at.is_some_and(|(sid, url)| self.note_site(&sid, &url))
     }
 
     /// The page view reports its address. It leaves "view-source:" out, which must stay visible.
@@ -1997,8 +2156,18 @@ impl Browser {
         }
     }
 
+    /// None (the engine forgets the icon at every page load) changes nothing: another website takes it away (`next_icon`).
     pub fn set_favicon(&mut self, id: &str, icon: Option<String>) {
         let icon = icon.filter(|i| favicon_ok(i));
+        if icon.is_none() {
+            return;
+        }
+        let discreet = |t: &Tab| self.session(&t.session_id).is_none_or(Session::discreet);
+        let discreet = self.tab(id).is_some_and(discreet);
+        // Only as a picture: an address would be asked for outside the private or secret session.
+        if discreet && !icon.as_ref().is_some_and(|i| i.starts_with("data:")) {
+            return;
+        }
         let mut saved: Option<(String, String)> = None;
         let mut changed = false;
         if let Some(t) = self.tab_mut(id) {
@@ -2009,13 +2178,14 @@ impl Browser {
             saved = Some((stored_url(&t.url), icon.clone().unwrap_or_default()));
         }
         // A bookmark saved before its icon was known gets the icon the next time its page reports one.
-        if let Some((url, icon)) = saved.filter(|(_, i)| !i.is_empty()) {
+        if let Some((url, icon)) = saved.filter(|(_, i)| !i.is_empty() && !discreet) {
             for b in self
                 .bookmarks
                 .iter_mut()
                 .filter(|b| b.url == url && b.favicon.is_none())
             {
                 b.favicon = Some(icon.clone());
+                self.bookmarks_rev += 1;
                 changed = true;
             }
         }
@@ -2202,11 +2372,14 @@ pub fn favicon_ok(u: &str) -> bool {
     (l.starts_with("https://") || l.starts_with("data:image/")) && u.len() <= 262_144
 }
 
-/// A bookmark keeps the icon the tab strip shows: https or a data: image, at most 2 KB.
+/// Largest icon taken as a picture (platform.rs), as text of a data: address.
+pub const ICON_MAX: usize = 16 * 1024;
+
+/// A bookmark keeps the icon the tab strip shows: https or a data: image.
 fn bookmark_icon(icon: Option<&String>) -> Option<String> {
     icon.filter(|i| {
         let l = i.to_ascii_lowercase();
-        i.len() <= 2048 && (l.starts_with("https://") || l.starts_with("data:image/"))
+        i.len() <= ICON_MAX && (l.starts_with("https://") || l.starts_with("data:image/"))
     })
     .cloned()
 }
@@ -2479,6 +2652,44 @@ mod tests {
         assert!(normalize_url("blob:foo", S).is_err());
     }
 
+    /// The icon stays within a website, is there at once when the website is known, and never stays on another one.
+    #[test]
+    fn icons_are_there_early_and_belong_to_their_website() {
+        let mut b = b();
+        b.settings.isolated_tabs = true;
+        let icon = |b: &Browser, t: &str| b.tab(t).unwrap().favicon.clone();
+        let (a, x) = (
+            Some("data:image/png;base64,AA".to_string()),
+            Some("data:image/png;base64,XX".to_string()),
+        );
+        let t = b.new_tab(Some("a.com/1"), None, None, None, 1).unwrap();
+        b.set_favicon(&t, a.clone());
+        b.set_favicon(&t, None); // what WebView2 says while the next page loads
+        b.arrived(&t, "https://a.com/2");
+        assert_eq!(icon(&b, &t), a);
+        let two = b.new_tab(Some("a.com/3"), None, None, None, 2).unwrap();
+        assert_eq!(icon(&b, &two), a);
+        b.navigate(&two, "b.com", 3).unwrap();
+        assert_eq!(icon(&b, &two), None);
+        b.arrived(&two, "https://a.com/4");
+        assert_eq!(icon(&b, &two), a);
+        // An icon can show who is signed in: not in a session of its own.
+        let iso = Some(SessionMode::Isolated);
+        let i = b.new_tab(Some("a.com"), iso, None, None, 4).unwrap();
+        assert_eq!(icon(&b, &i), None);
+        // What a private tab has seen shows nowhere else.
+        let private = Some(SessionMode::Temporary);
+        let p = b.new_tab(Some("x.com"), private, None, None, 4).unwrap();
+        b.set_favicon(&p, x);
+        let n = b.new_tab(Some("x.com"), None, None, None, 5).unwrap();
+        assert_eq!(icon(&b, &n), None);
+        b.toggle_bookmark(&n, 6).unwrap();
+        b.set_favicon(&p, a);
+        assert_eq!(b.bookmarks[0].favicon, None);
+        b.set_favicon(&p, Some("https://x.com/f.ico".into()));
+        assert!(icon(&b, &p).unwrap().starts_with("data:"));
+    }
+
     #[test]
     fn favicon_and_truncation() {
         assert!(favicon_ok("https://a.com/f.ico") && favicon_ok("data:image/png;base64,AA"));
@@ -2596,6 +2807,92 @@ mod tests {
         }
     }
 
+    /// An isolated tab belongs to one website and is called after it.
+    #[test]
+    fn isolated_sessions_are_named_after_their_website() {
+        let mut b = accounts();
+        let main = b.new_tab(Some("github.com"), None, None, None, 1).unwrap();
+        let iso = |b: &mut Browser, url: Option<&str>| {
+            let t = b.new_tab(url, Some(SessionMode::Isolated), None, None, 2);
+            t.unwrap()
+        };
+        let name = |b: &Browser, t: &str| {
+            let s = b.session(&b.tab(t).unwrap().session_id).unwrap();
+            (s.name.clone(), s.site.clone().unwrap_or_default())
+        };
+        let is = |n: &str, s: &str| (n.to_string(), s.to_string());
+        let one = iso(&mut b, None);
+        assert_eq!(name(&b, &one), is("Isolated tab", ""));
+        // Looking for the website is not the website.
+        b.navigate(&one, "how to sign in", 3).unwrap();
+        assert_eq!(name(&b, &one), is("Isolated tab", ""));
+        b.arrived(&one, "https://gihtub.invalid/");
+        assert_eq!(name(&b, &one), is("Isolated tab", ""), "an error page");
+        let land = |b: &mut Browser, t: &str, url: &str| {
+            b.arrived(t, url);
+            b.landed(t);
+        };
+        land(&mut b, &one, "https://www.github.com/login");
+        assert_eq!(name(&b, &one), is("github.com", "github.com"));
+        // A sign-in somewhere else on the way changes nothing.
+        land(&mut b, &one, "https://accounts.google.com/x");
+        assert_eq!(name(&b, &one), is("github.com", "github.com"));
+        let two = iso(&mut b, Some("github.com"));
+        assert_eq!(name(&b, &two), is("Isolated tab", ""), "not there yet");
+        land(&mut b, &two, "https://github.com/");
+        assert_eq!(name(&b, &two), is("github.com 2", "github.com"));
+        // A name of the user's own stays; the main session never belongs to a website.
+        let mine = iso(&mut b, None);
+        let sid = b.tab(&mine).unwrap().session_id.clone();
+        b.update_session(&sid, Some("Work".into()), None, None, None)
+            .unwrap();
+        land(&mut b, &mine, "https://x.com/");
+        assert_eq!(name(&b, &mine), is("Work", "x.com"));
+        assert_eq!(name(&b, &main), is("Main", ""));
+        // Opened and closed without a website: gone. With one: kept, with its sign-ins.
+        let blank = iso(&mut b, None);
+        let gone = b.tab(&blank).unwrap().session_id.clone();
+        let kept = b.tab(&two).unwrap().session_id.clone();
+        b.close_tabs(&[blank, two], 4);
+        assert!(b.session(&gone).is_none() && b.session(&kept).is_some());
+        assert_eq!(b.deleted_profiles.len(), 1);
+    }
+
+    /// Older versions numbered every session, the main one too.
+    #[test]
+    fn old_numbered_sessions_get_their_names() {
+        let mut b = accounts();
+        b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        for url in [Some("www.x.com/home"), None] {
+            b.new_tab(url, Some(SessionMode::Isolated), None, None, 2)
+                .unwrap();
+        }
+        b.create_session("Work", None, false, 3).unwrap();
+        for (i, s) in b.sessions.iter_mut().enumerate().take(3) {
+            (s.name, s.site) = (format!("Session {}", i + 4), None);
+        }
+        b.name_old_sessions();
+        let names: Vec<&str> = b.sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Main", "x.com", "Session 6", "Work"]);
+        // The first session of all is the main one, also when somebody asks for another.
+        let mut new = accounts();
+        let work = new.create_session("Work", None, false, 1).unwrap();
+        assert!(new
+            .main_session()
+            .is_some_and(|m| m.name == MAIN && m.id != work));
+        // It may hold sign-ins, nobody knows of which website: closing its tab keeps it.
+        let last = b.tabs[2].id.clone();
+        b.close_tabs(&[last], 5);
+        assert_eq!(b.sessions.len(), 4);
+        // Without the main session an isolated one must not take its place.
+        let main = b.sessions[0].id.clone();
+        b.delete_session(&main, 6).unwrap();
+        let t = b.new_tab(None, None, None, None, 7).unwrap();
+        let s = b.session(&b.tab(&t).unwrap().session_id).unwrap();
+        assert_eq!((s.name.as_str(), s.id == main), (MAIN, false));
+        assert_eq!(b.sessions.len(), 4);
+    }
+
     #[test]
     fn load_errors_are_per_tab_and_hide_the_page() {
         let mut b = b();
@@ -2628,7 +2925,11 @@ mod tests {
             .unwrap();
         let s = |b: &Browser, t: &str| b.tab(t).unwrap().session_id.clone();
         assert_ne!(s(&b, &t1), s(&b, &t2));
-        assert_eq!(s(&b, &t2), s(&b, &t3));
+        assert_eq!(s(&b, &t1), s(&b, &t3));
+        // What an agent gets for "shared": the tab in front, isolated or not.
+        assert_eq!(b.front_session(), Some(s(&b, &t3)));
+        b.activate(&t2, 3);
+        assert_eq!(b.front_session(), Some(s(&b, &t2)));
         let t4 = b
             .new_tab(
                 None,
@@ -2651,7 +2952,8 @@ mod tests {
     fn group_reassign_keeps_session_and_delete_keeps_sessions() {
         let mut b = accounts();
         let t1 = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
-        let t2 = b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
+        let iso = Some(SessionMode::Isolated);
+        let t2 = b.new_tab(Some("b.com"), iso, None, None, 2).unwrap();
         let (s1, s2) = (
             b.tab(&t1).unwrap().session_id.clone(),
             b.tab(&t2).unwrap().session_id.clone(),
@@ -2899,14 +3201,13 @@ mod tests {
         let s1 = b.tab(&t1).unwrap().session_id.clone();
         assert!(b.session(&s1).is_some_and(|s| !s.temporary));
         assert_eq!(b.profile_of(&t1), Some(format!("s-{s1}")));
-        // shared default setting: a new tab joins the active tab's session
-        b.settings.default_session_mode = "shared".into();
+        // whatever older versions stored: a new tab is a main one
         let t2 = b.new_tab(Some("a.com"), None, None, None, 2).unwrap();
         assert_eq!(b.tab(&t2).unwrap().session_id, s1);
         assert_eq!(b.sessions.len(), 1);
         // explicit session_id (no mode) means Existing and stays in that session
-        b.settings.default_session_mode = "isolated".into();
-        let t3 = b.new_tab(Some("b.com"), None, None, None, 3).unwrap();
+        let iso = Some(SessionMode::Isolated);
+        let t3 = b.new_tab(Some("b.com"), iso, None, None, 3).unwrap();
         let s3 = b.tab(&t3).unwrap().session_id.clone();
         assert_ne!(s3, s1);
         let t4 = b.new_tab(None, None, Some(&s1), None, 4).unwrap();
@@ -3042,7 +3343,7 @@ mod tests {
         assert!(b
             .update_session(&sid, Some("x".into()), None, some("ok"), some("ftp://h:1"))
             .is_err());
-        assert_eq!(b.session(&sid).unwrap().name, "Session 1");
+        assert_eq!(b.session(&sid).unwrap().name, MAIN);
         assert_eq!(
             b.session(&sid).unwrap().user_agent.as_deref(),
             Some("Mozilla/5.0 Test")

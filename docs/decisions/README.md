@@ -46,6 +46,8 @@ section 5 are carried here with their old numbers.
 | [OD-036](OD-036-extension-windows-and-data.md) | Extension popups stay open during a file window; extensions get small windows of their own; an update keeps the data of an extension; release 0.2.6 | Owner chat 2026-12-30 (quoted in the record) | R30-22..24 | APPROVED 2026-12-30 (owner chat) |
 | [OD-037](OD-037-split-view.md) | Split view: several tabs at once, and tiles that show a cut-out of a live page. Plan for 0.3, answers Q11 | Owner asked for a plan, chat 2026-12-30 (quoted in the record) | SPLIT-1..7 | PROPOSED: three questions open |
 | [OD-038](OD-038-extension-side-panels.md) | Side panels of extensions beside the page, tab groups and keyboard shortcuts for extensions; release 0.2.7 | Owner chat 2026-12-30 and 2026-12-31 (quoted in the record) | R31-1..3, EXT-11, EXT-12, part of EXT-14 | APPROVED 2026-12-31 (owner chat) |
+| [OD-039](OD-039-isolated-tabs-belong-to-websites.md) | Every new tab is a normal one; an isolated tab belongs to a website and is named after it; icons early | Owner chat 2026-12-31 (quoted in the record) | R31-6, R31-7 | APPROVED 2026-12-31 (owner chat) |
+| [OD-040](OD-040-debug-access-for-agents.md) | Full access for debugging: agents see extensions, their windows and the log | Everything except the inside of password managers | MCP-7 | PROPOSED: owner asked 2026-12-31 (chat); one question open |
 
 ## Doc conflicts (fix the lower-authority doc)
 

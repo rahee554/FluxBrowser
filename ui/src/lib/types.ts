@@ -30,6 +30,7 @@ export interface Session {
   shields?: boolean | null; // Shields override for this session; null = follow global
   /** Made for tabs with a DNS server of their own: that server, and the session they came from. */ dns_server?: string | null; home?: string | null;
   space?: ProfileSpace | null; // a profile: a session with tabs of its own
+  site?: string | null; // the website of an isolated tab: the first one it opened
 }
 export interface ProfileSpace { workspace_id: string; /** The user agent can never be changed again. */ ua_fixed: boolean; notify: boolean; /** A picture of Avatar.svelte; none = the first letter. */ avatar?: string | null; secret: SecretSpace | null }
 /** The lock of the secret profile. `disabled` = shown only in Settings. */

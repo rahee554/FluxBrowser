@@ -484,6 +484,12 @@ impl App {
         self.touch();
     }
 
+    /// Does a new tab of an agent that names no session get one of its own?
+    pub(super) fn agent_apart(&self) -> bool {
+        self.b.settings.effective().isolated_accounts
+            && self.b.settings.default_session_mode != "shared"
+    }
+
     /// Is this about a tab the user took over? Also through its session, group or workspace, or all tabs at once.
     pub(super) fn agent_barred(&self, r: &crate::automation::Req) -> bool {
         use crate::{automation::Kind, ipc::Cmd, model::SessionMode};
@@ -496,20 +502,23 @@ impl App {
         if taken.is_empty() {
             return false;
         }
-        // A new tab without a session of its own gets that of the tab in front.
+        // The session a new tab would join, as `Kind::Cmd` in app.rs works it out.
+        let main = || self.b.main_session().map(|s| s.id.clone());
         let joins = match &r.kind {
-            Kind::Cmd(Cmd::NewTab { mode, hidden, .. })
-                if *mode == Some(SessionMode::Main)
-                    || (*hidden && *mode == Some(SessionMode::Shared)) =>
-            {
-                self.b.main_session().map(|s| s.id.clone())
-            }
-            Kind::Cmd(Cmd::NewTab { mode, .. })
-                if !matches!(mode, Some(SessionMode::Isolated | SessionMode::Temporary)) =>
-            {
-                let front = self.b.active_tab_id.as_deref().and_then(|a| self.b.tab(a));
-                front.map(|t| t.session_id.clone())
-            }
+            Kind::Cmd(Cmd::NewTab {
+                mode,
+                hidden,
+                session_id,
+                ..
+            }) => match mode {
+                Some(SessionMode::Isolated | SessionMode::Temporary) => None,
+                Some(SessionMode::Main) => main(),
+                Some(SessionMode::Shared) if *hidden => main(),
+                _ if session_id.is_some() => session_id.clone(),
+                Some(SessionMode::Shared) => self.b.front_session().or_else(main),
+                None if self.agent_apart() => None,
+                _ => main(),
+            },
             _ => None,
         };
         taken.iter().any(|t| {

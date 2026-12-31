@@ -28,6 +28,7 @@ const SEALED: &[(&str, &str, &str)] = &[
     ("recently_closed", "title", "pos"),
     ("groups", "name", "id"),
     ("sessions", "proxy", "id"),
+    ("sessions", "site", "id"),
     ("net_rules", "json", "id"),
     ("settings", "json", "id"),
     ("app_state", "value", "key"),
@@ -180,6 +181,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE logins(id TEXT PRIMARY KEY, scope TEXT NOT NULL, meta TEXT NOT NULL, secret TEXT NOT NULL);",
     // a colour behind the icon of a tab
     "ALTER TABLE tabs ADD COLUMN icon_background TEXT;",
+    // the website of an isolated session
+    "ALTER TABLE sessions ADD COLUMN site TEXT;",
 ];
 
 /// Brings the history table in line with `new` (newest first), touching only rows that came or went.
@@ -528,10 +531,11 @@ impl Store {
             clear("sessions")?;
             for (i, x) in sessions.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     params![
                         x.id,
-                        x.name,
+                        // A name that comes from a website says where the user was: it goes with the website, encrypted.
+                        x.site.as_ref().map_or(x.name.as_str(), |_| "Isolated tab"),
                         x.profile,
                         x.color,
                         x.temporary,
@@ -546,7 +550,13 @@ impl Store {
                         x.space
                             .as_ref()
                             .map(|p| ser(serde_json::to_string(p)))
-                            .transpose()?
+                            .transpose()?,
+                        x.site.as_ref().map(|s| seal(
+                            key,
+                            "sessions.site",
+                            &x.id,
+                            &format!("{s}\n{}", x.name)
+                        ))
                     ],
                 )?;
             }
@@ -662,13 +672,24 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let sessions = c
-            .prepare("SELECT id,name,profile,color,temporary,created_at,last_used_at,user_agent,proxy,shields,dns_server,home,space FROM sessions ORDER BY pos")?
+            .prepare("SELECT id,name,profile,color,temporary,created_at,last_used_at,user_agent,proxy,shields,dns_server,home,space,site FROM sessions ORDER BY pos")?
             .query_map([], |r| {
                 let id: String = r.get(0)?;
                 let proxy = r.get::<_, Option<String>>(8)?.map(|p| {
                     reveal("sessions.proxy", &id, p).unwrap_or_else(|| UNREADABLE_PROXY.into())
                 });
-                Ok(Session { id, name: r.get(1)?, profile: r.get(2)?, color: r.get(3)?, temporary: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, user_agent: r.get(7)?, proxy, shields: r.get(9)?, dns_server: r.get(10)?, home: r.get(11)?,
+                let stored: Option<String> = r.get(13)?;
+                let had = stored.is_some();
+                let site = opt("sessions.site", &id, stored);
+                let site = site.as_deref().and_then(|s| s.split_once('\n'));
+                let name = match site {
+                    Some(s) => s.1.to_string(),
+                    // Not a name Flux gives: as an unused isolated tab it would be deleted, with its sign-ins.
+                    None if had => "Isolated tab (website unknown)".into(),
+                    None => r.get(1)?,
+                };
+                let site = site.map(|s| s.0.to_string());
+                Ok(Session { site, id, name, profile: r.get(2)?, color: r.get(3)?, temporary: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, user_agent: r.get(7)?, proxy, shields: r.get(9)?, dns_server: r.get(10)?, home: r.get(11)?,
                     space: r.get::<_, Option<String>>(12)?.map(|j| {
                         serde_json::from_str(&j).unwrap_or_else(|_| ProfileSpace::unreadable())
                     }) })
@@ -1582,7 +1603,7 @@ mod encryption_tests {
             s.save(&st).unwrap();
             // Back to the schema of an older release (user_version counts the migrations).
             let mut old = String::from(
-                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN icon_background; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space;",
+                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN icon_background; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space; ALTER TABLE sessions DROP COLUMN site;",
             );
             if version == 7 {
                 old += "ALTER TABLE sessions DROP COLUMN dns_server; ALTER TABLE sessions DROP COLUMN home;";

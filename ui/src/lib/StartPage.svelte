@@ -82,7 +82,7 @@
     {:else if sec}<span class="pi" style:color={sec.color}><Icon name="lock" size={44} /></span><h1>{sec.name}</h1>
       <p class="muted">What you open here stays out of your history. {hint("lock_profile")} locks these tabs at once.</p>
     {:else if iso}<span class="pi" style:color={iso.color}><Icon name="isolated" size={44} /></span><h1>Isolated tab</h1>
-      <p class="muted">{iso.name} has its own cookies and sign-ins. Your other tabs do not see them.</p>
+      <p class="muted">{iso.site ? `${iso.name} has its own cookies and sign-ins.` : "The website you open here gets its own cookies and sign-ins."} Your other tabs do not see them.</p>
     {:else if show.clock}<div class="clock"><time>{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time><span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</span></div>
     {:else}{#key tab?.id}<Logo size={64} play word />{/key}{/if}
     {#if show.search || priv || sec}<form class="sbox" onsubmit={(e) => { e.preventDefault(); search(); }}>

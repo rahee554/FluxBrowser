@@ -1,7 +1,7 @@
-import { app, colourName, groupOf, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+import { app, colourName, groupOf, isolatedOf, isolatedSessions, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
 import { copyText, send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
-import type { BarButton, ExtInfo, Group, Tab } from "./types";
+import type { BarButton, ExtInfo, Group, Session, Tab } from "./types";
 import { hint } from "./shortcuts";
 import { here, isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
@@ -115,12 +115,43 @@ export function newIsolated(url?: string) {
 /** The same page again in a session of its own. */
 export const openIsolated = (t: Tab) => newIsolated(t.url);
 
+/** Back to what this session has open, else its website again, signed in as before. */
+export function openSession(x: Session) {
+  const last = app.s.tabs.filter((t) => t.session_id === x.id).sort((a, b) => b.last_active_at - a.last_active_at)[0];
+  send(last ? { cmd: "activate_tab", id: last.id } : { cmd: "new_tab", mode: "existing", session_id: x.id, url: x.site ?? undefined });
+}
+export function deleteSessions(l: Session[]) {
+  const n = app.s.tabs.filter((t) => l.some((x) => x.id === t.session_id)).length;
+  confirmDialog({ title: l.length === 1 ? `Delete “${l[0].name}”?` : `Delete ${l.length} isolated sessions?`, danger: true, confirm: "Delete",
+    message: `${l.length > 1 ? `${l.map((x) => x.name).join(", ")}. ` : ""}${n ? `${n === 1 ? "1 tab closes" : `${n} tabs close`}. ` : ""}Cookies, sign-ins and site data are deleted for good.`,
+    onOk: () => l.forEach((x) => send({ cmd: "delete_session", id: x.id })) });
+}
+/** The session of all normal tabs: its connection, user agent and data. */
+export const normalMenu = (more: MenuItem[] = []): MenuItem[] => {
+  const x = app.s.sessions.find((s) => !s.temporary && !s.space && !s.home);
+  return x ? [{ label: "Normal tabs: connection…", icon: "sliders", run: () => (ui.sessionEdit = x.id) }, ...more] : more;
+};
+/** What one can do with the session of an isolated tab: the same in the toolbar and in the sidebar. */
+export function sessionMenu(x: Session, more: MenuItem[] = []): MenuItem[] {
+  // The tab in front may have a DNS server of its own, which its next tab keeps.
+  const act = app.s.tabs.find((t) => t.id === app.s.active_tab_id), front = act && isolatedOf(act) === x ? act : undefined;
+  return [
+    { label: `New tab in ${x.name}`, icon: "plus", hint: front && hint("new_same"), run: () => send({ cmd: "new_tab", mode: "existing", session_id: front?.session_id ?? x.id }) },
+    ...(x.site && !here() ? [{ label: `Another account on ${x.site}`, icon: "plus-session", run: () => newIsolated(x.site!) }] : []),
+    ...more, { sep: true },
+    { label: "Name, colour and connection…", icon: "edit", run: () => (ui.sessionEdit = x.id) },
+    { label: "Clear its data…", icon: "eraser", run: () => confirmDialog({ title: `Clear data for “${x.name}”?`, danger: true, confirm: "Clear data",
+      message: "Removes its cookies, site data and cache. Its tabs stay open and are signed out.", onOk: () => send({ cmd: "clear_session_data", id: x.id }) }) },
+    { label: "Delete…", icon: "trash", run: () => deleteSessions([x]) },
+  ];
+}
+
 /** The Developer Mode part of the tab menu: only what is switched on. */
 function devTabItems(t: Tab, ids: string[], sfx: string, web: boolean): MenuItem[] {
   const picked = app.s.tabs.filter((x) => ids.includes(x.id));
   const items: MenuItem[] = [
-    ...(web && feat("isolated_accounts") ? [{ label: "New tab in this session", icon: "user", run: () => send({ cmd: "new_tab", mode: "existing", session_id: t.session_id, group_id: t.group_id ?? undefined }) },
-      { label: "Open page in a new isolated session", icon: "plus-session", run: () => openIsolated(t) }].slice(0, here() ? 1 : 2) : []),
+    ...(web && feat("isolated_accounts") ? [...(isolatedOf(t) ? [{ label: `New tab in ${isolatedOf(t)!.name}`, icon: "isolated", run: () => send({ cmd: "new_tab", mode: "existing", session_id: t.session_id, group_id: t.group_id ?? undefined }) }] : []),
+      ...(here() ? [] : [{ label: "Open page in an isolated tab", icon: "plus-session", run: () => openIsolated(t) }])] : []),
     ...(feat("per_tab_ua") ? [{ label: "User agent…" + sfx, icon: "idcard", run: () => uaDialog(ids) },
       ...(picked.some((x) => x.user_agent) ? [{ label: "Clear user agent" + sfx, icon: "x", run: () => clearUa(ids) }] : [])] : []),
     ...(feat("per_tab_dns") ? [{ label: "DNS server" + sfx, icon: "server", sub: dnsItems(ids) }] : []),
@@ -278,14 +309,14 @@ export function anyMenu(first: MenuItem[] = []): MenuItem[] {
 }
 
 export function newTabModeItems(): MenuItem[] {
-  const act = app.s.tabs.find((t) => t.id === app.s.active_tab_id);
-  const isolated = feat("isolated_accounts");
+  const on = feat("isolated_accounts"), act = app.s.tabs.find((t) => t.id === app.s.active_tab_id), iso = act && isolatedOf(act);
+  // By website. Numbered ones of older versions are in the sidebar only: nobody can tell them apart here.
+  const known = isolatedSessions().filter((x) => x.site || !/^(Session|Isolated tab)( \d+)?$/.test(x.name)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   return [
     { label: "New tab", icon: "plus", hint: hint("new_tab"), run: () => newTab() },
-    ...(!isolated ? [] : [
-    ...(here() ? [] : [{ label: "New isolated tab", icon: "plus-session", hint: "Ctrl+Click", run: () => newIsolated() }]),
-    { label: "New tab in this session", icon: "plus", disabled: !act, hint: hint("new_same"), run: () => act && send({ cmd: "new_tab", mode: "existing", session_id: act.session_id }) },
-    { label: "New tab in session", icon: "user", sub: app.s.sessions.filter((s) => !s.temporary && !isLocked(s)).map((s) => ({ label: s.name, swatch: s.color ?? "var(--dot-neutral)", run: () => send({ cmd: "new_tab", mode: "existing", session_id: s.id }) })) }] as MenuItem[]),
+    ...(on && !here() ? [{ label: "New isolated tab", icon: "plus-session", hint: "Ctrl+Click", run: () => newIsolated() }] : []),
+    ...(iso ? [{ label: `New tab in ${iso.name}`, icon: "isolated", hint: hint("new_same"), run: () => send({ cmd: "new_tab", mode: "existing", session_id: act!.session_id }) }] : []),
+    ...(on && known.length ? [{ label: "Isolated websites", icon: "isolated", sub: known.map((x) => ({ label: x.name, swatch: x.color ?? "var(--dot-neutral)", run: () => openSession(x) })) }] : []),
     { label: "New private tab", icon: "private", hint: hint("new_temp"), run: () => send({ cmd: "new_tab", mode: "temporary" }) },
   ];
 }

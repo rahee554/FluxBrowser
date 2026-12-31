@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { app, groupOf, iconPlate, isChromePage, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+  import { app, groupOf, iconFails, iconPlate, isChromePage, isolatedSessions, PALETTE, siteIcon, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
   import { ui, confirmDialog, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
-  import { closeWithUndo, groupMenu, pickTab, tabMenu, targetIds } from "./actions";
+  import { closeWithUndo, deleteSessions, groupMenu, newIsolated, normalMenu, openSession, pickTab, sessionMenu, tabMenu, targetIds } from "./actions";
   import { exportMenu, importSession } from "./sessionio";
   import { netTip } from "./netopts";
   import { dev, feat } from "./edition";
@@ -18,8 +18,10 @@
   let q = $state(""), only = $state(""); // text and session the tab list is narrowed to
   let shut = $state<Record<string, boolean>>({ closed: true }), unused = $state(false);
   const ws = $derived(s.workspaces.find((w) => w.id === s.active_workspace_id));
-  const many = $derived(feat("isolated_accounts") || s.sessions.filter((x) => !x.temporary).length > 1);
+  const own = $derived(isolatedSessions().toSorted((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
+  const many = $derived(feat("isolated_accounts") || own.length > 0);
   const main = $derived(s.sessions.find((x) => !x.temporary && !x.space)?.id);
+  const mine = $derived(s.sessions.find((x) => x.id === main)); // the session of the normal tabs
   const tabs = $derived(visibleTabs(s));
   $effect(() => { if (only && !s.sessions.some((x) => x.id === only)) only = ""; });
   const found = $derived(tabs.filter((t) => (!q.trim() || `${tabTitle(t)} ${t.url}`.toLowerCase().includes(q.trim().toLowerCase())) && (!only || t.session_id === only)));
@@ -32,9 +34,10 @@
     return out;
   });
   const count = (id: string) => s.tabs.filter((t) => t.session_id === id).length;
-  // Profiles have a menu of their own.
-  const used = $derived(s.sessions.filter((x) => !x.space && (x.id === main || count(x.id))));
-  const spare = $derived(s.sessions.filter((x) => !x.space && x.id !== main && !count(x.id)));
+  // By website. What an older version numbered and nobody uses any more is folded away.
+  const old = (x: Session) => !x.site && !count(x.id) && /^Session \d+$/.test(x.name);
+  const used = $derived(own.filter((x) => !old(x)));
+  const spare = $derived(own.filter(old));
   const words = (n: number) => (n === 1 ? "1 tab" : `${n} tabs`);
 
   const prompt = (title: string, value: string, confirm: string, onOk: (v: string) => void) => confirmDialog({ title, input: { value }, confirm, onOk });
@@ -48,24 +51,10 @@
         { label: "Delete this one…", icon: "trash", disabled: s.workspaces.length - s.sessions.filter((x) => x.space).length < 2, run: () => confirmDialog({ title: `Delete workspace “${ws.name}”?`, message: "Its tabs and groups close. Sessions stay.", confirm: "Delete", danger: true, onOk: () => send({ cmd: "delete_workspace", id: ws.id }) }) }] : []),
     ]);
   }
-  const open = (x: Session) => send({ cmd: "new_tab", mode: "existing", session_id: x.id });
-  const sessMenu = (x: Session): MenuItem[] => [
-    { label: "New tab in this session", icon: "plus", run: () => open(x) },
-    ...(count(x.id) ? [{ label: only === x.id ? "Show the tabs of all sessions" : "Show only its tabs", icon: "search", run: () => (only = only === x.id ? "" : x.id) }] : []),
-    { sep: true },
-    ...(x.temporary ? [] : [{ label: "Session settings…", icon: "sliders", run: () => (ui.sessionEdit = x.id) } as MenuItem, ...exportMenu(x), { sep: true } as MenuItem]),
-    { label: "Clear its data…", icon: "eraser", run: () => confirmDialog({ title: `Clear data for “${x.name}”?`, danger: true, confirm: "Clear data",
-      message: "Removes the cookies, site data and cache of this session only. Its tabs stay open and you are signed out of its sites.", onOk: () => send({ cmd: "clear_session_data", id: x.id }) }) },
-    { label: "Delete session…", icon: "trash", disabled: x.id === main, run: () => remove([x]) },
-  ];
-  function remove(l: Session[]) {
-    const n = l.reduce((a, x) => a + count(x.id), 0);
-    confirmDialog({ title: l.length === 1 ? `Delete session “${l[0].name}”?` : `Delete ${l.length} sessions?`, danger: true, confirm: "Delete",
-      message: `${l.length > 1 ? `${l.map((x) => x.name).join(", ")}. ` : ""}${n ? `${words(n)} close. ` : ""}Cookies, sign-ins and site data are deleted for good.`,
-      onOk: () => l.forEach((x) => send({ cmd: "delete_session", id: x.id })) });
-  }
-  const newSession = () => confirmDialog({ title: "New session", message: "Its tabs have their own cookies and sign-ins, so you can use a site as someone else.",
-    input: { value: "", placeholder: "For example: Work" }, colors: PALETTE[s.sessions.length % PALETTE.length], confirm: "Create", onOk: (name, color) => send({ cmd: "create_session", name, color }) });
+  const sessMenu = (x: Session): MenuItem[] => sessionMenu(x, [
+    ...(count(x.id) ? [{ label: only === x.id ? "Show all tabs" : "Show only its tabs", icon: "search", run: () => (only = only === x.id ? "" : x.id) }] : []),
+    ...exportMenu(x),
+  ]);
   const ctx = (e: MouseEvent, items: MenuItem[]) => { e.preventDefault(); openMenu(items, e.clientX, e.clientY); };
 </script>
 
@@ -76,7 +65,7 @@
 {#snippet tabRow(t: Tab)}{@const x = sessionOf(s, t.session_id)}
   <li class="row" class:cur={t.id === s.active_tab_id} class:picked={ui.selection.includes(t.id)} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
     <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={(e) => pickTab(e, t, found)} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo(targetIds(t))}>
-      <span class="fv">{#if t.favicon && !isChromePage(t.url)}<img src={t.favicon} alt="" width="16" height="16" draggable="false" style={iconPlate(t)} />{:else}<Icon name={t.locked ? "lock" : t.url === "about:settings" ? "gear" : "globe"} size={15} />{/if}</span>
+      <span class="fv">{#if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" onerror={iconFails} width="16" height="16" draggable="false" style={iconPlate(t)} />{:else}<Icon name={t.locked ? "lock" : t.url === "about:settings" ? "gear" : "globe"} size={15} />{/if}</span>
       <span class="truncate">{tabTitle(t)}</span>
       {#if many && t.session_id !== main && !only}<span class="tag truncate" style:--c={x?.color ?? "var(--dot-neutral)"}>{x?.name ?? ""}</span>{/if}
       {#if dev.on && t.user_agent}<span class="muted has" title="User agent: {uaName(t.user_agent, s.settings.user_agents)}"><Icon name="idcard" size={14} /></span>{/if}
@@ -89,12 +78,12 @@
 
 {#snippet sessRow(x: Session)}{@const n = count(x.id)}
   <li class="row" class:sel={only === x.id}>
-    <button class="go" title={["Open a new tab in this session", netTip(x)].filter(Boolean).join("\n")} onclick={() => (n ? (only = only === x.id ? "" : x.id) : open(x))} oncontextmenu={(e) => ctx(e, sessMenu(x))} aria-pressed={only === x.id}>
-      <i class="dot" class:temp={x.temporary} style:background={x.color ?? "var(--dot-neutral)"}></i><span class="truncate">{x.name}</span>
+    <button class="go" title={[n ? "Go to its tab" : "Open it again, signed in as before", netTip(x)].filter(Boolean).join("\n")} onclick={() => openSession(x)} oncontextmenu={(e) => ctx(e, sessMenu(x))}>
+      <i class="dot" style:background={x.color ?? "var(--dot-neutral)"}></i><span class="truncate">{x.name}</span>
       {#if x.proxy || x.user_agent}<span class="muted has"><Icon name="sliders" size={12} /></span>{/if}
       <span class="muted cnt">{n ? words(n) : ""}</span>
     </button>
-    <button class="icon-btn mini" aria-label="New tab in {x.name}" title="New tab in this session" onclick={() => open(x)}><Icon name="plus" size={14} /></button>
+    <button class="icon-btn mini" aria-label="New tab in {x.name}" title="New tab in {x.name}" onclick={() => send({ cmd: "new_tab", mode: "existing", session_id: x.id })}><Icon name="plus" size={14} /></button>
     <button class="icon-btn mini" aria-label="More for {x.name}" title="More" aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, sessMenu(x))}><Icon name="more" size={14} /></button>
   </li>
 {/snippet}
@@ -107,7 +96,7 @@
   <div class="find"><Icon name="search" size={14} /><input class="field" type="search" placeholder="Search {words(tabs.length)}" aria-label="Search tabs" bind:value={q} /></div>
 
   <div class="scroll">
-    {#if only}<button class="only" onclick={() => (only = "")} title="Show the tabs of all sessions">Only {sessionOf(s, only)?.name}<Icon name="x" size={12} /></button>{/if}
+    {#if only}<button class="only" onclick={() => (only = "")} title="Show all tabs">Only {sessionOf(s, only)?.name}<Icon name="x" size={12} /></button>{/if}
     {#each parts as p, i (`${p.g?.id ?? ""} ${p.tabs[0].id}`)}
       {#if p.g}{@const g = p.g}
         <div class="row grp" style:--c={g.color}>
@@ -122,15 +111,15 @@
 
   {#if many}
     <section>
-      <div class="hr">{@render head("sessions", "Sessions", "")}
-        <button class="icon-btn" aria-label="Import a session" title="Import a session…" onclick={importSession}><Icon name="upload" size={14} /></button>
-        <button class="icon-btn" aria-label="New session" title="New session…" onclick={newSession}><Icon name="plus" size={15} /></button></div>
+      <div class="hr">{@render head("sessions", "Isolated websites", used.length ? String(used.length) : "")}
+        <button class="icon-btn" aria-label="More" title="More" aria-haspopup="menu" onclick={(e) => menuAt(e.currentTarget, normalMenu([...(mine ? exportMenu(mine) : []), { sep: true }, { label: "Import a session…", icon: "upload", run: importSession }]))}><Icon name="more" size={14} /></button>
+        <button class="icon-btn" aria-label="New isolated tab" title="New isolated tab" onclick={() => newIsolated()}><Icon name="plus" size={15} /></button></div>
       {#if !shut.sessions}
-        <p class="muted note">Each has its own cookies and sign-ins. Click one to see only its tabs.</p>
+        <p class="muted note">{used.length ? "Each has its own cookies and sign-ins, apart from your normal tabs." : "None yet. Ctrl+click the New tab button to use a website with a second account."}</p>
         <ul class="cap">{#each used as x (x.id)}{@render sessRow(x)}{/each}
           {#if spare.length}
-            <li class="row"><button class="go muted" aria-expanded={unused} onclick={() => (unused = !unused)}><span class="chev" class:open={unused}><Icon name="right" size={12} /></span>{spare.length} without tabs</button>
-              <button class="btn quiet" onclick={() => remove(spare)}>Delete…</button></li>
+            <li class="row"><button class="go muted" aria-expanded={unused} onclick={() => (unused = !unused)}><span class="chev" class:open={unused}><Icon name="right" size={12} /></span>{spare.length} from before, no website known</button>
+              <button class="btn quiet" onclick={() => deleteSessions(spare)}>Delete…</button></li>
             {#if unused}{#each spare as x (x.id)}{@render sessRow(x)}{/each}{/if}
           {/if}</ul>
       {/if}
@@ -167,6 +156,6 @@
   .hr { display: flex; align-items: center; gap: 2px; }
   .sh { display: flex; align-items: center; gap: 8px; flex: 1; width: 100%; height: 32px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 12.5px; font-weight: 600; text-align: left; } .sh:hover { background: var(--surface-2); }
   .sh .n { margin-left: auto; font-weight: 400; color: var(--text-muted); font-size: 11.5px; }
-  .dot { width: 10px; height: 10px; margin: 0 3px; border-radius: 50%; flex: none; } .dot.temp { background: transparent !important; border: 1.5px dashed var(--dot-neutral); }
+  .dot { width: 10px; height: 10px; margin: 0 3px; border-radius: 50%; flex: none; }
   .note { margin: 0 8px 6px; font-size: 11.5px; line-height: 1.4; } .none { margin: 12px 8px; font-size: 12.5px; }
 </style>

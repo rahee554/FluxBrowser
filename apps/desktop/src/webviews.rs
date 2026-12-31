@@ -602,6 +602,8 @@ impl Views {
         let view = start_b
             .with_bounds(rect)
             .with_visible(false)
+            // Does nothing on a website. An extension's page in a tab must not move itself out of sight.
+            .with_initialization_script(crate::ext::base::FRAME_JS)
             .with_devtools(false) // enabled at runtime by `platform::set_devtools_view` (Developer Mode)
             // NO ipc handler on page views.
             .with_document_title_changed_handler(move |t| {

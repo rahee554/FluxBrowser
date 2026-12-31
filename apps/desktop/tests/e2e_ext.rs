@@ -314,7 +314,9 @@ await say('type='+w.type);await new Promise(k=>setTimeout(k,2500));
 const t=await chrome.tabs.query({url:chrome.runtime.getURL('w.html')+'*'});await say('found='+t.length);
 await chrome.windows.remove(t[0].windowId)})()});"#;
     let page = "<!doctype html><title>Something else</title><script src=w.js></script>";
-    let js = r#"if(location.search)fetch('http://127.0.0.1:8799/?size='+innerWidth+'x'+innerHeight+'&at='+encodeURIComponent(location.search+location.hash));
+    let js = r#"if(location.search)fetch('http://127.0.0.1:8799/?size='+innerWidth+'x'+innerHeight+'&at='+encodeURIComponent(location.search+location.hash)).then(async()=>{
+const w=await chrome.windows.getCurrent();await chrome.windows.update(w.id,{width:380});await chrome.windows.update(w.id,{left:w.left,top:w.top,state:'normal'});
+fetch('http://127.0.0.1:8799/?sized=1')});
 else chrome.runtime.sendMessage('open')"#;
     let path = dir.join(format!("package-{version}.zip"));
     let manifest = manifest.to_string();
@@ -345,6 +347,28 @@ fn on_screen(title: &str) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(None, &t) }.is_ok()
 }
 
+/// The page of this window is drawn where the window is. WebView2 can move it inside its own frame: the page then says that
+/// it is visible and has its size, and the user sees an empty window.
+fn drawn_inside(title: &str) -> bool {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    let t = windows::core::HSTRING::from(title);
+    let (mut frame, mut page) = (RECT::default(), RECT::default());
+    // SAFETY: only reads windows by their handles; a handle that is gone gives an error. The rectangles are local.
+    unsafe {
+        let own = FindWindowW(None, &t).and_then(|w| GetWindow(w, GW_CHILD));
+        let inner = own
+            .clone()
+            .and_then(|w| GetWindow(w, GW_CHILD))
+            .and_then(|w| GetWindow(w, GW_CHILD));
+        let (Ok(own), Ok(inner)) = (own, inner) else {
+            return false;
+        };
+        GetWindowRect(own, &mut frame).is_ok()
+            && GetWindowRect(inner, &mut page).is_ok()
+            && frame == page
+    }
+}
+
 /// An update keeps what an extension has saved (it used to delete all of it), and an extension that asks for a small
 /// window gets one, not a tab, and can close it.
 #[test]
@@ -371,6 +395,10 @@ fn update_keeps_data_and_windows_are_windows() {
         heard("size=380x500&at=%3Fown%3D1%23%2Flock ")
     });
     wait_for("type", 10, || heard("type=popup"));
+    // It gives itself the width and the place it already has, as Bitwarden does.
+    wait_for("it set its size", 10, || heard("sized=1"));
+    sleep(Duration::from_millis(500));
+    assert!(drawn_inside("Flux Window Test"), "drawn outside its window");
     wait_for("it finds its own window", 10, || heard("found=1"));
     wait_for("closed by the extension", 10, || {
         !on_screen("Flux Window Test")
