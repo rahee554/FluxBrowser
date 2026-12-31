@@ -489,6 +489,18 @@ pub struct Settings {
     #[serde(default = "default_startup")]
     pub startup: String,
     pub search_url: String,
+    /// What no site may ask for (permissions.rs).
+    #[serde(default)]
+    pub never_ask: Vec<crate::permissions::PermissionKind>,
+    /// E-mail links (`mailto:`): "ask" for the app of Windows, "off", or the https address of a website with `{url}`.
+    #[serde(default = "ask")]
+    pub mail_links: String,
+    /// Phone links (`tel:`): "ask" or "off".
+    #[serde(default = "ask")]
+    pub phone_links: String,
+    /// Ask which session to sign in with when several hold an account of the provider (signin.rs).
+    #[serde(default = "yes")]
+    pub ask_session: bool,
     /// Master switch for Developer Mode; off unless the user turns it on.
     #[serde(default)]
     pub developer_mode: bool,
@@ -715,15 +727,31 @@ pub struct CacheSettings {
     pub max_mb: u32,
     /// Also trim CacheStorage (time-ranged; off by default).
     pub trim_cachestorage: bool,
+    /// 1: made or looked at since the defaults keep the files (OD-041).
+    #[serde(default)]
+    pub v: u8,
+}
+
+impl CacheSettings {
+    /// Until 0.2.8 files older than 30 minutes went by default, so a second visit found nothing. Who chose
+    /// something else keeps it.
+    pub fn migrate(&mut self) {
+        let old = (true, 30, 512);
+        if self.v == 0 && (self.smart_clean, self.keep_minutes, self.max_mb) == old {
+            (self.smart_clean, self.max_mb) = (false, 1024);
+        }
+        self.v = 1;
+    }
 }
 
 impl Default for CacheSettings {
     fn default() -> Self {
         Self {
-            smart_clean: true,
+            smart_clean: false,
             keep_minutes: 30,
-            max_mb: 512,
+            max_mb: 1024,
             trim_cachestorage: false,
+            v: 1,
         }
     }
 }
@@ -749,6 +777,8 @@ pub struct MemorySaverSettings {
     pub idle_s: u32,
     pub ram_cap_mb: Option<u32>,
     pub never_freeze: Vec<String>,
+    /// Tabs of messaging sites, and of sites that may show notifications, keep running (perfcmd.rs).
+    pub messengers: bool,
     /// Pre-MEMORY.md shape ({enabled, level}); read once, never written.
     #[serde(skip_serializing)]
     enabled: Option<bool>,
@@ -765,6 +795,7 @@ impl Default for MemorySaverSettings {
             idle_s: 1800,
             ram_cap_mb: None,
             never_freeze: vec![],
+            messengers: true,
             enabled: None,
             level: None,
         }
@@ -821,6 +852,7 @@ pub struct SaverPatch {
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub ram_cap_mb: Option<Option<u32>>,
     pub never_freeze: Option<Vec<String>>,
+    pub messengers: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1089,6 +1121,10 @@ impl Default for Settings {
             new_tab: Default::default(),
             startup: default_startup(),
             search_url: "https://www.google.com/search?q={q}".into(),
+            never_ask: Vec::new(),
+            ask_session: true,
+            mail_links: ask(),
+            phone_links: ask(),
             developer_mode: false,
             https_upgrade: true,
             developer: Default::default(),
@@ -1136,6 +1172,11 @@ pub struct SettingsPatch {
     pub new_tab: Option<NewTabPatch>,
     pub startup: Option<String>,
     pub search_url: Option<String>,
+    /// Replaces the whole list.
+    pub never_ask: Option<Vec<crate::permissions::PermissionKind>>,
+    pub ask_session: Option<bool>,
+    pub mail_links: Option<String>,
+    pub phone_links: Option<String>,
     pub developer_mode: Option<bool>,
     pub developer: Option<DeveloperPatch>,
     pub https_upgrade: Option<bool>,
@@ -1158,6 +1199,28 @@ pub struct SettingsPatch {
     pub agent_rules: Option<AgentRulesPatch>,
     pub cache: Option<CachePatch>,
     pub memory_saver: Option<SaverPatch>,
+}
+
+fn ask() -> String {
+    "ask".into()
+}
+
+/// "ask", "off", or an https address with one `{url}` behind the name of the website, so that a link cannot choose it.
+fn valid_mail_links(v: &str) -> Result<String, String> {
+    let v = v.trim();
+    let site = v.strip_prefix("https://").and_then(|r| {
+        let (host, rest) = r.split_at(r.find('/')?);
+        let host_ok = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-.:".contains(c));
+        (host_ok && rest.matches("{url}").count() == 1).then_some(())
+    });
+    let ok = v == "ask" || v == "off" || (site.is_some() && v.len() <= 500);
+    ok.then(|| v.to_string()).ok_or_else(|| {
+        "The address must start with https:// and have {url} once, where the e-mail link goes"
+            .into()
+    })
 }
 
 pub fn valid_color(c: &str) -> bool {
@@ -1188,6 +1251,7 @@ impl Settings {
     /// Run after load.
     pub fn migrate(&mut self) {
         self.memory_saver.migrate();
+        self.cache.migrate();
     }
 
     /// Apply a patch; a perf preset sets the two numbers first, explicit numbers in the same patch win.
@@ -1288,6 +1352,21 @@ impl Settings {
             }
             self.startup = v;
         }
+        self.ask_session = p.ask_session.unwrap_or(self.ask_session);
+        if let Some(mut l) = p.never_ask {
+            l.sort();
+            l.dedup();
+            self.never_ask = l;
+        }
+        if let Some(v) = p.mail_links {
+            self.mail_links = valid_mail_links(&v)?;
+        }
+        if let Some(v) = p.phone_links {
+            if v != "ask" && v != "off" {
+                return Err("phone_links must be ask or off".into());
+            }
+            self.phone_links = v;
+        }
         if let Some(u) = p.search_url {
             if !(u.starts_with("https://") || u.starts_with("http://")) {
                 return Err("search_url must be http(s)".into());
@@ -1382,6 +1461,7 @@ impl Settings {
             if let Some(c) = m.ram_cap_mb {
                 s.ram_cap_mb = c.filter(|c| *c > 0);
             }
+            s.messengers = m.messengers.unwrap_or(s.messengers);
             if let Some(l) = m.never_freeze {
                 s.never_freeze = l
                     .into_iter()
@@ -1716,8 +1796,8 @@ mod cache_tests {
     #[test]
     fn cache_and_saver_defaults_and_patch() {
         let mut s = Settings::default();
-        assert!(s.cache.smart_clean && !s.cache.trim_cachestorage);
-        assert_eq!((s.cache.keep_minutes, s.cache.max_mb), (30, 512));
+        assert!(!s.cache.smart_clean && !s.cache.trim_cachestorage);
+        assert_eq!((s.cache.keep_minutes, s.cache.max_mb), (30, 1024));
         assert_eq!(s.memory_saver.timers(), Some((15, 120)));
         let p: SettingsPatch = serde_json::from_str(
             r#"{"cache":{"keep_minutes":5,"max_mb":1},"memory_saver":{"mode":"max","never_freeze":[" Mail.Example.com "]}}"#,
@@ -1868,5 +1948,62 @@ b"
         assert_eq!(set("{}").unwrap().sessions.len(), 2);
         let old: AgentRules = serde_json::from_str(r#"{"only":true}"#).unwrap();
         assert!(old.only && old.sessions.is_empty());
+    }
+
+    /// A link on a page fills in `{url}` only: it can never choose the website that opens.
+    #[test]
+    fn links_and_permissions_are_checked() {
+        let mut s = Settings::default();
+        assert_eq!(
+            (s.mail_links.as_str(), s.phone_links.as_str()),
+            ("ask", "ask")
+        );
+        let mut mail = |v: &str| {
+            s.apply(SettingsPatch {
+                mail_links: Some(v.into()),
+                ..Default::default()
+            })
+            .is_ok()
+        };
+        for ok in [
+            "ask",
+            "off",
+            "https://mail.google.com/mail/?extsrc=mailto&url={url}",
+        ] {
+            assert!(mail(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "gmail",
+            "http://a.com/?to={url}",
+            "https://{url}/",
+            "https://a.com{url}/",
+            "https://u:p@a.com/{url}",
+            "https://a.com/",
+            "https://a.com/{url}{url}",
+            "javascript:{url}",
+        ] {
+            assert!(!mail(bad), "{bad}");
+        }
+        let never = r#"{"never_ask":["midi","camera","midi"],"phone_links":"off"}"#;
+        s.apply(serde_json::from_str(never).unwrap()).unwrap();
+        assert_eq!((s.never_ask.len(), s.phone_links.as_str()), (2, "off"));
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"never_ask":["x"]}"#).is_err());
+    }
+
+    #[test]
+    fn stored_files_are_kept_unless_the_user_chose_otherwise() {
+        let load = |c: &str| {
+            let mut c: CacheSettings = serde_json::from_str(c).unwrap();
+            c.migrate();
+            (c.smart_clean, c.keep_minutes, c.max_mb)
+        };
+        let old =
+            r#"{"smart_clean":true,"keep_minutes":30,"max_mb":512,"trim_cachestorage":false}"#;
+        assert_eq!(load(old), (false, 30, 1024));
+        let own = r#"{"smart_clean":true,"keep_minutes":60,"max_mb":512}"#;
+        assert_eq!(load(own), (true, 60, 512));
+        let again = r#"{"smart_clean":true,"keep_minutes":30,"max_mb":512,"v":1}"#;
+        assert_eq!(load(again), (true, 30, 512), "chosen after the change");
     }
 }

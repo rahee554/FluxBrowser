@@ -89,6 +89,7 @@ type Cmd =
   | { cmd: "devtools_close"; id: string }
   | { cmd: "devtools_area"; x: number; y: number; w: number; h: number } // room for docked DevTools, window logical px; w or h < 1 = none
   | { cmd: "permission_answer"; id: number; answer: "always" | "visit" | "block" | "dismiss" } // to `permission_asks`; refused over automation
+  | { cmd: "sign_in_with"; tab: string; session: string | null } // to `sign_in_asks`; null = go on here; a session that was not offered is refused; refused over automation
   | { cmd: "tab_shot" }               // picture of the visible page for the tab hover card; answers with `tab_shot`
   | { cmd: "tab_mem"; id: string }    // memory of the tab's process; answers with `tab_mem`
   | { cmd: "set_tab_dns"; ids: string[]; server: string | null } // per_tab_dns; null = as other tabs; not over automation (docs/NETWORK.md)
@@ -117,6 +118,7 @@ type Msg =
   | { type: "permissions"; items: { origin: string; kind: PermissionKind; state: "allow" | "block" }[] }  // choices saved by WebView2, for the normal profiles that have an open page, and always the main profile. `permission_set` writes to every normal profile, also one without an open page
   | { type: "behind"; rev: number }  // answer to `behind`: picture of the page at `/behind/<rev>` (memory only, chrome origin only); 0 = none
   | { type: "permission_asks"; items: PermissionAsk[] } // all open site questions (at most 8 per tab); replaces the last list
+  | { type: "sign_in_asks"; items: { tab: string; provider: string; site: string; sessions: string[] }[] } // which session to sign in with (OD-042); `sessions[0]` = that of the tab; replaces the last list
   | { type: "tab_shot"; id: string; rev: number }    // picture at `/shot/<rev>`, handed out once; none if minimised or no page
   | { type: "tab_mem"; id: string; mb: number; tabs: number } // `tabs` = tabs sharing that process
   | { type: "store_theme"; id: string; url: string } // the Web Store page in front offers a theme, which Flux cannot install
@@ -162,6 +164,10 @@ interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "d
   perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string;
+  never_ask: PermissionKind[];  // refused without a question, except where the user allowed it (OD-041)
+  mail_links: string;           // mailto: links: "ask" = app of Windows, "off", or an https address with one {url}
+  phone_links: "ask" | "off";   // tel: links
+  ask_session: boolean;         // ask which session to sign in with (OD-042), default on. Agents can change none of these four
   isolated_tabs: boolean;       // isolated tabs and sessions without Developer Mode, off by default (OD-035); a patch with
                                 // developer.isolated_accounts = false turns it off too
   developer_mode: boolean;      // Developer Mode master switch, off by default (OD-019)
@@ -180,7 +186,7 @@ interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "d
   shields: object; privacy: object;     // see "Shields and privacy"
   cache: { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean };
   memory_saver: { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
-    ram_cap_mb: number | null; never_freeze: string[] }; } // docs/MEMORY.md
+    ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean }; } // docs/MEMORY.md
 interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy";
   tab_width: number;            // 120-360 px, default 240
   motion: "full" | "always" | "less"; // full = as Windows says

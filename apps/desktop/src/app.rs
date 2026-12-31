@@ -141,6 +141,9 @@ pub struct App {
     exit_pids: Vec<u32>,
     pending_profiles: Vec<String>,
     app_mem: Option<f64>,
+    /// When the two memory numbers were read last.
+    mem_at: Option<Instant>,
+    signins: crate::signin::SignIns,
     /// Descendant-process memory, refreshed off the UI thread every tick (f64 bits; NaN = unknown).
     /// `platform::browser_mem_mb`, measured off the UI thread.
     browser_mem: std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>,
@@ -240,6 +243,14 @@ fn area(r: [f64; 4]) -> Option<[f64; 4]> {
     (r.iter().all(ok) && r[2] >= 1.0 && r[3] >= 1.0).then_some(r)
 }
 
+/// A link that another program, or the website chosen in Settings, opens.
+fn is_app_link(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or("");
+    ["mailto", "tel"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
 impl App {
     pub fn new(
         win: Window,
@@ -271,7 +282,7 @@ impl App {
         let shield = ShieldState::new(
             data_dir.parent().unwrap_or(&data_dir),
             proxy.clone(),
-            &b.settings,
+            &b,
             &store,
         );
         let ua_firefox = crate::ua::firefox(&store);
@@ -303,6 +314,7 @@ impl App {
         }
         platform::set_devtools_allowed(b.settings.effective().devtools_shortcut);
         crate::ua::set_sites(&b.settings.site_user_agents);
+        crate::permissions::set_never(&b.settings.never_ask);
         let perf = crate::perf::Perf::new(views.data_dir.parent().map(|p| p.to_path_buf()));
         let mut app = Self {
             win,
@@ -322,6 +334,8 @@ impl App {
             exit_pids: vec![],
             pending_profiles: pending,
             app_mem: platform::app_mem_mb(),
+            mem_at: None,
+            signins: Default::default(),
             browser_mem: std::sync::Arc::new(
                 [f64::NAN; 2].map(|v| std::sync::atomic::AtomicU64::new(v.to_bits())),
             ),
@@ -377,6 +391,7 @@ impl App {
         app.vault_start();
         app.save_pending();
         app.load_tab_sleep();
+        app.load_notifies();
         app.ext_init();
         crate::mark("extensions initialised");
 
@@ -901,20 +916,27 @@ impl App {
         }
         let playing = self.views.playing();
         self.sleep_and_freeze(&playing);
-        self.app_mem = platform::app_mem_mb();
-        let slot = self.browser_mem.clone();
-        let app_mb = self.app_mem;
-        std::thread::spawn(move || {
-            let (v, all) = platform::browser_mem_mb().unwrap_or((f64::NAN, f64::NAN));
-            slot[0].store(v.to_bits(), Ordering::Relaxed);
-            slot[1].store(all.to_bits(), Ordering::Relaxed);
-            // Benchmarks (FLUX_BENCH=1): process tree working set = this process + every descendant.
-            if bench_enabled()
-                && let Some(a) = app_mb.filter(|_| v.is_finite())
-            {
-                tracing::info!("bench: process_tree_mb {:.0}", a + v);
-            }
-        });
+        let old = |t: Instant| t.elapsed() >= crate::perf::QUIET_EVERY;
+        if !self.quiet() || self.mem_at.is_none_or(old) {
+            self.mem_at = Some(Instant::now());
+            self.app_mem = platform::app_mem_mb();
+            let slot = self.browser_mem.clone();
+            let app_mb = self.app_mem;
+            std::thread::spawn(move || {
+                let (v, all) = platform::browser_mem_mb().unwrap_or((f64::NAN, f64::NAN));
+                slot[0].store(v.to_bits(), Ordering::Relaxed);
+                slot[1].store(all.to_bits(), Ordering::Relaxed);
+                // Benchmarks (FLUX_BENCH=1): process tree working set = this process + every descendant.
+                if bench_enabled()
+                    && let Some(a) = app_mb.filter(|_| v.is_finite())
+                {
+                    tracing::info!("bench: process_tree_mb {:.0}", a + v);
+                }
+            });
+        }
+        if self.signins.sweep(&self.b) {
+            self.send_sign_ins();
+        }
         self.agents_rest();
         self.guard_tick();
         self.moments_sweep();
@@ -1063,9 +1085,60 @@ impl App {
         }
     }
 
-    fn open_from(&mut self, tab: &str, url: &str, background: bool) {
+    /// Nobody sees the numbers of the memory: the window is minimised, and the user set no limit.
+    fn quiet(&self) -> bool {
+        (self.win.is_minimized() || !self.win.is_visible())
+            && !self.perf.tm_on
+            && !bench_enabled()
+            && self.b.settings.memory_saver.ram_cap_mb.is_none()
+    }
+
+    /// The page view shows `url` now.
+    fn arrive(&mut self, tab: &str, url: &str) {
+        self.b.arrived(tab, url);
+        // Without isolated tabs nothing can be chosen, and an agent at work is not asked.
+        let ask = self.b.settings.effective().isolated_accounts && !self.net.agent.recent(tab);
+        if ask && self.signins.arrived(&self.b, tab, url) {
+            self.send_sign_ins();
+        }
+    }
+
+    fn send_sign_ins(&self) {
+        self.send(&Msg::SignInAsks {
+            items: &self.signins.asks,
+        });
+    }
+
+    fn sign_in_with(&mut self, tab: String, session: Option<String>) {
+        let r = self.signins.answer(&tab, session.as_deref());
+        self.send_sign_ins();
+        let go = match r {
+            Ok(Some(go)) => go,
+            Ok(None) => return,
+            Err(e) => return self.toast("error", &e),
+        };
+        match self.b.sign_in_there(&go, now_ms()) {
+            Ok(new) => {
+                self.signins.chosen(&new, &tab);
+                // The half-done sign-in ends: a window made for it closes, a tab goes back to its website
+                // (not by its history: sign-in pages add entries of their own).
+                self.cmd(match go.back {
+                    Some(url) => Cmd::Navigate { id: tab, url },
+                    None => Cmd::CloseTabs { ids: vec![tab] },
+                });
+            }
+            Err(e) => self.toast("error", &e),
+        }
+        self.finish();
+    }
+
+    /// A link of `tab`. `alone`: a window the page opened for itself, which joins no group.
+    fn open_from(&mut self, tab: &str, url: &str, background: bool, alone: bool) {
         if self.b.tab(tab).is_some() {
             let r = self.b.open_linked(tab, url, background, now_ms());
+            if let (Ok(new), false) = (&r, alone) {
+                self.b.group_linked(tab, new);
+            }
             self.report(r);
         }
     }
@@ -1116,6 +1189,7 @@ impl App {
                     | Cmd::Reload { id, .. } = &cmd
                     {
                         self.user_goes(id);
+                        self.signins.typed(id);
                     }
                     self.cmd(cmd)
                 }
@@ -1147,9 +1221,10 @@ impl App {
                 }
                 // The initial about:blank of a booting view must not replace the tab's real URL.
                 if allowed_nav(&url) && !self.booting(&t) {
-                    self.b.arrived(&t, &url);
+                    self.arrive(&t, &url);
                     if !started {
                         self.permissions_moved(&t, &url);
+                        self.signins.page(&t, &url);
                     }
                 }
                 if started {
@@ -1162,6 +1237,7 @@ impl App {
                     }
                     self.apply_site_zoom(&t, &url);
                     self.ext_page_loaded(&t, &url);
+                    self.ask_notifies(&t);
                 }
                 if started || !self.booting(&t) {
                     self.b.set_loading(&t, started);
@@ -1179,6 +1255,9 @@ impl App {
                 if !self.booting(&t) {
                     self.b.set_loading(&t, false);
                     self.touch_tab(Some(&t));
+                    if let Some(tab) = self.b.tab(&t) {
+                        self.signins.page(&t, &tab.url);
+                    }
                 }
                 self.login_arrived(&t);
                 self.login_arm(&t);
@@ -1194,7 +1273,7 @@ impl App {
                 if allowed_nav(&url) && !self.booting(&t) {
                     // The zoom of the last site must not stay on this one until it has loaded.
                     self.apply_site_zoom(&t, &url);
-                    self.b.arrived(&t, &url);
+                    self.arrive(&t, &url);
                     self.permissions_moved(&t, &url);
                     self.store_refresh();
                     self.login_navigated(&t);
@@ -1238,7 +1317,11 @@ impl App {
                 self.perm_views.clear();
                 self.send(&Msg::Permissions { items: &items });
             }
-            Ev::Permissions(None) => self.permissions_list(),
+            Ev::Notifies(t, yes) => self.notifies(t, yes),
+            Ev::Permissions(None) => {
+                self.permissions_list();
+                self.recheck_notifies();
+            }
             Ev::PermissionAsks => self.send_permission_asks(),
             Ev::Devtools(win, open) => self.devtools_event(win, open),
             Ev::DevtoolsUnnamed(win) => crate::devdock::give_back(win),
@@ -1305,6 +1388,8 @@ impl App {
                         }
                         Some((_, page)) => self.ext_open_page(&t, &page, size),
                     }
+                } else if is_app_link(&url) {
+                    self.blocked(&t, &url); // a link with target=_blank
                 } else if !self.may_ask(&t, &size) {
                     self.toast("error", "Blocked popup: too many from this tab");
                 } else if url.to_ascii_lowercase().starts_with("blob:") {
@@ -1317,10 +1402,15 @@ impl App {
                     let background = self.b.active_tab_id.as_deref() != Some(&t);
                     let had: std::collections::HashSet<String> =
                         self.b.tabs.iter().map(|t| t.id.clone()).collect();
-                    self.open_from(&t, &url, background);
+                    self.open_from(&t, &url, background, size.is_some());
                     let new = self.b.tabs.iter().find(|t| !had.contains(&t.id));
                     if let Some(new) = new.map(|t| t.id.clone()) {
                         self.guard_popup(&t, &new);
+                        // The page with an e-mail link is not where a sign-in at the mail website began.
+                        let mail = self.b.settings.mail_links.split("{url}").next();
+                        if !mail.is_some_and(|m| m.starts_with("https:") && url.starts_with(m)) {
+                            self.signins.opened(&self.b, &t, &new);
+                        }
                     }
                 } else {
                     self.toast("error", "Blocked popup with unsupported address");
@@ -1370,7 +1460,11 @@ impl App {
             }
             Ev::PageMenu(t, act) => {
                 match act {
-                    PageMenu::Open(url) => self.open_from(&t, &url, true),
+                    PageMenu::Open(url) => self.open_from(&t, &url, true, false),
+                    PageMenu::OpenMain(url) => {
+                        let r = self.b.open_in_main(&t, &url, now_ms());
+                        self.report(r);
+                    }
                     PageMenu::OpenPrivate(url) => {
                         let r = self.b.open_private(&t, &url, now_ms());
                         self.report(r);
@@ -1378,7 +1472,7 @@ impl App {
                     PageMenu::Search(q) => {
                         // `search` always builds a search, even when the text looks like an address.
                         let url = crate::browser::search(&q, &self.b.settings.search_url);
-                        self.open_from(&t, &url, false);
+                        self.open_from(&t, &url, false, false);
                     }
                     PageMenu::Source => self.view_source(&t),
                     PageMenu::Copy(text) => {
@@ -1405,7 +1499,7 @@ impl App {
             }
             // A page behind the lock says nothing, not even an address to call.
             Ev::BlockedNav(tab, _) if self.b.tab_locked(&tab) => {}
-            Ev::BlockedNav(_, url) => self.blocked(&url),
+            Ev::BlockedNav(tab, url) => self.blocked(&tab, &url),
             Ev::Kept(tab, url) => self.guard_kept(&tab, &url, false),
             Ev::Toast(level, text) => self.toast(level, &text),
             Ev::Behind(tab, jpeg) => self.behind(&tab, jpeg),
@@ -1478,9 +1572,33 @@ impl App {
             .allow(Instant::now())
     }
 
-    fn blocked(&mut self, url: &str) {
+    fn blocked(&mut self, tab: &str, url: &str) {
         let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-        if scheme == "mailto" || scheme == "tel" {
+        if is_app_link(url) {
+            let set = &self.b.settings;
+            let (to, name) = match scheme.as_str() {
+                "tel" => (&set.phone_links, "Phone"),
+                _ => (&set.mail_links, "E-mail"),
+            };
+            if to == "off" {
+                if self.ext_limit.allow(Instant::now()) {
+                    self.toast("info", &format!("{name} links are off in Settings"));
+                }
+                return;
+            }
+            if to != "ask" {
+                // A page can ask for this without a click: only the one in front, and not again and again.
+                let front = self.b.active_tab_id.as_deref() == Some(tab);
+                if !front || !self.ext_limit.allow(Instant::now()) {
+                    return;
+                }
+                // The user's own choice. As with any link that opens a tab: same session, same limits.
+                let to = to.replace("{url}", &crate::browser::percent_encode(url));
+                let _ = self
+                    .proxy
+                    .send_event(Ev::NewWindow(tab.to_string(), to, None));
+                return;
+            }
             // Never launch on a page's say-so: ask the UI, which answers with open_external.
             if self.ext_limit.allow(Instant::now()) {
                 let id = self.ext.issue(url, Instant::now());
@@ -2056,6 +2174,8 @@ impl App {
                 self.views.set_holes(vec![]);
                 (self.sent_state, self.sent_revs, self.sent_metrics) = (None, None, None);
                 self.send_downloads();
+                self.send_permission_asks();
+                self.send_sign_ins();
                 if let Some(t) = self.startup_toast.take() {
                     self.toast("info", &t);
                 }
@@ -2563,6 +2683,7 @@ impl App {
                             self.brand_files(Duration::from_secs(2));
                         }
                         crate::ua::set_sites(&self.b.settings.site_user_agents);
+                        crate::permissions::set_never(&self.b.settings.never_ask);
                         if self.b.settings.user_agent != old_ua
                             || self.b.settings.effective() != old_dev
                         {
@@ -2684,10 +2805,17 @@ impl App {
                 return;
             }
             Cmd::PermissionAnswer { id, answer } => {
+                let asked = crate::permissions::asks().into_iter().find(|a| a.id == id);
                 crate::permissions::answer(id, answer);
+                if let Some(a) = asked
+                    && a.kind == crate::permissions::PermissionKind::Notifications
+                {
+                    self.ask_notifies(&a.tab);
+                }
                 self.send_permission_asks();
                 return;
             }
+            Cmd::SignInWith { tab, session } => return self.sign_in_with(tab, session),
             Cmd::TabShot {} => {
                 self.tab_shot();
                 return;

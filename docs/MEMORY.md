@@ -24,6 +24,10 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
   `app/pagecmd.rs`). Kept in SQLite `app_state` key `tab_sleep`; private tabs are not written.
 - Memory pressure: when system available RAM < 15% or app total > user cap (default off), idle
   least-recently-used tabs until under the cap.
+- **Messaging sites** (`messengers`, default on; OD-041): a tab whose site may show notifications, or one of the known messaging
+  sites (`perf::messengers`), is trimmed at most. Up to 6 of them load 10 s after a start (`wake_messengers`; the ids of
+  such tabs are kept in `app_state` key `notifies`, none of private or secret ones). The user's own memory limit still pauses them, after
+  all others. A page only answers `Notification.permission`; the answer can do nothing but keep its tab running.
 - Per-site "never freeze" list; per-tab "keep awake" toggle (context menu).
 
 ## Task manager (both editions; Shift+Esc)

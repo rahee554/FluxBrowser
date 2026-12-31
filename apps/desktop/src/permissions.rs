@@ -19,7 +19,25 @@ pub enum PermissionKind {
     Microphone,
     Location,
     Clipboard,
+    /// Several files one after the other.
+    Downloads,
+    /// Change files on this computer.
+    Files,
+    Fonts,
+    /// Where the screens are, and windows on them.
+    Windows,
+    Midi,
+    Sensors,
+    Autoplay,
+    /// A kind that a newer WebView2 has and Flux does not know.
     Other,
+}
+
+impl PermissionKind {
+    /// Sites have these without a question, as in other browsers. The user can still say never.
+    fn quiet(self) -> bool {
+        matches!(self, Self::Sensors | Self::Autoplay)
+    }
 }
 
 /// A requested change; `Ask` forgets the stored answer.
@@ -39,7 +57,7 @@ pub struct Item {
     pub state: &'static str,
 }
 
-const NAMED: [(PermissionKind, COREWEBVIEW2_PERMISSION_KIND); 5] = [
+const NAMED: [(PermissionKind, COREWEBVIEW2_PERMISSION_KIND); 12] = [
     (
         PermissionKind::Notifications,
         COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
@@ -57,15 +75,34 @@ const NAMED: [(PermissionKind, COREWEBVIEW2_PERMISSION_KIND); 5] = [
         PermissionKind::Clipboard,
         COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
     ),
-];
-
-const UNNAMED: [COREWEBVIEW2_PERMISSION_KIND; 6] = [
-    COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
-    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
-    COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
-    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
-    COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
-    COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+    (
+        PermissionKind::Downloads,
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    ),
+    (
+        PermissionKind::Files,
+        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+    ),
+    (
+        PermissionKind::Fonts,
+        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+    ),
+    (
+        PermissionKind::Windows,
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+    ),
+    (
+        PermissionKind::Midi,
+        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    ),
+    (
+        PermissionKind::Sensors,
+        COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+    ),
+    (
+        PermissionKind::Autoplay,
+        COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+    ),
 ];
 
 /// Only a bare web origin (`http(s)://host[:port]`) may be handed to the profile.
@@ -146,10 +183,17 @@ struct Open {
     next: u64,
     asks: Vec<Ask>,
     grants: Vec<Grant>,
+    /// What no site may ask for (Settings).
+    never: Vec<PermissionKind>,
 }
 
 thread_local! {
     static OPEN: RefCell<Open> = RefCell::default();
+}
+
+/// `Settings::never_ask`. A site that the user allowed before keeps it: WebView2 answers that one itself.
+pub fn set_never(l: &[PermissionKind]) {
+    OPEN.with_borrow_mut(|o| o.never = l.to_vec());
 }
 
 /// A site cannot pile up questions.
@@ -189,7 +233,8 @@ fn finish(a: &Ask, allow: bool, keep: bool) {
     }
 }
 
-/// Ask with Flux's own question when a page of this tab wants something from `NAMED`; WebView2 asks for the rest.
+/// Ask with Flux's own question when a page of this tab wants something from `NAMED`; WebView2 asks
+/// for kinds that Flux does not know.
 pub fn hook(view: &WebView, tab: &str, private: bool, px: EventLoopProxy<Ev>) {
     let (tab, mut token) = (tab.to_string(), 0i64);
     // SAFETY: `webview()` is live for the call, `token` is a live out-param and the handler owns what it
@@ -237,11 +282,16 @@ fn asked(
     let (Some(kind), Some(origin), Some(top)) = (kind, origin_of(&uri), origin_of(&top)) else {
         return Ok(()); // WebView2's own question
     };
+    let never = OPEN.with_borrow(|o| o.never.contains(&kind));
+    if kind.quiet() && !never {
+        return Ok(());
+    }
     let known = OPEN.with_borrow(|o| {
         o.grants
             .iter()
             .find(|g| g.tab == tab && g.top == top && g.origin == origin && g.kind == kind)
             .map(|g| g.allow)
+            .or(never.then_some(false))
     });
     // SAFETY: `args` is live for the callback; the deferral is an owned reference.
     let ask = unsafe {
@@ -415,7 +465,7 @@ fn read(l: &ICoreWebView2PermissionSettingCollectionView) -> windows_core::Resul
     Ok(out)
 }
 
-/// Store (or forget) an answer in this view's profile. `done(ok)` runs once. `Other` can only be forgotten.
+/// Store (or forget) an answer in this view's profile. `done(ok)` runs once.
 pub fn set(
     view: &WebView,
     origin: &str,
@@ -428,34 +478,22 @@ pub fn set(
         PermissionChange::Block => COREWEBVIEW2_PERMISSION_STATE_DENY,
         PermissionChange::Ask => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
     };
-    let kinds: Vec<COREWEBVIEW2_PERMISSION_KIND> = match NAMED.iter().find(|x| x.0 == kind) {
-        Some(x) => vec![x.1],
-        None => UNNAMED.to_vec(),
+    let Some(kind) = NAMED.iter().find(|x| x.0 == kind).map(|x| x.1) else {
+        return done(false);
     };
-    let left = std::rc::Rc::new(std::cell::Cell::new((kinds.len(), true)));
-    for k in kinds {
-        let (l, d) = (left.clone(), done.clone());
-        let finish = std::rc::Rc::new(move |ok: bool| {
-            let (n, all) = l.get();
-            l.set((n - 1, all && ok));
-            if n == 1 {
-                d(all && ok);
-            }
-        });
-        let f = finish.clone();
-        let handler = SetPermissionStateCompletedHandler::create(Box::new(move |hr| {
-            f(hr.is_ok());
-            Ok(())
-        }));
-        // SAFETY: the profile is owned, the HSTRING outlives the call (WebView2 copies it) and the handler
-        // owns what it captures; completion arrives on this UI thread.
-        let r = profile4(view).and_then(|p| unsafe {
-            p.SetPermissionState(k, &HSTRING::from(origin), state, &handler)
-        });
-        if let Err(e) = r {
-            tracing::warn!("permission change failed: {e}");
-            finish(false);
-        }
+    let d = done.clone();
+    let handler = SetPermissionStateCompletedHandler::create(Box::new(move |hr| {
+        d(hr.is_ok());
+        Ok(())
+    }));
+    // SAFETY: the profile is owned, the HSTRING outlives the call (WebView2 copies it) and the handler
+    // owns what it captures; completion arrives on this UI thread.
+    let r = profile4(view).and_then(|p| unsafe {
+        p.SetPermissionState(kind, &HSTRING::from(origin), state, &handler)
+    });
+    if let Err(e) = r {
+        tracing::warn!("permission change failed: {e}");
+        done(false);
     }
 }
 

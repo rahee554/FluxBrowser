@@ -38,6 +38,8 @@ export const ui = $state({
   permissions: null as import("./types").SitePermission[] | null,
   /** Questions of pages (camera, location, …) that wait for an answer. */
   asks: [] as import("./types").PermissionAsk[],
+  /** Tabs at the sign-in of a provider, where more than one session has an account. */
+  signIns: [] as import("./types").SignInAsk[],
   agentAsk: null as import("./types").AgentAsk | null, // an agent waits for a yes
   /** Address of a store page that offers a theme, which cannot be installed. */
   themeUrl: "",

@@ -48,6 +48,12 @@ section 5 are carried here with their old numbers.
 | [OD-038](OD-038-extension-side-panels.md) | Side panels of extensions beside the page, tab groups and keyboard shortcuts for extensions; release 0.2.7 | Owner chat 2026-12-30 and 2026-12-31 (quoted in the record) | R31-1..3, EXT-11, EXT-12, part of EXT-14 | APPROVED 2026-12-31 (owner chat) |
 | [OD-039](OD-039-isolated-tabs-belong-to-websites.md) | Every new tab is a normal one; an isolated tab belongs to a website and is named after it; icons early | Owner chat 2026-12-31 (quoted in the record) | R31-6, R31-7 | APPROVED 2026-12-31 (owner chat) |
 | [OD-040](OD-040-debug-access-for-agents.md) | Full access for debugging: agents see extensions, their windows and the log | Everything except the inside of password managers | MCP-7 | PROPOSED: owner asked 2026-12-31 (chat); one question open |
+| [OD-041](OD-041-permissions-links-background.md) | One question for every permission, e-mail and phone links in Settings, messaging sites keep running, stored files are kept | One question of Flux's own, one place in Settings | R32-1..4 | Requested by the owner 2026-12-31 (chat) |
+| [OD-042](OD-042-which-session-to-sign-in-with.md) | Ask which session to sign in with | Open the website in the chosen session | R32-5 | Requested by the owner 2026-12-31 (chat) |
+| [OD-043](OD-043-fast-repeat-visits.md) | Sites that open at once the second time (plan for 0.3) | Measure, then Back at once, connect early, load ahead | - | PROPOSED: owner asked for a plan 2026-12-31 (chat); two questions open |
+| [OD-044](OD-044-clear-one-site.md) | Clear or reset one site: history, stored data, permissions (plan) | One small window per site, one session at a time | - | PROPOSED: owner asked for a plan 2026-12-31 (chat); two questions open |
+| [OD-045](OD-045-stay-active-behind-the-lock.md) | "Stay active" tabs of the secret profile while it is locked | Keep them loaded, and say what it costs | - | PROPOSED: security boundary, one question open |
+| [OD-046](OD-046-links-of-isolated-tabs.md) | Links of an isolated tab stay in its session and stand in a group; the menu can open them in Main | Group named after the session | R32-7 | Requested by the owner 2026-12-31 (chat) |
 
 ## Doc conflicts (fix the lower-authority doc)
 

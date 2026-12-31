@@ -11,6 +11,30 @@ pub const TRIM_EVERY: Duration = Duration::from_secs(600);
 /// Cache-folder walk for the displayed size. Walks the whole WebView2 cache tree, so it runs rarely.
 pub const SCAN_EVERY: Duration = Duration::from_secs(300);
 
+/// Messaging tabs load this long after the start, when the page in front is there, and not more than these.
+pub const WAKE_AFTER: Duration = Duration::from_secs(10);
+pub const WAKE_MAX: usize = 6;
+
+/// Sites whose whole purpose is to receive messages. Any other site counts once the user lets it show notifications.
+pub fn messengers() -> [String; 13] {
+    [
+        "web.whatsapp.com",
+        "web.telegram.org",
+        "messenger.com",
+        "web.snapchat.com",
+        "snapchat.com",
+        "discord.com",
+        "app.slack.com",
+        "teams.microsoft.com",
+        "teams.live.com",
+        "teams.cloud.microsoft",
+        "messages.google.com",
+        "chat.google.com",
+        "app.element.io",
+    ]
+    .map(String::from)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Normal = 0,
@@ -41,6 +65,11 @@ pub struct Perf {
     pub pending: HashMap<String, Pend>,
     /// Tabs the user froze/trimmed by hand: kept even when the saver is off.
     pub manual: HashSet<String>,
+    /// Tabs whose site may show notifications.
+    pub notifies: HashSet<String>,
+    /// Messaging tabs were loaded after the start.
+    pub woke: bool,
+    pub born: Instant,
     /// Snapshots waiting for their page to finish loading: tab -> (snapshot json, deadline).
     pub restore: HashMap<String, (String, Instant)>,
     /// Do not try to idle this tab again before this time (a probe said no).
@@ -85,6 +114,9 @@ impl Perf {
             tabs: HashMap::new(),
             pending: HashMap::new(),
             manual: HashSet::new(),
+            notifies: HashSet::new(),
+            woke: false,
+            born: Instant::now(),
             restore: HashMap::new(),
             retry_after: HashMap::new(),
             downloads: HashMap::new(),
@@ -246,6 +278,8 @@ pub const SNAP_MAX: usize = 64 * 1024;
 pub const SNAP_TIMEOUT: Duration = Duration::from_secs(5);
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const PRESSURE_EVERY: Duration = Duration::from_secs(10);
+/// The same while the window is minimised.
+pub const QUIET_EVERY: Duration = Duration::from_secs(30);
 const PRESSURE_BACKOFF: Duration = Duration::from_secs(60);
 
 /// Everything the idle/freeze decision depends on.

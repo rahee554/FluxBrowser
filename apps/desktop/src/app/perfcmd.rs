@@ -9,6 +9,9 @@ use std::{cell::Cell, rc::Rc};
 
 const THUMB_W: u32 = 240;
 
+/// Tabs whose website may show notifications (ids only).
+const NOTIFIES_KEY: &str = "notifies";
+
 impl App {
     /// Called from `tick`.
     pub(super) fn perf_tick(&mut self, playing: &[String]) {
@@ -49,15 +52,16 @@ impl App {
         self.cdp_sweep();
         self.perf.tab_mem.retain(|id, _| tabs.contains(id));
         self.perf.manual.retain(|id| tabs.contains(id));
+        self.perf.notifies.retain(|id| tabs.contains(id));
+        self.wake_messengers();
         self.perf.downloads.retain(|id, _| tabs.contains(id));
         self.perf.retry_after.retain(|_, t| now < *t);
         // Memory sample for the saver (the task manager runs its own 2 s sampler while open).
-        if !self.perf.tm_on
-            && self
-                .perf
-                .last_sample
-                .is_none_or(|t| now - t >= perf::PRESSURE_EVERY)
-        {
+        let every = match self.quiet() {
+            true => perf::QUIET_EVERY,
+            false => perf::PRESSURE_EVERY,
+        };
+        if !self.perf.tm_on && self.perf.last_sample.is_none_or(|t| now - t >= every) {
             self.perf.last_sample = Some(now);
             procs::once(self.proxy.clone());
         }
@@ -178,8 +182,89 @@ impl App {
         self.net.tabs.get(id).is_some_and(|n| n.capture)
     }
 
-    /// Why this tab must stay as it is (None = may be frozen / put to sleep).
+    /// Why this tab must stay as it is (None = may be frozen / put to sleep). `hold`, or it waits for messages.
     fn block(&self, id: &str, playing: &[String]) -> Option<&'static str> {
+        let talks = || self.waits_for_messages(id).then_some("waits for messages");
+        self.hold(id, playing).or_else(talks)
+    }
+
+    /// Its site sends messages, which a paused page does not receive (OD-041).
+    fn waits_for_messages(&self, id: &str) -> bool {
+        self.b.settings.memory_saver.messengers
+            && self.b.tab(id).is_some_and(|t| {
+                self.perf.notifies.contains(id) || perf::is_never(&t.url, &perf::messengers())
+            })
+    }
+
+    /// After the start such a tab is only a name in the bar. Load those few, out of sight.
+    fn wake_messengers(&mut self) {
+        if self.perf.woke || !self.ui_ready || self.perf.born.elapsed() < perf::WAKE_AFTER {
+            return;
+        }
+        self.perf.woke = true;
+        let ids: Vec<String> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| t.state == crate::model::TabState::Unloaded)
+            .filter(|t| t.workspace_id != crate::browser::AGENT_SPACE)
+            .filter(|t| !self.b.tab_locked(&t.id) && self.waits_for_messages(&t.id))
+            .map(|t| t.id.clone())
+            .take(perf::WAKE_MAX)
+            .collect();
+        if !self.b.wake(&ids).is_empty() {
+            tracing::info!("{} messaging tab(s) loaded after the start", ids.len());
+            self.finish();
+        }
+    }
+
+    /// Ask the page whether the user lets it show notifications. The answer only keeps the tab running.
+    pub(super) fn ask_notifies(&mut self, id: &str) {
+        let Some(v) = self.views.get(id) else { return };
+        let (px, tab) = (self.proxy.clone(), id.to_string());
+        // An error page or an empty one (offline at the start) says nothing about the website.
+        let js = "/^http/.test(location.protocol)&&window.Notification?Notification.permission:''";
+        let _ = v.evaluate_script_with_callback(js, move |r| {
+            if r.len() > 2 && r.starts_with('"') {
+                let _ = px.send_event(Ev::Notifies(tab.clone(), r == "\"granted\""));
+            }
+        });
+    }
+
+    pub(super) fn notifies(&mut self, id: String, yes: bool) {
+        let changed = match yes {
+            true => self.perf.notifies.insert(id),
+            false => self.perf.notifies.remove(&id),
+        };
+        if changed {
+            // For the next start: only which tabs, and none of a private or secret session.
+            let kept = |id: &&String| {
+                let s = self.b.tab(id).and_then(|t| self.b.session(&t.session_id));
+                s.is_some_and(|s| !s.discreet())
+            };
+            let ids: Vec<&String> = self.perf.notifies.iter().filter(kept).collect();
+            let v = serde_json::to_string(&ids).unwrap_or_default();
+            if let Err(e) = self.store.kv_set(NOTIFIES_KEY, &v) {
+                tracing::warn!("messaging tabs not saved: {e}");
+            }
+        }
+    }
+
+    /// A permission was changed in Settings.
+    pub(super) fn recheck_notifies(&mut self) {
+        let ids: Vec<String> = self.perf.notifies.iter().cloned().collect();
+        for id in ids {
+            self.ask_notifies(&id);
+        }
+    }
+
+    pub(super) fn load_notifies(&mut self) {
+        if let Ok(Some(v)) = self.store.kv_get(NOTIFIES_KEY) {
+            self.perf.notifies = serde_json::from_str(&v).unwrap_or_default();
+        }
+    }
+
+    fn hold(&self, id: &str, playing: &[String]) -> Option<&'static str> {
         let t = self.b.tab(id)?;
         let r = perf::block_reason(&Facts {
             state: t.state,
@@ -211,7 +296,7 @@ impl App {
             }
             // A tab with a time of its own runs until then, and sleeps after it, whatever the saver is set to.
             if let Some(min) = self.b.tab(id).and_then(|t| t.sleep_after) {
-                if self.block(id, playing).is_some() {
+                if self.hold(id, playing).is_some() {
                     self.perf.tabs.remove(id);
                     continue;
                 }
@@ -229,7 +314,7 @@ impl App {
                 continue;
             }
             let manual = self.perf.manual.contains(id);
-            let exempt = (timers.is_none() && !manual) || self.block(id, playing).is_some();
+            let exempt = (timers.is_none() && !manual) || self.hold(id, playing).is_some();
             if exempt {
                 if self.perf.tabs.contains_key(id) {
                     want.push((id.clone(), Stage::Normal));
@@ -242,11 +327,17 @@ impl App {
                 .entry(id.clone())
                 .or_insert((now, Stage::Normal));
             let bg = now - since;
-            let to = perf::target_stage(bg, timers.unwrap_or((u32::MAX, u32::MAX)));
+            let mut to = perf::target_stage(bg, timers.unwrap_or((u32::MAX, u32::MAX)));
+            // Less memory, but it runs. Paused by the user's own hand it stays paused.
+            let talks = !manual && self.waits_for_messages(id);
+            if talks && to == Stage::Suspended {
+                to = Stage::Low;
+            }
             if (to as u8) > (cur as u8) {
                 want.push((id.clone(), to));
             }
-            if idle_s.is_some_and(|s| bg >= Duration::from_secs(s as u64))
+            if !talks
+                && idle_s.is_some_and(|s| bg >= Duration::from_secs(s as u64))
                 && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
             {
                 sleep.push(id.clone());
@@ -297,7 +388,7 @@ impl App {
         if self.perf.pending.contains_key(id) {
             return Ok(());
         }
-        if let Some(r) = self.block(id, playing) {
+        if let Some(r) = self.hold(id, playing) {
             return Err(r.to_string());
         }
         let Some(v) = self.views.get(id) else {
@@ -587,7 +678,7 @@ impl App {
                         why.get_or_insert(format!("Not put to sleep ({title}): {e}"));
                     }
                 }
-                LifeAction::Freeze | LifeAction::Trim => match self.block(id, &playing) {
+                LifeAction::Freeze | LifeAction::Trim => match self.hold(id, &playing) {
                     Some(r) => {
                         why.get_or_insert(format!("Not changed ({title}): {r}"));
                     }
@@ -763,12 +854,12 @@ impl App {
             return;
         }
         let playing = self.views.playing();
-        let cands: Vec<(String, i64, f64)> = self
+        let (talk, cands): (Vec<_>, Vec<_>) = self
             .views
             .ids()
             .into_iter()
             .filter(|id| {
-                self.block(id, &playing).is_none()
+                self.hold(id, &playing).is_none()
                     && !self
                         .perf
                         .tabs
@@ -782,8 +873,14 @@ impl App {
                 let mb = self.perf.tab_mem.get(&id).copied().unwrap_or(0.0).max(50.0);
                 Some((id, t.last_active_at, mb))
             })
-            .collect();
-        let victims = perf::pick_lru(&cands, need);
+            .partition(|(id, _, _)| self.waits_for_messages(id));
+        let mut victims = perf::pick_lru(&cands, need);
+        // The user's own limit also counts for messaging tabs, after all others.
+        let freed: f64 = cands.iter().map(|c| c.2).sum();
+        let over = st.ram_cap_mb.map_or(0.0, |c| app_mb - f64::from(c)) - freed;
+        if over > 0.0 {
+            victims.extend(perf::pick_lru(&talk, over));
+        }
         self.perf.pressure_after = Some(now + perf::pressure_wait(victims.len()));
         if !victims.is_empty() {
             tracing::info!(

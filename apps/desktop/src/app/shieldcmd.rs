@@ -20,10 +20,12 @@ impl ShieldState {
     pub fn new(
         root: &std::path::Path,
         proxy: EventLoopProxy<Ev>,
-        st: &Settings,
+        b: &Browser,
         store: &Store,
     ) -> Self {
-        let sh = Shield::start(root, proxy, st.shields.enabled_ids());
+        let st = &b.settings;
+        let on = st.shields.enabled || b.sessions.iter().any(|s| s.shields == Some(true));
+        let sh = Shield::start(root, proxy, on, st.shields.enabled_ids());
         Self {
             sh,
             views: HashMap::new(),
@@ -67,6 +69,8 @@ impl App {
             .filter_map(|t| Some((t.id.clone(), self.b.session(&t.session_id)?.shields?)))
             .collect();
         *self.shield.sh.tab_ov.write().unwrap() = ov;
+        let some = self.b.sessions.iter().any(|s| s.shields == Some(true));
+        self.shield.sh.want(st.shields.enabled || some);
     }
 
     /// New page views: hook requests/navigations and apply the privacy settings. Runs before they load.

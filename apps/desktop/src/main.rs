@@ -27,6 +27,7 @@ mod permissions;
 mod platform;
 mod procs;
 mod shield;
+mod signin;
 mod single;
 mod store;
 mod ua;
@@ -53,6 +54,8 @@ use tao::{
 pub enum PageMenu {
     Open(String),
     OpenPrivate(String),
+    /// From an isolated tab: in the main session.
+    OpenMain(String),
     Search(String),
     Source,
     Copy(String),
@@ -233,6 +236,8 @@ pub enum Ev {
     Nav(String, bool, bool),
     Favicon(String, Option<String>),
     Crashed(String),
+    /// Tab: its site may show notifications.
+    Notifies(String, bool),
     /// The main document of a tab failed to load, or a new navigation cleared that.
     LoadError(String, Option<model::LoadError>),
     /// A navigation began in this tab. What it shows stays until the new document arrives.

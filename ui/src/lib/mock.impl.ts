@@ -51,8 +51,8 @@ const st: State = {
     max_live_webviews: 8, suspend_after_min: 15, dot_size: 8, group_line_px: 2,
     search_url: "https://duckduckgo.com/?q={q}",
     developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, interceptor: true, api_client: true, json_view: true, agent_control: false, debug_port: false },
-    cache: { smart_clean: true, keep_minutes: 30, max_mb: 512, trim_cachestorage: false },
-    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, ram_cap_mb: null, never_freeze: ["mail.example.com"] },
+    cache: { smart_clean: false, keep_minutes: 30, max_mb: 1024, trim_cachestorage: false },
+    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, ram_cap_mb: null, never_freeze: ["mail.example.com"], messengers: true },
     shields: {
       enabled: true, cosmetic: true,
       lists: [
@@ -385,7 +385,7 @@ export function mockHandle(c: Cmd): void {
     case "cookies_import": say("Imported 12 cookies (0 failed)"); return;
     case "devtools": case "devtools_close": st.devtools = c.cmd === "devtools" && !st.devtools?.includes(c.id) ? [c.id] : []; break;
     case "tab_mem": { const t = find(c.id); if (t) window.__flux?.receive({ type: "tab_mem", id: c.id, mb: Math.round(memOf(t)), tabs: t.session_id === "s2" ? 3 : 1 }); return; }
-    case "permission_answer": case "devtools_area": case "ext_panel_area": case "tab_shot": console.debug("[mock ipc]", c); return;
+    case "permission_answer": case "sign_in_with": case "devtools_area": case "ext_panel_area": case "tab_shot": console.debug("[mock ipc]", c); return;
     case "tab_sleep": for (const i of c.ids) { const t = find(i); if (t) { t.keep_awake = c.minutes === 0; t.sleep_after = c.minutes || null; } } break;
     case "screenshot": say("Screenshot saved (mock)"); break;
     case "find": window.__flux?.receive({ type: "find_result", id: c.id, index: c.text ? 1 : 0, count: c.text ? 7 : 0 }); return;

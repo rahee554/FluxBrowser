@@ -41,6 +41,9 @@ export interface Settings {
   default_session_mode: "isolated" | "shared"; perf_mode: "eco" | "balanced" | "performance";
   max_live_webviews: number; suspend_after_min: number; dot_size: number; group_line_px: number;
   search_url: string; https_upgrade: boolean;
+  never_ask?: PermissionKind[]; // refused without a question
+  ask_session?: boolean; // ask which session to sign in with (default on)
+  mail_links?: string; phone_links?: "ask" | "off"; // "ask" = app of Windows, "off", or for mail an https address with {url}
   proxy?: string | null;
   shields?: ShieldSettings; privacy?: PrivacySettings; // docs/PRIVACY.md
   cache?: CacheSettings; memory_saver?: MemorySaverSettings; // docs/EDITIONS.md
@@ -95,14 +98,15 @@ export type InterceptReq =
 export interface NewTabSettings { search: boolean; clock: boolean; bookmarks: boolean; visited: boolean; recent: boolean; dim: number }
 export type DevtoolsSide = "right" | "bottom" | "left" | "window";
 /** A page asks for something: the UI shows the question (docs/IPC.md). */
+export interface SignInAsk { tab: string; provider: string; site: string; sessions: string[] } // the first session is the one of the tab
 export interface PermissionAsk { id: number; tab: string; origin: string; kind: PermissionKind; private: boolean }
 export type LoadError = "offline" | "not_found" | "refused" | "timeout" | "failed";
-export type PermissionKind = "notifications" | "camera" | "microphone" | "location" | "clipboard" | "other";
+export type PermissionKind = "notifications" | "camera" | "microphone" | "location" | "clipboard" | "downloads" | "files" | "fonts" | "windows" | "midi" | "sensors" | "autoplay" | "other";
 export interface SitePermission { origin: string; kind: PermissionKind; state: "allow" | "block" }
 export interface NamedUa { name: string; ua: string }
 export interface CacheSettings { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean }
 export interface MemorySaverSettings { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
-  ram_cap_mb: number | null; never_freeze: string[] } // docs/MEMORY.md
+  ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean } // docs/MEMORY.md
 export interface ShieldList { id: string; enabled: boolean; name?: string; last_updated?: number | null; rules?: number; error?: string | null }
 export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: ShieldList[] }
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
@@ -272,6 +276,7 @@ export type Cmd =
   | { cmd: "devtools" | "devtools_close" | "tab_mem"; id: string }
   | { cmd: "devtools_area"; x: number; y: number; w: number; h: number }
   | { cmd: "permission_answer"; id: number; answer: "always" | "visit" | "block" | "dismiss" }
+  | { cmd: "sign_in_with"; tab: string; session: string | null }
   | { cmd: "tab_shot" }
   | { cmd: "tab_sleep"; ids: string[]; minutes: number | null }
   | { cmd: "screenshot"; ids: string[] }
@@ -391,6 +396,7 @@ export type Msg =
   | { type: "metrics"; metrics: State["metrics"] }
   | { type: "permissions"; items: SitePermission[] }
   | { type: "permission_asks"; items: PermissionAsk[] }
+  | { type: "sign_in_asks"; items: SignInAsk[] }
   | { type: "tab_shot"; id: string; rev: number }
   | { type: "tab_mem"; id: string; mb: number; tabs: number }
   | { type: "store_theme"; id: string; url: string }

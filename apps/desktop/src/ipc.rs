@@ -443,6 +443,11 @@ pub enum Cmd {
         id: u64,
         answer: crate::permissions::Answer,
     },
+    /// The user's answer to a question of `sign_in_asks`; None = go on in this session.
+    SignInWith {
+        tab: String,
+        session: Option<String>,
+    },
     /// Where the UI has room for docked DevTools (logical px of the window).
     DevtoolsArea {
         x: f64,
@@ -831,6 +836,9 @@ pub enum Msg<'a> {
     },
     PermissionAsks {
         items: &'a [crate::permissions::AskView],
+    },
+    SignInAsks {
+        items: &'a [crate::signin::Ask],
     },
     /// Picture at `/shot/<rev>`, handed out once.
     TabShot {

@@ -180,7 +180,7 @@ pub fn hook(
                 args.ResourceContext(&mut ctx)?;
                 let top = s.top_of(&t);
                 let rtype = request_type(ctx_name(ctx), uri == top);
-                if s.should_block(&t, &uri, rtype) {
+                if s.should_block(&t, &top, &uri, rtype) {
                     let resp = env.CreateWebResourceResponse(
                         None::<&IStream>,
                         403,

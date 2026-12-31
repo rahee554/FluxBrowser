@@ -327,6 +327,9 @@ pub struct Shield {
     warming: std::sync::atomic::AtomicBool,
     /// End of the one wait budget all requests share while warming.
     warm_end: std::sync::OnceLock<Instant>,
+    /// False while nothing blocks or no list is enabled: no engine is held then.
+    wanted: std::sync::atomic::AtomicBool,
+    synced: std::sync::atomic::AtomicBool,
 }
 
 /// Clears `warming` when dropped, also if loading the cached engine panics.
@@ -361,12 +364,20 @@ impl Shield {
             custom,
             warming: Default::default(),
             warm_end: Default::default(),
+            wanted: true.into(),
+            synced: Default::default(),
         }
     }
 
     /// Create the shared state and start the list worker (or build the local test lists synchronously).
-    pub fn start(root: &Path, proxy: EventLoopProxy<Ev>, lists: Vec<String>) -> Arc<Self> {
+    pub fn start(
+        root: &Path,
+        proxy: EventLoopProxy<Ev>,
+        on: bool,
+        lists: Vec<String>,
+    ) -> Arc<Self> {
         let sh = Arc::new(Self::new(root.join("shield")));
+        let wanted = on && !lists.is_empty();
         sh.cfg.write().unwrap().lists = lists;
         if !sh.custom.is_empty() {
             // Tests: local files only, no network. Built before any page loads.
@@ -381,8 +392,11 @@ impl Shield {
             );
             return sh;
         }
-        sh.warming
-            .store(sh.dir.join("engine.bin").is_file(), Ordering::Relaxed);
+        sh.wanted.store(wanted, Ordering::Relaxed);
+        sh.warming.store(
+            wanted && sh.dir.join("engine.bin").is_file(),
+            Ordering::Relaxed,
+        );
         let (tx, rx) = mpsc::channel();
         *sh.jobs.lock().unwrap() = Some(tx);
         let s2 = sh.clone();
@@ -411,8 +425,33 @@ impl Shield {
     }
 
     fn set_engine(&self, e: Engine) {
-        *self.engine.write().unwrap() = Some(Arc::new(e));
+        let mut slot = self.engine.write().unwrap();
+        // Asked under the lock: a build that ends after a switch-off must not bring the engine back.
+        *slot = self.wanted.load(Ordering::Relaxed).then(|| Arc::new(e));
         self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `on`: blocking is on, globally or for some session. Switching off (or no list left) drops the engine
+    /// at once; switching on loads it on the worker.
+    pub fn want(&self, on: bool) {
+        let first = !self.synced.swap(true, Ordering::Relaxed);
+        if self.is_custom() {
+            return;
+        }
+        let wanted = on && !self.cfg.read().unwrap().lists.is_empty();
+        if self.wanted.swap(wanted, Ordering::Relaxed) == wanted {
+            return;
+        }
+        if wanted {
+            // Only at the start do requests wait for it; later they pass until it is there.
+            if first && self.dir.join("engine.bin").is_file() {
+                self.warming.store(true, Ordering::Relaxed);
+            }
+            self.job(Job::Rebuild);
+        } else {
+            *self.engine.write().unwrap() = None;
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// First requests after launch wait (max 2 s in total, only while a cached engine is loading) so
@@ -437,9 +476,10 @@ impl Shield {
     // ----- decisions -----
 
     fn site_off(cfg: &Cfg, host: &str) -> bool {
-        cfg.sites_off
-            .iter()
-            .any(|s| host == s || host.ends_with(&format!(".{s}")))
+        cfg.sites_off.iter().any(|s| {
+            host.strip_suffix(s.as_str())
+                .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+        })
     }
 
     /// Are blocking, cosmetic filtering and parameter stripping active for this tab on this page?
@@ -465,16 +505,15 @@ impl Shield {
         self.cfg.read().unwrap().gpc
     }
 
-    /// Should this request be blocked? `rtype` is an adblock request type.
-    pub fn should_block(&self, tab: &str, url: &str, rtype: &str) -> bool {
+    /// Should this request be blocked? `top` is `top_of(tab)`, `rtype` an adblock request type.
+    pub fn should_block(&self, tab: &str, top: &str, url: &str, rtype: &str) -> bool {
         let Some(eng) = self.engine.read().unwrap().clone() else {
             return false;
         };
-        let top = self.top_of(tab);
-        if !self.active(tab, &top) {
+        if !self.active(tab, top) {
             return false;
         }
-        let source = if top.is_empty() { url } else { &top };
+        let source = if top.is_empty() { url } else { top };
         Request::new(url, source, rtype, "GET")
             .is_ok_and(|r| eng.check_network_request(&r).should_block())
     }
@@ -526,8 +565,9 @@ impl Shield {
             out = s;
         }
         if upgrade && !http_ok_host {
-            let ok = self.cfg.read().unwrap().http_ok.clone();
-            if let Some(u) = https_upgrade(&out, &ok) {
+            // Bound first, so the read lock is gone before the write below.
+            let https = https_upgrade(&out, &self.cfg.read().unwrap().http_ok);
+            if let Some(u) = https {
                 let mut up = self.upgraded.lock().unwrap();
                 // A server that sends us straight back to http would loop: stay on http for this host.
                 let looped = redirected
@@ -592,14 +632,7 @@ impl Shield {
 
     fn worker(&self, rx: mpsc::Receiver<Job>, proxy: EventLoopProxy<Ev>) {
         let _ = std::fs::create_dir_all(self.dir.join("lists"));
-        let mut built: Vec<String> = vec![];
-        {
-            let _warming = Warming(&self.warming);
-            if let Some(ids) = self.load_cached() {
-                built = ids;
-                let _ = proxy.send_event(Ev::Shield(ShieldEv::Lists));
-            }
-        }
+        let mut built = self.cached_meta();
         let mut failing = false;
         let mut wait = Duration::ZERO;
         loop {
@@ -609,6 +642,12 @@ impl Shield {
                 Err(mpsc::RecvTimeoutError::Timeout) => (false, false),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
+            {
+                let _warming = Warming(&self.warming);
+                if self.wanted.load(Ordering::Relaxed) && !self.has_engine() && self.load_cached() {
+                    let _ = proxy.send_event(Ev::Shield(ShieldEv::Lists));
+                }
+            }
             let lists = self.enabled_lists();
             let ids: Vec<String> = lists.iter().map(|l| l.id.to_string()).collect();
             let mut changed = ids != built;
@@ -651,7 +690,11 @@ impl Shield {
                     }
                 }
             }
-            if changed || !self.has_engine() {
+            // While nothing wants it, changed lists are still built into the cache (`set_engine` keeps none).
+            let missing = self.wanted.load(Ordering::Relaxed) && !self.has_engine();
+            if ids.is_empty() {
+                built.clear();
+            } else if changed || missing {
                 if let Err(e) = self.rebuild(&ids) {
                     tracing::warn!("shield engine build: {e}");
                 } else {
@@ -708,16 +751,26 @@ impl Shield {
         Ok(())
     }
 
-    /// Fast start: reuse the engine saved by the last build. Returns the list ids it was built from.
-    fn load_cached(&self) -> Option<Vec<String>> {
-        let meta: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(self.dir.join("engine.json")).ok()?)
-                .ok()?;
-        let ids: Vec<String> = serde_json::from_value(meta["ids"].clone()).ok()?;
-        let bytes = std::fs::read(self.dir.join("engine.bin")).ok()?;
+    /// Fast start: reuse the engine saved by the last build.
+    fn load_cached(&self) -> bool {
+        let Ok(bytes) = std::fs::read(self.dir.join("engine.bin")) else {
+            return false;
+        };
         let mut e = Engine::default();
-        e.deserialize(&bytes).ok()?;
+        if e.deserialize(&bytes).is_err() {
+            return false;
+        }
         self.set_engine(e);
+        true
+    }
+
+    /// Rule counts and dates of the last build, for Settings. Returns the list ids it was made from.
+    fn cached_meta(&self) -> Vec<String> {
+        let meta: serde_json::Value = std::fs::read_to_string(self.dir.join("engine.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let ids: Vec<String> = serde_json::from_value(meta["ids"].clone()).unwrap_or_default();
         for id in &ids {
             let mtime = std::fs::metadata(self.path(id))
                 .and_then(|m| m.modified())
@@ -730,7 +783,7 @@ impl Shield {
                 s.last_updated = mtime;
             });
         }
-        Some(ids)
+        ids
     }
 }
 
@@ -1075,18 +1128,43 @@ mod tests {
         s.set_engine(eng());
         s.cfg.write().unwrap().enabled = true;
         s.on_nav("t1", "http://x.test/page", false);
-        assert!(s.should_block("t1", "http://x.test/ads/b.js", "script"));
+        assert!(s.should_block("t1", &s.top_of("t1"), "http://x.test/ads/b.js", "script"));
         s.cfg.write().unwrap().sites_off.insert("x.test".into());
-        assert!(!s.should_block("t1", "http://x.test/ads/b.js", "script"));
+        assert!(!s.should_block("t1", &s.top_of("t1"), "http://x.test/ads/b.js", "script"));
         s.cfg.write().unwrap().sites_off.clear();
         s.tab_ov.write().unwrap().insert("t1".into(), false);
-        assert!(!s.should_block("t1", "http://x.test/ads/b.js", "script"));
+        assert!(!s.should_block("t1", &s.top_of("t1"), "http://x.test/ads/b.js", "script"));
         s.tab_ov.write().unwrap().clear();
         s.cfg.write().unwrap().enabled = false;
-        assert!(!s.should_block("t1", "http://x.test/ads/b.js", "script"));
+        assert!(!s.should_block("t1", &s.top_of("t1"), "http://x.test/ads/b.js", "script"));
         // A session can force shields on while the global switch is off.
         s.tab_ov.write().unwrap().insert("t1".into(), true);
-        assert!(s.should_block("t1", "http://x.test/ads/b.js", "script"));
+        assert!(s.should_block("t1", &s.top_of("t1"), "http://x.test/ads/b.js", "script"));
+    }
+
+    #[test]
+    fn no_list_or_switched_off_holds_no_engine() {
+        let s = Shield::new(std::env::temp_dir().join("flux-shield-unit-want"));
+        {
+            let mut c = s.cfg.write().unwrap();
+            c.enabled = true;
+            c.lists = vec!["easylist".into()];
+        }
+        s.want(true);
+        s.set_engine(eng());
+        let hit = || s.should_block("t", "http://x.test/", "http://x.test/ads/b.js", "script");
+        assert!(hit());
+        s.cfg.write().unwrap().lists.clear();
+        s.want(true);
+        assert!(!s.has_engine() && !hit());
+        s.set_engine(eng()); // a build that was still running
+        assert!(!s.has_engine());
+        s.cfg.write().unwrap().lists = vec!["easylist".into()];
+        s.want(true);
+        s.set_engine(eng());
+        assert!(hit());
+        s.want(false);
+        assert!(!s.has_engine() && !s.wait_engine());
     }
 
     #[test]

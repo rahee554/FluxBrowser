@@ -24,6 +24,7 @@
   import { dock } from "./lib/dock.svelte";
   import { look, dev, feat, calm } from "./lib/edition";
   import PermissionAsk from "./lib/PermissionAsk.svelte";
+  import SignInAsk from "./lib/SignInAsk.svelte";
   import SaveLogin from "./lib/SaveLogin.svelte";
   import LoginOffer from "./lib/LoginOffer.svelte";
   import { logins, onLogin } from "./lib/logins.svelte";
@@ -123,6 +124,7 @@
         break;
       }
       case "permission_asks": ui.asks = m.items; break;
+      case "sign_in_asks": ui.signIns = m.items; break;
       case "tab_shot": void onShot(m.id, m.rev); break;
       case "tab_mem": mem[m.id] = { mb: m.mb, tabs: m.tabs }; break;
       case "store_theme": ui.themeUrl = m.url; break;
@@ -138,7 +140,7 @@
       case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else if (m.action === "flip_done") flipDone(); else runShortcut(m.action); break;
       case "profile_result": onProfileResult(m.ok, m.error); break;
       case "confirm_external":
-        confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
+        confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}\n\nWhere such links open: Settings, Privacy and security.`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
         break;
       case "file_picked": onFilePicked(m); break;
       case "toast": toast(m.text, m.level); break;
@@ -292,6 +294,7 @@
 <Dialog />
 {#each ["library", "tasks", "shortcuts", "clearData", "switcher", "flip", "extPrompt", "sessionEdit", "sessionIO", "profiles", "profileEdit", "pin", "login", "agentAsk"] as k (k)}{@render panel(k)}{/each}
 <PermissionAsk />
+<SignInAsk />
 <LoginOffer />
 <SaveLogin />
 <Toasts />

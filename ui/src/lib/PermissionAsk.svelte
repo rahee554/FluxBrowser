@@ -2,14 +2,10 @@
   import { app, hostOf } from "./store.svelte";
   import { ui } from "./ui.svelte";
   import { cutout, send } from "./ipc.svelte";
-  import type { PermissionKind } from "./types";
+  import { permission } from "./permissions";
   import Icon from "./Icon.svelte";
 
   // A page asks for something, as in Chrome. One question at a time; camera and microphone are asked together.
-  const WANT: Record<PermissionKind, [string, string]> = {
-    camera: ["camera", "Use your camera"], microphone: ["mic", "Use your microphone"], location: ["place", "Know your location"],
-    notifications: ["bell", "Show notifications"], clipboard: ["copy", "See what you copied"], other: ["info", "Use another feature"],
-  };
   const MEDIA = ["camera", "microphone"];
   const mine = $derived(ui.asks.filter((a) => a.tab === app.s.active_tab_id));
   const q = $derived(mine[0]);
@@ -27,7 +23,7 @@
   <div class="ask popup" role="alertdialog" aria-live="assertive" aria-label="{hostOf(q.origin)} asks for permission. Press F6 to answer." use:cutout={key}>
     <header><b class="truncate" title={q.origin}>{hostOf(q.origin)}</b><span class="muted">wants to</span>
       <button class="icon-btn" aria-label="Not now" title="Not now" onclick={() => answer("dismiss")}><Icon name="x" size={14} /></button></header>
-    <ul>{#each all as a (a.id)}<li><Icon name={WANT[a.kind][0]} size={18} />{WANT[a.kind][1]}</li>{/each}</ul>
+    <ul>{#each all as a (a.id)}<li><Icon name={permission(a.kind)[1]} size={18} />{permission(a.kind)[3]}</li>{/each}</ul>
     <div class="acts">
       <button class="opt" disabled={!ready} onclick={() => answer("visit")}>Allow until I close this site</button>
       {#if !q.private}<button class="opt" disabled={!ready} onclick={() => answer("always")}>Always allow on this site</button>{/if}

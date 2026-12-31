@@ -525,6 +525,11 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
                     .as_ref()
                     .is_some_and(|p| p.password_manager.is_some()),
             ),
+            // What sites may ask the user for, and which website gets the e-mail links.
+            ("never_ask", s.never_ask.is_some()),
+            ("ask_session", s.ask_session.is_some()),
+            ("mail_links", s.mail_links.is_some()),
+            ("phone_links", s.phone_links.is_some()),
             // Which program runs next time.
             ("auto_update", s.auto_update.is_some()),
         ] {
@@ -563,6 +568,7 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
             Err(format!("{name} over automation needs a path"))
         }
         "permission_answer" => Err("only the user can answer a site's question".into()),
+        "sign_in_with" => Err("only the user can choose the session to sign in with".into()),
         "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
@@ -1344,6 +1350,10 @@ mod tests {
             ("isolated_tabs", json!(true)),
             ("dns_server", json!("https://dns.google/dns-query")),
             ("auto_update", json!(false)),
+            ("never_ask", json!([])),
+            ("ask_session", json!(false)),
+            ("mail_links", json!("ask")),
+            ("phone_links", json!("off")),
             ("snippets", json!([])),
             ("api_requests", json!([])),
             ("api_vars", json!("a=b")),
@@ -1412,6 +1422,8 @@ mod tests {
         let e = p(json!({"cmd":"set_tab_dns","ids":["a"],"server":null})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
         let e = p(json!({"cmd":"permission_answer","id":1,"answer":"always"})).unwrap_err();
+        assert!(e.contains("only the user"), "{e}");
+        let e = p(json!({"cmd":"sign_in_with","tab":"a","session":null})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
         let set = |s: &str| {
             p(json!({"cmd":"permission_set","origin":"https://a.com","kind":"camera","state":s}))

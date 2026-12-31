@@ -23,7 +23,9 @@ Status: most rules below are enforced in code and covered by tests. Items marked
   blocked as a page target (`webviews.rs`).
 - **External schemes need confirmation.** Only `mailto:` and `tel:` get a `confirm_external` prompt
   (`apps/desktop/src/app.rs:675-682`). Other schemes are blocked and a toast is shown (`app.rs:683-686`); nothing
-  is launched. Rust launches a confirmed URL only with the short-lived id from that prompt (60 s, one use;
+  is launched. Settings can send `mailto:` to a website instead, or turn both off (OD-041): the website is the user's, a page only
+  fills in one encoded place of its address, and only the tab in front may, once in 3 s. A page cannot register itself for such links (`NO_LINK_CLAIM`, `webviews.rs`).
+  Rust launches a confirmed URL only with the short-lived id from that prompt (60 s, one use;
   `app.rs:71`, `app.rs:78-88`). Prompts are rate-limited to 1 per 3 s (`app.rs:204`, `ext_limit`). Declining sends nothing.
 - **Popups** open as new tabs in the opener's session, rate-limited per tab.
 - **Extensions** are signature-checked (CRX3, RSA/SHA-256, key must match the id), unzipped with zip-slip and size caps,
@@ -63,6 +65,7 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 | Page menu | Our items act in Rust. The page never learns of them. | `platform.rs` `hook_page_menu` |
 | Docked DevTools | WebView2's own window is moved into ours. No debugging port. | `devdock.rs` |
 | Permission question | Flux's own. "Until I close this site" is kept in memory only. Private tabs save nothing. At most 8 open questions per tab. | `permissions.rs` |
+| Which session to sign in with (OD-042) | Decided from the addresses of tabs, never from a page. Only the address where the sign-in began goes to the chosen session, without query, fragment, credentials and paths that could hold a key. The interface gets the host only. A session that was not offered is refused. Never for private, secret, profile and agent tabs, nor to a session with another proxy; agents cannot answer. | `signin.rs`, `app.rs` `sign_in_with` |
 | Request interceptor | Interceptor switch (`developer.interceptor`). Refused in private tabs. Nothing written to disk except a file the user exports (Downloads; cookies and sign-in headers only if ticked; refused for private windows and the Secret profile). At most 200 wait. Requests held for an agent go on after 60 s. Headers are redacted for agents unless `include_secrets`. | `app/intercept.rs`, `app/netexport.rs` |
 | API client | Developer Mode switch (`developer.api_client`). Sent from Flux, not from the page. Cookies only when ticked, and never with an unchecked certificate unless the address is this computer. Sign-in headers and cookies never follow a redirect to another site. Nothing of a request or answer is logged or stored. | `api.rs`, `app/toolcmd.rs` |
 | JSON view | Developer Mode switch (`developer.json_view`). Runs in an isolated world the page cannot reach, only on pages of type JSON. | `app/toolcmd.rs` (`json_page`), `ui/src/lib/jsonview.js` |

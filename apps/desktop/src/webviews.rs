@@ -313,6 +313,10 @@ fn fnv(s: &str) -> u64 {
 
 /// The interface.
 const CHROME_URL: &str = "flux://ui/index.html";
+/// A website may ask to get all e-mail links. WebView2 answers with a box of its own that Flux can neither move nor draw,
+/// and the choice is in Settings (`Settings::mail_links`). It tells Flux nothing.
+const NO_LINK_CLAIM: &str = "(()=>{const N=self.Navigator&&Navigator.prototype;if(N&&N.registerProtocolHandler)try{Object.defineProperty(N,'registerProtocolHandler',{value:function registerProtocolHandler(){},configurable:true,writable:true})}catch{}})();";
+
 /// The same for `load_url`: wry turns a protocol of its own into this address only when it builds a view.
 pub const CHROME_AGAIN: &str = "http://flux.ui/index.html";
 
@@ -573,7 +577,7 @@ impl Views {
         tab: &str,
         profile: &str,
         env: &Env,
-        private: bool,
+        (private, isolated): (bool, bool),
         start: Option<String>,
     ) -> wry::Result<WebView> {
         let (p1, p3, p4, p5) = (
@@ -604,6 +608,7 @@ impl Views {
             .with_visible(false)
             // Does nothing on a website. An extension's page in a tab must not move itself out of sight.
             .with_initialization_script(crate::ext::base::FRAME_JS)
+            .with_initialization_script(NO_LINK_CLAIM)
             .with_devtools(false) // enabled at runtime by `platform::set_devtools_view` (Developer Mode)
             // NO ipc handler on page views.
             .with_document_title_changed_handler(move |t| {
@@ -624,7 +629,7 @@ impl Views {
             })
             .build_as_child(win)?;
         // Without these the tab would keep to no rule and its spinner would never end.
-        platform::hook_page(&view, t4, p5)
+        platform::hook_page(&view, t4, isolated, p5)
             .map_err(|e| wry::Error::Io(std::io::Error::other(e.to_string())))?;
         platform::set_devtools_view(&view, platform::devtools_allowed());
         platform::no_messages(&view);
@@ -846,7 +851,8 @@ impl Views {
             }
             let start =
                 (url == crate::browser::BLANK).then(|| crate::newtab::page(&b.settings.theme));
-            match self.build_page(win, &t.id, &profile, &env, private, start) {
+            let isolated = b.isolated(&t.session_id).is_some();
+            match self.build_page(win, &t.id, &profile, &env, (private, isolated), start) {
                 Ok(view) => {
                     tracing::info!("webview created tab={} profile={profile}", t.id);
                     let _cdp =

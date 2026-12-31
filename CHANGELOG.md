@@ -3,6 +3,32 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
+## [0.2.9] - 2026-12-31
+
+Messaging sites get messages in the background, and Flux asks which account to sign in with.
+
+### New
+- Sign in with Google, Microsoft, Apple, Facebook or GitHub: when an isolated tab has an account there too, Flux asks which session you
+  want. Choose one, and the website opens in it. You can turn the question off in Settings, General.
+- WhatsApp, Snapchat, Telegram and other sites that you let send notifications keep running in the background, so messages arrive without
+  a visit. After a start they load by themselves. The tab has to stay open. Switch: Settings, Performance.
+- E-mail and phone links have their own place in Settings, Privacy and security: the app of Windows, Gmail, Outlook, Yahoo, another
+  website, or nothing.
+- Settings lists everything a site may ask for, with a switch for each: camera, microphone, location, notifications, clipboard, downloads,
+  files, screens, fonts, MIDI, motion sensors and sound that starts by itself.
+- A link in an isolated tab opens beside it, in a group with the name of its website. Right click on a link: "Open link in new tab
+  (Main)".
+
+### Changed
+- Files of websites are no longer deleted after 30 minutes, so a site you visit again loads faster. The limit is 1 GB now. If you had
+  chosen another setting, it stays.
+
+### Fixed
+- The box "wants to open email links", which stood apart from its button and could not be moved, is gone. All questions of websites look
+  the same now.
+- With all filter lists turned off, the blocker went on blocking until the next start.
+- Flux needs less memory while blocking is off, and measures less while its window is minimised.
+
 ## [0.2.8] - 2026-12-31
 
 Windows of extensions show their page, and a new tab is a normal tab.

@@ -913,6 +913,43 @@ impl Browser {
         Ok(id)
     }
 
+    /// The session, if it is an isolated one.
+    pub fn isolated(&self, session: &str) -> Option<&Session> {
+        let main = self.main_session()?.id.as_str();
+        self.session(session)
+            .filter(|s| s.may_be_main() && s.id != main)
+    }
+
+    /// A link of an isolated tab in the main session, behind it. Only its address goes there.
+    pub fn open_in_main(&mut self, from: &str, url: &str, now: i64) -> R<String> {
+        let t = self.tab(from).ok_or("Unknown tab")?;
+        if self.isolated(&t.session_id).is_none() {
+            return Err("This is not an isolated tab".into());
+        }
+        self.open_behind(Some(url), Some(SessionMode::Main), None, None, now)
+    }
+
+    /// `new` was opened by a link of the isolated tab `from`: both stand in a group with the name of their session.
+    /// Tabs of it that the user already arranged in another way stay as they are.
+    pub fn group_linked(&mut self, from: &str, new: &str) {
+        let here = self.active_workspace_id.clone();
+        let Some(f) = self
+            .tab(from)
+            .filter(|t| t.group_id.is_none() && !t.pinned && t.workspace_id == here)
+        else {
+            return;
+        };
+        let Some(s) = self.isolated(&f.session_id).filter(|s| s.site.is_some()) else {
+            return;
+        };
+        let (name, color) = (s.name.clone(), s.color.clone());
+        let both = [from.to_string(), new.to_string()];
+        let other = |t: &Tab| t.session_id == f.session_id && !both.contains(&t.id);
+        if !self.tabs.iter().any(other) {
+            self.create_group(&name, color.as_deref().unwrap_or("#5b8def"), &both);
+        }
+    }
+
     /// A new tab that loads behind the current one.
     pub fn open_behind(
         &mut self,
@@ -2468,7 +2505,7 @@ pub fn search(q: &str, search_url: &str) -> String {
     format!("{search_url}{enc}")
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         match b {
@@ -2493,6 +2530,46 @@ mod tests {
     }
 
     const Q9: &str = "https://dns.quad9.net/dns-query";
+
+    #[test]
+    fn links_of_an_isolated_tab_stay_together() {
+        let mut b = b();
+        b.settings.isolated_tabs = true;
+        let main = b.new_tab(None, None, None, None, 1).unwrap();
+        let open = |b: &mut Browser, u: &str| {
+            let t = b.new_tab(Some(u), Some(SessionMode::Isolated), None, None, 2);
+            let t = t.unwrap();
+            b.landed(&t);
+            t
+        };
+        let link = |b: &mut Browser, from: &str| {
+            let n = b.open_linked(from, "https://x.test/", true, 3).unwrap();
+            b.group_linked(from, &n);
+            n
+        };
+        let group = |b: &Browser, t: &str| b.tab(t).unwrap().group_id.clone();
+        let session = |b: &Browser, t: &str| b.tab(t).unwrap().session_id.clone();
+        let m = link(&mut b, &main);
+        assert!(group(&b, &m).is_none(), "normal tabs are not grouped");
+        let a = open(&mut b, "https://mail.test/");
+        let n = link(&mut b, &a);
+        assert_eq!(session(&b, &a), session(&b, &n));
+        let g = group(&b, &a).unwrap();
+        assert_eq!(group(&b, &n).as_ref(), Some(&g));
+        assert!(b.groups.iter().any(|x| x.id == g && x.name == "mail.test"));
+        let third = link(&mut b, &n);
+        assert_eq!(group(&b, &third), Some(g), "the same group");
+        // The user took the group apart: it does not come back.
+        b.assign_group(&[a.clone(), n.clone(), third], None)
+            .unwrap();
+        let later = link(&mut b, &a);
+        assert!(group(&b, &later).is_none() && group(&b, &a).is_none());
+        // To the main session: only from an isolated tab, and in no group.
+        let out = b.open_in_main(&a, "https://y.test/", 4).unwrap();
+        assert_eq!(session(&b, &out), b.main_session().unwrap().id);
+        assert!(group(&b, &out).is_none());
+        assert!(b.open_in_main(&main, "https://y.test/", 4).is_err());
+    }
 
     #[test]
     fn a_tab_with_its_own_dns_server_has_its_own_session() {

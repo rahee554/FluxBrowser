@@ -247,6 +247,7 @@ pub fn hook_keys(
 pub fn hook_page(
     view: &WebView,
     tab: String,
+    isolated: bool,
     proxy: EventLoopProxy<Ev>,
 ) -> windows_core::Result<()> {
     let controller = view.controller();
@@ -354,7 +355,7 @@ pub fn hook_page(
         });
         let _ = hook_fullscreen(&wv, &tab, &proxy);
         let _ = hook_find(&wv, &tab, &proxy);
-        if let Err(e) = hook_page_menu(&wv, &tab, &proxy) {
+        if let Err(e) = hook_page_menu(&wv, &tab, isolated, &proxy) {
             tracing::warn!("page context menu hook failed: {e}");
         }
         if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
@@ -1052,6 +1053,7 @@ fn page_menu(
     wv: &ICoreWebView2,
     args: &ICoreWebView2ContextMenuRequestedEventArgs,
     tab: &str,
+    isolated: bool,
     px: &EventLoopProxy<Ev>,
 ) -> windows_core::Result<()> {
     // SAFETY: as in `hook_page_menu`: everything is borrowed or owned for this synchronous call on the UI thread.
@@ -1148,8 +1150,14 @@ fn page_menu(
             rename("copyLinkLocation", "Copy link address", &url)?;
             if opens(&url) {
                 add(0, "Open link in new tab", PageMenu::Open(url.clone()))?;
-                add(1, "Open link in private tab", PageMenu::OpenPrivate(url))?;
-                line(2)?;
+                let mut n = 1;
+                if isolated {
+                    let main = PageMenu::OpenMain(url.clone());
+                    add(n, "Open link in new tab (Main)", main)?;
+                    n += 1;
+                }
+                add(n, "Open link in private tab", PageMenu::OpenPrivate(url))?;
+                line(n + 1)?;
             }
         }
         let selected = flag(|b| target.HasSelection(b));
@@ -1196,6 +1204,7 @@ fn page_menu(
 fn hook_page_menu(
     wv: &ICoreWebView2,
     tab: &str,
+    isolated: bool,
     px: &EventLoopProxy<Ev>,
 ) -> windows_core::Result<()> {
     let w11: ICoreWebView2_11 = wv.cast()?;
@@ -1210,7 +1219,7 @@ fn hook_page_menu(
                     return Ok(());
                 };
                 // An error handed back to WebView2 would cost the whole menu: then it opens as it is.
-                let done = page_menu(&wv, &args, &tab, &px);
+                let done = page_menu(&wv, &args, &tab, isolated, &px);
                 if let Err(e) = done {
                     tracing::warn!("page menu not completed: {e}");
                 }

@@ -14,6 +14,7 @@
   import Dns from "./Dns.svelte";
   import UserAgents from "./UserAgents.svelte";
   import SitePermissions from "./SitePermissions.svelte";
+  import AppLinks from "./AppLinks.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import Passwords from "./Passwords.svelte";
   import { isLocked } from "./profiles.svelte";
@@ -41,7 +42,7 @@
       let found = 0;
       for (const card of content?.querySelectorAll<HTMLElement>("section") ?? []) {
         let any = false;
-        for (const r of card.querySelectorAll<HTMLElement>(".set")) {
+        for (const r of card.querySelectorAll<HTMLElement>(".set, [data-k]")) {
           const ok = !n || (r.textContent ?? "").toLowerCase().includes(n) || (r.dataset.k ?? "").includes(n);
           r.hidden = !ok;
           if (ok) { any = true; found++; }
@@ -130,6 +131,7 @@
       </section>
       <section><h2>Tabs</h2>
         {@render sw("Isolated tabs", "An isolated tab has its own cookies and sign-ins, for a second account on a website, and is named after it. Hold Ctrl and click the New tab button to open one. Every other new tab is a normal one.", feat("isolated_accounts"), (v) => set({ isolated_tabs: v, ...(!v && dev.on ? { developer: { isolated_accounts: false } } : {}) }))}
+        {#if feat("isolated_accounts")}{@render sw("Ask which session to sign in with", "When a website signs you in through Google, Microsoft, Apple, Facebook or GitHub and an isolated tab has an account there too.", s.ask_session ?? true, (v) => set({ ask_session: v }))}{/if}
         {#if feat("isolated_accounts")}{@render sw("Button for a new isolated tab", "Beside the New tab button.", look().pinned.includes("isolated_tab"), (v) => win({ pinned: [...look().pinned.filter((x) => x !== "isolated_tab"), ...(v ? ["isolated_tab" as const] : [])] }))}{/if}
       </section>
       <section><h2>Search</h2>
@@ -213,7 +215,8 @@
       {/if}
       <section><h2>DNS</h2><Dns /></section>
       <UserAgents />
-      {#if !q}<SitePermissions />{/if}
+      <section><h2>Links to other apps</h2><AppLinks /></section>
+      <SitePermissions all={!q} />
       {#if feat("isolated_accounts")}
         <section><h2>Sessions</h2>
           {#each app.s.sessions.filter((x) => !x.temporary && !isLocked(x)) as x (x.id)}
@@ -240,6 +243,7 @@
             <select class="field w" aria-label="Memory limit" value={ms.ram_cap_mb == null ? "off" : String(ms.ram_cap_mb)} onchange={(e) => setMs({ ram_cap_mb: e.currentTarget.value === "off" ? null : +e.currentTarget.value })}>
               <option value="off">No limit</option>{#each CAPS as v}<option value={String(v)}>{v / 1024} GB</option>{/each}
               {#if ms.ram_cap_mb != null && !CAPS.includes(ms.ram_cap_mb)}<option value={String(ms.ram_cap_mb)}>{ms.ram_cap_mb} MB</option>{/if}</select></div>
+          {@render sw("Keep messaging sites running", "WhatsApp, Snapchat, Telegram and other sites you let send notifications get messages while their tab is in the background. The tab has to stay open.", ms.messengers, (v) => setMs({ messengers: v }))}
           <div class="set col2">{@render text("Sites that always stay awake")}
             <form class="add" onsubmit={(e) => { e.preventDefault(); const h = nf.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0]; if (h && !ms.never_freeze.includes(h)) setMs({ never_freeze: [...ms.never_freeze, h] }); nf = ""; }}>
               <input class="field" bind:value={nf} placeholder="example.com" aria-label="Site that always stays awake" /><button class="btn" type="submit" disabled={!nf.trim()}>Add</button></form>
@@ -249,7 +253,7 @@
       {#if cache}
         <section><h2>Cache</h2>
           <div class="set">{@render text("Cached files", "Copies of images and videos that make sites load faster.")}<b class="num">{mb(m.cache_mb)}</b><button class="btn" onclick={() => send({ cmd: "clear_cache_keep_logins" })}>Clear cache</button></div>
-          {@render sw("Clean up old files automatically", "You stay signed in. Cookies and site data are never touched.", cache.smart_clean, (v) => set({ cache: { smart_clean: v } }))}
+          {@render sw("Clean up old files automatically", "Saves disk space, but sites you visit again load slower. You stay signed in.", cache.smart_clean, (v) => set({ cache: { smart_clean: v } }))}
           <label class="set" class:off={!cache.smart_clean}>{@render text("Keep files from the last")}
             <select class="field w" disabled={!cache.smart_clean} value={cache.keep_minutes} onchange={(e) => set({ cache: { keep_minutes: +e.currentTarget.value } })}>{#each [10, 30, 60, 240] as v}<option value={v}>{v < 60 ? `${v} minutes` : v === 60 ? "hour" : `${v / 60} hours`}</option>{/each}</select></label>
           <label class="set">{@render text("Largest cache size")}
@@ -298,7 +302,7 @@
           </section>
         {/if}
         <section><h2>Playwright and Puppeteer scripts</h2>
-          {@render sw("Debugging port", "Lets your own scripts connect to Flux. There is no password: while the port is open, any program on this computer can read and control your pages, private tabs included, with the accounts you are signed in to. Applies after you restart Flux.", s.developer.debug_port, (v) => set({ developer: { debug_port: v } }))}
+          {@render sw("Debugging port", "Lets your own scripts connect to Flux. There is no password: while the port is open, any program on this computer can read and control your pages, private tabs included, with the accounts you are signed in to. It also needs about 100 MB more memory. Applies after you restart Flux.", s.developer.debug_port, (v) => set({ developer: { debug_port: v } }))}
           {#if s.developer.debug_port || app.s.debug_port}
             <div class="set">{@render text("Status", app.s.debug_port ? (s.developer.debug_port ? `Open on port ${app.s.debug_port}. Tabs in a session with its own proxy are not included.` : `Still open on port ${app.s.debug_port}. Restart Flux to close it.`) : "Not open yet. Restart Flux to open it.")}{#if s.developer.debug_port !== !!app.s.debug_port}<button class="btn primary" onclick={() => send({ cmd: "restart" })}>Restart now</button>{/if}<i class="live" class:on={!!app.s.debug_port}></i></div>
           {/if}

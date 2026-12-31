@@ -59,6 +59,19 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.2.9 (2026-12-31)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
+- In the running app: no box of WebView2 for e-mail links, on two websites one after the other; Flux's own question for MIDI, fonts and screens;
+  e-mail links to a website, also with `target=_blank`, and nothing from a tab in the background.
+- A tab allowed to show notifications sent 12 requests in 12 seconds from the background while an ordinary tab was paused, and loaded by itself after
+  a restart.
+- The question which session to sign in with, up to Google's own sign-in page: in the same tab, in a small window, and through a redirect.
+- In one of three runs the ordinary tab was shown as paused but went on running: the answer of `TrySuspend` is ignored. Not new; planned for 0.3.0.
+- Two reviews (code, security). Low points left: "Known limits" in OD-042.
+- Not done: a whole sign-in with a Google account, real messages from WhatsApp or Snapchat, a click on "Open link in new tab (Main)" (unit test
+  only), installing on a clean computer.
+
 ## Checks for 0.2.8 (2026-12-31)
 
 - Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
