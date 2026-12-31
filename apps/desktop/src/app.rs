@@ -42,6 +42,7 @@ pub mod profilecmd;
 pub mod scriptcmd;
 pub mod sessionio;
 mod shieldcmd;
+mod sitecmd;
 pub mod toolcmd;
 use netcmd::NetState;
 use shieldcmd::ShieldState;
@@ -165,6 +166,8 @@ pub struct App {
     last_max: bool,
     /// UI declared it applies `tab_patch` (Ready { patches: true }).
     patches: bool,
+    /// Websites cleared since the start: session, website, when (`drop_cleared`).
+    cleared: Vec<(String, crate::site::Site, i64)>,
     /// The chrome UI has sent Ready at least once; `unready` counts the checks while waiting for it.
     ui_ready: bool,
     /// Page zoom per tab (not persisted; a missing entry is 100%).
@@ -288,8 +291,13 @@ impl App {
         let ua_firefox = crate::ua::firefox(&store);
         b.renew_uas(ua_firefox);
         let xt = extcmd::ExtState::new(&store, data_dir.parent().unwrap_or(&data_dir));
-        let port = b.settings.effective().debug_port
-            || data_dir.parent().is_some_and(crate::agent_debug_port);
+        // It costs memory and lets other programs in, so it opens for one run, unless the user wants it at every start.
+        let asked = b.settings.effective().debug_port;
+        if asked && !b.settings.developer.debug_port_keep {
+            b.settings.developer.debug_port = false;
+            b.dirty = true;
+        }
+        let port = asked || data_dir.parent().is_some_and(crate::agent_debug_port);
         let root_dir = data_dir.parent().map(std::path::Path::to_path_buf);
         let root = root_dir.as_deref().unwrap_or(&data_dir);
         let update = crate::update::Updater::new(root);
@@ -355,6 +363,7 @@ impl App {
             ui_ready: false,
             zoom: Default::default(),
             unready: 0,
+            cleared: vec![],
             patched: Default::default(),
             full_due: false,
             net,
@@ -724,6 +733,7 @@ impl App {
             self.leave_page_full();
         }
         self.b.drop_stale_errors();
+        self.b.splits_tidy(now_ms());
         crate::notify::set_rules(&self.b.sessions);
         let created = self.views.sync(&self.win, &self.b);
         if !created.is_empty() {
@@ -787,10 +797,23 @@ impl App {
         }
     }
 
+    /// The keyboard to who had it: the chrome, or the page in front.
+    fn keys_back(&self) {
+        match self.b.active_tab_id.as_deref() {
+            Some(a) if self.shows_page(a) && !platform::CHROME_KEYS.get() => {
+                self.views.focus_page(Some(a))
+            }
+            _ => {
+                let _ = self.chrome.focus();
+            }
+        }
+    }
+
     pub fn focus_changed(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
             crate::procs::set_focused(focused);
+            self.seen();
             self.push_state();
         }
     }
@@ -1155,23 +1178,29 @@ impl App {
 
     /// Exit path: temporary sessions are removed, their profiles marked for deletion, state saved.
     pub fn shutdown(&mut self) {
-        self.exit_pids = self.browser_pids(); // the views are gone below
-        crate::notify::clear_all();
-        self.login_exit();
-        self.agents = None;
+        // Nobody should look at a window that no longer answers.
         self.window_dirty = true;
         self.save_window();
+        platform::vanish(tao::platform::windows::WindowExtWindows::hwnd(&self.win));
+        self.ext_windows_hide();
+        self.win.set_visible(false);
         self.b.drop_temporary();
-        for p in std::mem::take(&mut self.b.deleted_profiles) {
-            self.views.delete_profile(&p);
-            self.pending_profiles.push(p);
-        }
+        let gone = std::mem::take(&mut self.b.deleted_profiles);
+        self.pending_profiles.extend(gone.iter().cloned());
         self.temp_saved.clear(); // queued above
         let st = self.saved_state();
         if let Err(e) = self.store.save(&st) {
             tracing::error!("the last save failed: {e}");
         }
         self.save_pending();
+        // All is saved. From here on the engine is asked, which may take its time.
+        self.exit_pids = self.browser_pids(); // the views are gone below
+        crate::notify::clear_all();
+        self.login_exit();
+        self.agents = None;
+        for p in &gone {
+            self.views.delete_profile(p);
+        }
         self.views.destroy_all();
         self.pending_profiles = sweep_profiles(&self.views.data_dir, &self.pending_profiles);
         self.save_pending();
@@ -1205,6 +1234,7 @@ impl App {
             Ev::Title(t, title) => {
                 if !self.booting(&t) {
                     self.b.set_title(&t, &title);
+                    self.title_news(&t, &title);
                 }
                 self.touch_tab(Some(&t));
             }
@@ -1236,7 +1266,9 @@ impl App {
                         self.b.record_visit(&t, now_ms());
                     }
                     self.apply_site_zoom(&t, &url);
+                    self.drop_cleared(&t, &url);
                     self.ext_page_loaded(&t, &url);
+                    self.ext_need(&t);
                     self.ask_notifies(&t);
                 }
                 if started || !self.booting(&t) {
@@ -1318,10 +1350,34 @@ impl App {
                 self.send(&Msg::Permissions { items: &items });
             }
             Ev::Notifies(t, yes) => self.notifies(t, yes),
+            Ev::News(t) => self.news(&t),
+            Ev::PageFocus(t, _) if self.b.active_tab_id.as_deref() == Some(&t) => {
+                platform::CHROME_KEYS.set(false);
+            }
+            Ev::PageFocus(t, press) => {
+                if self.b.is_on_screen(&t) {
+                    use tao::platform::windows::WindowExtWindows;
+                    let at = || platform::pointer(self.win.hwnd());
+                    let asked = match press {
+                        platform::Press::Mouse => self.views.is_over(&t, at()),
+                        platform::Press::Touch => true,
+                        platform::Press::None => false,
+                    };
+                    if !asked {
+                        // Nobody clicked there, a script or the engine took the keyboard: it goes back.
+                        return self.keys_back();
+                    }
+                    platform::CHROME_KEYS.set(false);
+                    self.views.has_keys(&t);
+                    self.b.activate(&t, now_ms());
+                    self.finish_inner(false, None);
+                }
+            }
             Ev::Permissions(None) => {
                 self.permissions_list();
-                self.recheck_notifies();
+                self.perf.ask_again = 2;
             }
+            Ev::ForgetAnswers(items) => self.forget_answers(items),
             Ev::PermissionAsks => self.send_permission_asks(),
             Ev::Devtools(win, open) => self.devtools_event(win, open),
             Ev::DevtoolsUnnamed(win) => crate::devdock::give_back(win),
@@ -1340,7 +1396,8 @@ impl App {
                     self.ext_views_lost();
                     self.perm_views.clear();
                 }
-                if !self.b.recover_crashed(&t, now_ms()) {
+                // Behind the lock nobody is told that something ran there.
+                if !self.b.recover_crashed(&t, now_ms()) && !self.b.tab_locked(&t) {
                     self.toast(
                         "error",
                         "A page process crashed. Reload the tab to restore it.",
@@ -1467,6 +1524,12 @@ impl App {
                     }
                     PageMenu::OpenPrivate(url) => {
                         let r = self.b.open_private(&t, &url, now_ms());
+                        self.report(r);
+                    }
+                    PageMenu::OpenSplit(url) => {
+                        let (now, side) = (now_ms(), crate::split::Side::Right);
+                        let r = self.b.open_linked(&t, &url, true, now);
+                        let r = r.and_then(|new| self.b.split_add(&new, &t, side, now));
                         self.report(r);
                     }
                     PageMenu::Search(q) => {
@@ -1618,19 +1681,10 @@ impl App {
         }
     }
 
-    fn strip(&self) -> Vec<String> {
-        self.b
-            .tabs
-            .iter()
-            .filter(|t| t.workspace_id == self.b.active_workspace_id)
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
     fn shortcut(&mut self, action: &'static str) {
         let now = now_ms();
         let active = self.b.active_tab_id.clone();
-        let strip = self.strip();
+        let strip = self.b.strip();
         let pos = active
             .as_ref()
             .and_then(|a| strip.iter().position(|x| x == a));
@@ -2442,6 +2496,41 @@ impl App {
                 let r = self.b.remove_bookmark(&id);
                 self.report(r);
             }
+            Cmd::SplitMake { ids, layout } => {
+                let r = self.b.split_make(&ids, layout, now);
+                self.report(r);
+            }
+            Cmd::SplitAdd { tab, at, side } => {
+                let r = self.b.split_add(&tab, &at, side, now);
+                self.report(r);
+            }
+            Cmd::SplitSwap { tab, at } => {
+                let r = self.b.split_swap(&tab, &at, now);
+                self.report(r);
+            }
+            Cmd::SplitPick { layout, count } => {
+                let r = self.b.split_pick(layout, count, now);
+                self.report(r);
+            }
+            Cmd::SplitTakeOut { tab } => self.b.split_take_out(&tab),
+            Cmd::SplitEnd { id } => self.b.split_end(&id),
+            Cmd::SplitShare { id, path, at, by } => {
+                self.b.split_drag(&id, &path, at, by);
+                // Once per picture while an edge is dragged: saved later.
+                return self.finish_inner(false, None);
+            }
+            Cmd::SplitLayout { id, layout } => self.b.split_layout(&id, layout),
+            Cmd::SiteClear {
+                id,
+                history,
+                data,
+                answers,
+            } => self.site_clear(id, history, data, answers),
+            Cmd::HistoryRemove { id } => self.b.remove_visit(&id),
+            Cmd::HistoryRemoveSite { url } => match crate::site::Site::of(&url) {
+                Some(s) => self.b.clear_site_history(&s),
+                None => self.toast("error", "That is not a website"),
+            },
             Cmd::ClearHistory { range } => {
                 self.b.clear_history(range, now_ms());
             }
@@ -2593,6 +2682,7 @@ impl App {
             }
             c @ (Cmd::ProfileCreate { .. }
             | Cmd::ProfileUpdate { .. }
+            | Cmd::ProfileIcon { .. }
             | Cmd::ProfileSwitch { .. }
             | Cmd::TabsToMain { .. }
             | Cmd::ProfileLock {}
@@ -2729,6 +2819,7 @@ impl App {
             | Cmd::ExtConfirm { .. }
             | Cmd::ExtSetEnabled { .. }
             | Cmd::ExtSetSession { .. }
+            | Cmd::ExtSetIsolated { .. }
             | Cmd::ExtPin { .. }
             | Cmd::ExtRemove { .. }
             | Cmd::ExtUpdate {}
@@ -2807,10 +2898,10 @@ impl App {
             Cmd::PermissionAnswer { id, answer } => {
                 let asked = crate::permissions::asks().into_iter().find(|a| a.id == id);
                 crate::permissions::answer(id, answer);
-                if let Some(a) = asked
-                    && a.kind == crate::permissions::PermissionKind::Notifications
+                if asked
+                    .is_some_and(|a| a.kind == crate::permissions::PermissionKind::Notifications)
                 {
-                    self.ask_notifies(&a.tab);
+                    self.perf.ask_again = 2;
                 }
                 self.send_permission_asks();
                 return;

@@ -9,18 +9,47 @@ use std::{cell::Cell, rc::Rc};
 
 const THUMB_W: u32 = 240;
 
+/// The first walk over the cache folder waits, so that it does not compete with the first pages.
+const FIRST_SCAN: Duration = Duration::from_secs(60);
+/// How long the process map is good enough while nobody looks at it.
+const MAP_FRESH: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// When the process map last arrived (UI thread only).
+    static MAPPED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Ask WebView2 again which process runs what? `age` is that of the map, None = there is none.
+fn map_needed(looked_at: bool, pressed: bool, age: Option<Duration>) -> bool {
+    looked_at || pressed || age.is_none_or(|a| a >= MAP_FRESH)
+}
+
 /// Tabs whose website may show notifications (ids only).
 const NOTIFIES_KEY: &str = "notifies";
 
+/// Stops what plays in a page and takes its small windows away.
+const QUIET_JS: &str = "try{document.querySelectorAll('video,audio').forEach(m=>m.pause());\
+document.pictureInPictureElement&&document.exitPictureInPicture();\
+window.documentPictureInPicture?.window?.close();navigator.mediaSession.metadata=null}catch{}";
+
 impl App {
+    fn in_front(&self) -> bool {
+        use tao::platform::windows::WindowExtWindows;
+        platform::in_front(self.win.hwnd())
+    }
+
     /// Called from `tick`.
     pub(super) fn perf_tick(&mut self, playing: &[String]) {
         let now = Instant::now();
-        if self
-            .perf
-            .last_scan
-            .is_none_or(|t| now - t >= perf::SCAN_EVERY)
-        {
+        if self.perf.ask_again > 0 {
+            self.perf.ask_again -= 1;
+            self.recheck_notifies();
+        }
+        let due = match self.perf.last_scan {
+            None => self.perf.born.elapsed() >= FIRST_SCAN,
+            Some(t) => now - t >= perf::SCAN_EVERY,
+        };
+        if due {
             self.perf.last_scan = Some(now);
             if let Some(root) = self.perf.root.clone() {
                 let px = self.proxy.clone();
@@ -53,6 +82,7 @@ impl App {
         self.perf.tab_mem.retain(|id, _| tabs.contains(id));
         self.perf.manual.retain(|id| tabs.contains(id));
         self.perf.notifies.retain(|id| tabs.contains(id));
+        self.perf.unread.retain(|id, _| tabs.contains(id));
         self.wake_messengers();
         self.perf.downloads.retain(|id, _| tabs.contains(id));
         self.perf.retry_after.retain(|_, t| now < *t);
@@ -168,6 +198,9 @@ impl App {
         if let Some(t) = self.perf.tabs.get_mut(id) {
             t.1 = to;
         }
+        if from == Stage::Suspended && to != Stage::Suspended {
+            self.ask_notifies(id); // its site may have got the permission meanwhile
+        }
         self.b.set_saver_state(
             id,
             match to {
@@ -190,10 +223,79 @@ impl App {
 
     /// Its site sends messages, which a paused page does not receive (OD-041).
     fn waits_for_messages(&self, id: &str) -> bool {
-        self.b.settings.memory_saver.messengers
-            && self.b.tab(id).is_some_and(|t| {
-                self.perf.notifies.contains(id) || perf::is_never(&t.url, &perf::messengers())
-            })
+        // In the secret profile "Notifications while it is locked" asks for it too: only a loaded page can bring any.
+        let behind = || {
+            let s = self.b.secret().and_then(crate::model::Session::secret);
+            s.is_some_and(|s| s.notify_locked)
+                && self.b.tab(id).is_some_and(|t| self.b.is_secret_tab(t))
+        };
+        (self.b.settings.memory_saver.messengers || behind()) && self.brings_messages(id)
+    }
+
+    pub(super) fn brings_messages(&self, id: &str) -> bool {
+        self.b.tab(id).is_some_and(|t| {
+            self.perf.notifies.contains(id) || perf::is_never(&t.url, &perf::messengers())
+        })
+    }
+
+    /// Something new arrived in this tab. No dot while the user looks at it.
+    pub(super) fn news(&mut self, id: &str) {
+        let Some(t) = self.b.tab(id) else { return };
+        let looks = self.in_front() && self.b.page_on_screen(id);
+        if !looks
+            && t.workspace_id != crate::browser::AGENT_SPACE
+            && crate::notify::may_tell(&t.session_id)
+            && self.b.set_news(id, true)
+        {
+            self.finish();
+        }
+    }
+
+    /// The same from the title: notifications of a service worker never reach Flux.
+    pub(super) fn title_news(&mut self, id: &str, title: &str) {
+        if !self.brings_messages(id) {
+            return;
+        }
+        let before = self.perf.unread.entry(id.to_string()).or_default();
+        match crate::notify::title_says(before, title) {
+            Some(true) => self.news(id),
+            Some(false) => {
+                self.b.set_news(id, false);
+            }
+            None => {}
+        }
+    }
+
+    /// The user is back at the window: what is on screen is seen.
+    pub(super) fn seen(&mut self) {
+        let ids: Vec<String> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| t.news)
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            if self.in_front() && self.b.page_on_screen(&id) {
+                self.b.set_news(&id, false);
+            }
+        }
+    }
+
+    /// These run on behind the lock, with as little memory as the engine can do with.
+    pub(super) fn rest_behind_lock(&mut self, ids: &[String]) {
+        for id in ids {
+            if self.views.get(id).is_none() {
+                continue;
+            }
+            let new = (Instant::now(), Stage::Normal);
+            self.perf.tabs.insert(id.clone(), new);
+            self.set_stage(id, Stage::Low);
+            // Nothing of it stays in the media keys, on the lock screen of Windows or in a window over the others.
+            if let Some(v) = self.views.get(id) {
+                let _ = v.evaluate_script(QUIET_JS);
+            }
+        }
     }
 
     /// After the start such a tab is only a name in the bar. Load those few, out of sight.
@@ -233,9 +335,16 @@ impl App {
 
     pub(super) fn notifies(&mut self, id: String, yes: bool) {
         let changed = match yes {
-            true => self.perf.notifies.insert(id),
+            true => self.perf.notifies.insert(id.clone()),
             false => self.perf.notifies.remove(&id),
         };
+        // What its title said before Flux knew that the site brings messages.
+        if yes
+            && changed
+            && let Some(title) = self.b.tab(&id).map(|t| t.title.clone())
+        {
+            self.title_news(&id, &title);
+        }
         if changed {
             // For the next start: only which tabs, and none of a private or secret session.
             let kept = |id: &&String| {
@@ -250,9 +359,11 @@ impl App {
         }
     }
 
-    /// A permission was changed in Settings.
+    /// A permission was changed: a site may have got it, or lost it. A paused page is asked when it goes on (`set_stage`).
     pub(super) fn recheck_notifies(&mut self) {
-        let ids: Vec<String> = self.perf.notifies.iter().cloned().collect();
+        let paused = |t: &&crate::model::Tab| matches!(t.state, TabState::Frozen);
+        let awake = self.b.tabs.iter().filter(|t| !paused(t));
+        let ids: Vec<String> = awake.map(|t| t.id.clone()).collect();
         for id in ids {
             self.ask_notifies(&id);
         }
@@ -268,7 +379,7 @@ impl App {
         let t = self.b.tab(id)?;
         let r = perf::block_reason(&Facts {
             state: t.state,
-            active: self.b.active_tab_id.as_deref() == Some(id),
+            active: self.is_active(id),
             pinned: t.pinned,
             keep_awake: t.keep_awake,
             never_host: perf::is_never(&t.url, &self.b.settings.memory_saver.never_freeze),
@@ -313,6 +424,10 @@ impl App {
                 }
                 continue;
             }
+            // Kept for its messages, or because the user said so: it neither rests more nor less.
+            if self.b.tab_locked(id) {
+                continue;
+            }
             let manual = self.perf.manual.contains(id);
             let exempt = (timers.is_none() && !manual) || self.hold(id, playing).is_some();
             if exempt {
@@ -350,7 +465,8 @@ impl App {
                 self.perf.manual.remove(&id);
             }
         }
-        for id in sleep {
+        // Not all at once: each one draws its picture first.
+        for id in sleep.into_iter().take(3) {
             let _ = self.idle_begin(&id, playing);
         }
         self.perf.tabs.retain(|id, _| live.contains(id));
@@ -359,7 +475,8 @@ impl App {
     /// After every state change: the active tab must never stay throttled/suspended.
     pub(super) fn perf_restore_active(&mut self) {
         self.snap_purge();
-        if let Some(id) = self.b.active_tab_id.clone() {
+        let front: Vec<String> = self.b.on_screen().iter().map(|t| t.to_string()).collect();
+        for id in front {
             // A sleep in progress is dropped. No hide: the view is the one on screen now, and late
             // snapshot/thumbnail events are ignored without a pending entry.
             self.perf.pending.remove(&id);
@@ -371,14 +488,20 @@ impl App {
         }
     }
 
-    /// Settings changed (saver toggled / level changed): back to normal; the next tick re-evaluates.
+    /// The memory saver was changed. Tabs that rest go on resting: waking them all would take up the memory again. The
+    /// next tick wakes those that the new choice leaves alone; one that brings messages now has to run at once.
     pub(super) fn perf_apply_all(&mut self) {
-        let ids: Vec<String> = self.perf.tabs.keys().cloned().collect();
-        for id in ids {
-            self.set_stage(&id, Stage::Normal);
+        let paused = self
+            .perf
+            .tabs
+            .iter()
+            .filter(|(_, t)| t.1 == Stage::Suspended);
+        let paused: Vec<String> = paused.map(|(id, _)| id.clone()).collect();
+        for id in paused {
+            if !self.perf.manual.contains(&id) && self.waits_for_messages(&id) {
+                self.set_stage(&id, Stage::Low);
+            }
         }
-        self.perf.tabs.clear();
-        self.perf.manual.clear();
     }
 
     // ---------- idle with snapshot ----------
@@ -419,8 +542,9 @@ impl App {
         self.perf.snaps.purge(&self.store, &tabs);
     }
 
+    /// Visible now, also as a tile beside the one in front.
     fn is_active(&self, id: &str) -> bool {
-        self.b.active_tab_id.as_deref() == Some(id)
+        self.b.is_on_screen(id)
     }
 
     /// Let a background tab render: full page size, but far outside the window (clipped, never visible).
@@ -529,8 +653,8 @@ impl App {
         };
         self.hide_offscreen(&id);
         let Some(snap) = p.snap else { return };
-        let hidden = self.b.active_tab_id.as_deref() != Some(&id)
-            && self.b.tab(&id).is_some_and(|t| t.state.is_background());
+        let hidden =
+            !self.is_active(&id) && self.b.tab(&id).is_some_and(|t| t.state.is_background());
         if !hidden {
             return; // the user came back meanwhile
         }
@@ -753,7 +877,7 @@ impl App {
         }
     }
 
-    /// A native sample arrived: remember it and ask WebView2 which process runs which tab.
+    /// A native sample arrived: remember it and, if needed, ask WebView2 which process runs which tab.
     pub(super) fn sample_event(&mut self, s: procs::Sample) {
         self.perf.sample = Some(s);
         if self
@@ -762,6 +886,14 @@ impl App {
             .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
         {
             return;
+        }
+        let looked_at = self.perf.tm_on || self.perf.card.is_some();
+        let pressed = self.perf.sample.as_ref().is_some_and(|s| {
+            let app_mb: f64 = s.procs.iter().map(|p| p.mem_mb).sum();
+            self.need_mb(app_mb, s.avail_mb, s.total_mb) > 0.0
+        });
+        if !map_needed(looked_at, pressed, MAPPED.get().map(|t| t.elapsed())) {
+            return self.rows_update();
         }
         self.perf.map_busy = Some(Instant::now());
         let mut seen = std::collections::HashSet::new();
@@ -785,6 +917,12 @@ impl App {
     pub(super) fn procmap_event(&mut self, map: Vec<procs::ProcInfo>) {
         self.perf.map = map;
         self.perf.map_busy = None;
+        MAPPED.set(Some(Instant::now()));
+        self.rows_update();
+    }
+
+    /// Rows from the last sample and the last process map, and what follows from them.
+    fn rows_update(&mut self) {
         let Some(s) = self.perf.sample.clone() else {
             return;
         };
@@ -836,6 +974,18 @@ impl App {
         self.pressure_check(app_mb, s.avail_mb, s.total_mb);
     }
 
+    /// MB to free (0 = no memory pressure).
+    fn need_mb(&self, app_mb: f64, avail_mb: f64, total_mb: f64) -> f64 {
+        let st = &self.b.settings.memory_saver;
+        // The 15% rule belongs to the saver; the user's cap always applies.
+        let (avail, total) = if st.mode == SaverMode::Off {
+            (f64::MAX, 0.0)
+        } else {
+            (avail_mb, total_mb)
+        };
+        perf::need_mb(app_mb, st.ram_cap_mb, avail, total)
+    }
+
     /// Over the RAM cap or system RAM under 15% free: sleep least recently used eligible tabs (max every 10 s).
     fn pressure_check(&mut self, app_mb: f64, avail_mb: f64, total_mb: f64) {
         let now = Instant::now();
@@ -843,13 +993,7 @@ impl App {
             return;
         }
         let st = self.b.settings.memory_saver.clone();
-        // The 15% rule belongs to the saver; the user's cap always applies.
-        let (avail, total) = if st.mode == SaverMode::Off {
-            (f64::MAX, 0.0)
-        } else {
-            (avail_mb, total_mb)
-        };
-        let need = perf::need_mb(app_mb, st.ram_cap_mb, avail, total);
+        let need = self.need_mb(app_mb, avail_mb, total_mb);
         if need <= 0.0 {
             return;
         }
@@ -859,7 +1003,9 @@ impl App {
             .ids()
             .into_iter()
             .filter(|id| {
+                // What runs behind the lock is there for its messages, and rests already.
                 self.hold(id, &playing).is_none()
+                    && !self.b.tab_locked(id)
                     && !self
                         .perf
                         .tabs
@@ -926,5 +1072,20 @@ impl App {
             Ok(()) => tracing::info!("ended process {pid}"),
             Err(e) => self.toast("error", &format!("Could not end the process: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_map_is_asked_only_when_needed() {
+        let young = Some(Duration::from_secs(10));
+        assert!(!map_needed(false, false, young));
+        assert!(map_needed(true, false, young));
+        assert!(map_needed(false, true, young));
+        assert!(map_needed(false, false, Some(MAP_FRESH)));
+        assert!(map_needed(false, false, None));
     }
 }

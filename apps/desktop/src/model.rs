@@ -108,6 +108,9 @@ pub struct Tab {
     /// The main document did not load (filled from `Browser::errors` when sent to the UI).
     #[serde(default, skip_deserializing)]
     pub error: Option<LoadError>,
+    /// Something new arrived here since the user last looked (`Browser::set_news`). Live state, not persisted.
+    #[serde(default, skip_deserializing)]
+    pub news: bool,
     /// Behind the lock of the secret profile: everything else about the tab is left out (`Browser::mask`).
     #[serde(default, skip_deserializing)]
     pub locked: bool,
@@ -192,9 +195,14 @@ pub struct ProfileSpace {
     /// One of `AVATARS`; None = the first letter of the name.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// When its picture is in the toolbar: one of `ICON_RULES`; None = the interface decides.
+    #[serde(default)]
+    pub icon: Option<String>,
     #[serde(default)]
     pub secret: Option<SecretSpace>,
 }
+
+pub const ICON_RULES: &[&str] = &["always", "news", "never"];
 
 /// The lock of the secret profile. The password itself is only kept as a hash, outside the state (secretcmd.rs).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -269,6 +277,7 @@ impl ProfileSpace {
             ua_fixed: true,
             notify: false,
             avatar: None,
+            icon: None,
             secret: Some(SecretSpace {
                 notify_locked: false,
                 lock_after_min: 0,
@@ -573,6 +582,8 @@ pub struct DeveloperSettings {
     pub agent_control: bool,
     /// A browser debugging port without a password for outside Playwright scripts (OD-022). Applies at start.
     pub debug_port: bool,
+    /// Open it at every start. Without this one run of Flux uses `debug_port` up.
+    pub debug_port_keep: bool,
 }
 
 impl DeveloperSettings {
@@ -604,6 +615,7 @@ impl DeveloperSettings {
             json_view: false,
             agent_control: false,
             debug_port: false,
+            debug_port_keep: false,
         }
     }
 }
@@ -629,6 +641,7 @@ impl DeveloperSettings {
             json_view: true,
             agent_control: true,
             debug_port: false,
+            debug_port_keep: false,
         }
     }
 }
@@ -653,6 +666,7 @@ impl Default for DeveloperSettings {
             json_view: true,
             agent_control: false,
             debug_port: false,
+            debug_port_keep: false,
         }
     }
 }
@@ -714,6 +728,7 @@ pub struct DeveloperPatch {
     pub json_view: Option<bool>,
     pub agent_control: Option<bool>,
     pub debug_port: Option<bool>,
+    pub debug_port_keep: Option<bool>,
 }
 
 /// Disk cache policy: never touches cookies, storage, service workers or passwords.
@@ -775,10 +790,16 @@ pub struct MemorySaverSettings {
     pub trim_s: u32,
     pub freeze_s: u32,
     pub idle_s: u32,
+    /// Minutes in the background before a paused tab is unloaded (`Balanced`, `Max`); 0 = never.
+    pub unload_min: u32,
     pub ram_cap_mb: Option<u32>,
     pub never_freeze: Vec<String>,
     /// Tabs of messaging sites, and of sites that may show notifications, keep running (perfcmd.rs).
     pub messengers: bool,
+    /// Tabs of one website in the same session share a renderer process. Read at the start (browser argument).
+    pub share_process: bool,
+    /// The page a tab showed last stays in memory, so Back and Forward open at once (OD-043). Read at the start.
+    pub keep_page: bool,
     /// Pre-MEMORY.md shape ({enabled, level}); read once, never written.
     #[serde(skip_serializing)]
     enabled: Option<bool>,
@@ -793,9 +814,12 @@ impl Default for MemorySaverSettings {
             trim_s: 30,
             freeze_s: 300,
             idle_s: 1800,
+            unload_min: 60,
             ram_cap_mb: None,
             never_freeze: vec![],
             messengers: true,
+            share_process: false,
+            keep_page: true,
             enabled: None,
             level: None,
         }
@@ -813,11 +837,14 @@ impl MemorySaverSettings {
         }
     }
 
-    /// Seconds in the background before a tab is put to sleep (idle); None = never. Sleeping tabs load again
-    /// on return, so only someone who set a time gets it; the other modes pause tabs and keep their pages.
+    /// Seconds in the background before a tab is put to sleep (idle); None = never. A paused tab keeps its memory, a
+    /// sleeping one loads again on return: so only what nobody looked at for hours, or after the time of `Custom`.
     pub fn idle_timer(&self) -> Option<u32> {
         match self.mode {
-            SaverMode::Off | SaverMode::Balanced | SaverMode::Max => None,
+            SaverMode::Off => None,
+            SaverMode::Balanced | SaverMode::Max => {
+                (self.unload_min > 0).then_some(self.unload_min * 60)
+            }
             SaverMode::Custom => Some(self.idle_s.max(self.freeze_s)),
         }
     }
@@ -849,10 +876,13 @@ pub struct SaverPatch {
     pub trim_s: Option<u32>,
     pub freeze_s: Option<u32>,
     pub idle_s: Option<u32>,
+    pub unload_min: Option<u32>,
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub ram_cap_mb: Option<Option<u32>>,
     pub never_freeze: Option<Vec<String>>,
     pub messengers: Option<bool>,
+    pub share_process: Option<bool>,
+    pub keep_page: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -891,6 +921,8 @@ pub const HIDEABLE: &[&str] = &[
     "device",
     "dock",
     "session",
+    "split",
+    "profiles",
 ];
 
 /// Developer tools that can have a button of their own in the bars. None has one until the user asks for it.
@@ -936,6 +968,8 @@ pub struct InterfaceSettings {
     /// Colour (`#rrggbb`) and picture (one of `AVATARS`) of the main tabs; the other profiles have theirs.
     pub main_color: String,
     pub main_avatar: Option<String>,
+    /// As `ProfileSpace::icon`; set by `profile_icon`.
+    pub main_icon: Option<String>,
     pub hidden: Vec<String>,
     /// Some of `PINNABLE`, in the order in which they stand.
     pub pinned: Vec<String>,
@@ -954,6 +988,7 @@ impl Default for InterfaceSettings {
             tab_switch: "recent".into(),
             main_color: MAIN_COLOR.into(),
             main_avatar: None,
+            main_icon: None,
             hidden: vec![],
             pinned: vec![],
         }
@@ -1399,6 +1434,7 @@ impl Settings {
             t.json_view = d.json_view.unwrap_or(t.json_view);
             t.agent_control = d.agent_control.unwrap_or(t.agent_control);
             t.debug_port = d.debug_port.unwrap_or(t.debug_port);
+            t.debug_port_keep = d.debug_port_keep.unwrap_or(t.debug_port_keep);
         }
         if let Some(x) = p.proxy {
             self.proxy = match x.filter(|x| !x.trim().is_empty()) {
@@ -1458,10 +1494,13 @@ impl Settings {
             s.trim_s = m.trim_s.map_or(s.trim_s, |n| n.clamp(5, 86_400));
             s.freeze_s = m.freeze_s.map_or(s.freeze_s, |n| n.clamp(5, 86_400));
             s.idle_s = m.idle_s.map_or(s.idle_s, |n| n.clamp(30, 7 * 86_400));
+            s.unload_min = m.unload_min.map_or(s.unload_min, |n| n.min(7 * 1440));
             if let Some(c) = m.ram_cap_mb {
                 s.ram_cap_mb = c.filter(|c| *c > 0);
             }
             s.messengers = m.messengers.unwrap_or(s.messengers);
+            s.share_process = m.share_process.unwrap_or(s.share_process);
+            s.keep_page = m.keep_page.unwrap_or(s.keep_page);
             if let Some(l) = m.never_freeze {
                 s.never_freeze = l
                     .into_iter()
@@ -1715,6 +1754,9 @@ pub struct State {
     pub tabs: Vec<Tab>,
     pub sessions: Vec<Session>,
     pub active_tab_id: Option<String>,
+    /// Tabs shown side by side (split.rs).
+    #[serde(default)]
+    pub splits: Vec<crate::split::Split>,
     pub recently_closed: Vec<Closed>,
     pub settings: Settings,
     pub metrics: Metrics,
@@ -1799,6 +1841,13 @@ mod cache_tests {
         assert!(!s.cache.smart_clean && !s.cache.trim_cachestorage);
         assert_eq!((s.cache.keep_minutes, s.cache.max_mb), (30, 1024));
         assert_eq!(s.memory_saver.timers(), Some((15, 120)));
+        // Paused tabs that nobody opened for an hour are unloaded; the user can turn that off.
+        assert_eq!(s.memory_saver.idle_timer(), Some(3600));
+        let never = MemorySaverSettings {
+            unload_min: 0,
+            ..Default::default()
+        };
+        assert_eq!(never.idle_timer(), None);
         let p: SettingsPatch = serde_json::from_str(
             r#"{"cache":{"keep_minutes":5,"max_mb":1},"memory_saver":{"mode":"max","never_freeze":[" Mail.Example.com "]}}"#,
         )

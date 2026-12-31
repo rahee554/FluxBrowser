@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
-  import { app, isChromePage } from "./lib/store.svelte";
+  import { app, isChromePage, takeState } from "./lib/store.svelte";
   import { ui, procs, toast, confirmDialog, openMenu } from "./lib/ui.svelte";
   import { send, listen, recut, under, onBehind, dropUnder } from "./lib/ipc.svelte";
-  import type { Msg } from "./lib/types";
+  import type { Msg, Tab } from "./lib/types";
   import TopBar from "./lib/TopBar.svelte";
   import BookmarksBar from "./lib/BookmarksBar.svelte";
   import TabStrip from "./lib/TabStrip.svelte";
@@ -19,6 +19,10 @@
   import { dropApi } from "./lib/api.keep.svelte";
   import { flipDone } from "./lib/flip";
   import { onProfileResult } from "./lib/profiles.svelte";
+  import Splits from "./lib/Splits.svelte";
+  import SplitPicker from "./lib/SplitPicker.svelte";
+  import SplitDrop from "./lib/SplitDrop.svelte";
+  import { drag, splitOf } from "./lib/split.svelte";
   import FindBar from "./lib/FindBar.svelte";
   import { dropCards, onDownloads } from "./lib/downloads";
   import { dock } from "./lib/dock.svelte";
@@ -36,6 +40,7 @@
 
   let page: HTMLElement | undefined = $state();
   const active = $derived(app.s.tabs.find((t) => t.id === app.s.active_tab_id));
+  const split = $derived(active?.locked ? undefined : splitOf(app.s, active?.id));
   const full = $derived(!!app.s.window?.fullscreen);
   const bare = $derived(ui.focus || full); // the bars are hidden
 
@@ -66,7 +71,7 @@
   }
   const dtSide = $derived(app.s.settings.devtools_side ?? "right");
   const want = $derived<Record<string, boolean>>({
-    settings: active?.url === "about:settings", library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData, switcher: ui.switcher, flip: !!ui.flip,
+    settings: app.s.tabs.some((t) => t.url === "about:settings" && (t.id === active?.id || !!split)), library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData || !!ui.clearSite, switcher: ui.switcher, flip: !!ui.flip,
     extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO, profiles: ui.profiles, profileEdit: !!ui.profileEdit, pin: !!ui.pin, login: !!logins.edit || !!logins.pin,
     agentAsk: !!ui.agentAsk,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
@@ -85,12 +90,16 @@
   // Network, console and cookie messages belong to the developer dock.
   let onDockMsg: (m: Msg) => boolean = () => false;
   let dropWatch: (ids: Set<string>) => void = () => {};
+  let dropOff: () => void = () => {};
   let dockReady = false;
   $effect(() => {
     if (!dev.on || dockReady) return;
     dockReady = true;
-    import("./lib/dock.net.svelte").then((d) => { onDockMsg = d.onDockMsg; dropWatch = d.dropWatch; }, () => (dockReady = false));
+    import("./lib/dock.net.svelte").then((d) => { onDockMsg = d.onDockMsg; dropWatch = d.dropWatch; dropOff = d.dropOff; }, () => (dockReady = false));
   });
+
+  const tools = $derived(JSON.stringify([dev.on, app.s.settings.developer]));
+  $effect(() => { void tools; untrack(() => dropOff()); });
 
   // The window is already on screen, empty, in its theme and glass. With the first state the bars and the page come in.
   function opened() {
@@ -105,13 +114,8 @@
     switch (m.type) {
       case "state": {
         // Large lists that did not change arrive empty and are named in `stale`: keep the ones we have.
-        const next = m.state, prev = app.s;
-        for (const k of m.stale ?? []) {
-          if (k === "metrics") next.metrics = prev.metrics;
-          else if (k === "history") next.history = prev.history;
-          else next.bookmarks = prev.bookmarks;
-        }
-        app.s = next;
+        const next = m.state;
+        takeState(next, m.stale ?? []);
         opened();
         const open = new Set(next.tabs.filter((t) => !t.locked).map((t) => t.id));
         dropShots(open); dropWatch(open); dropApi(open); // nothing of a tab stays behind the lock
@@ -234,6 +238,29 @@
   <div class="state"><p>This part of Flux stopped working.</p><button class="btn" onclick={reset}>Try again</button></div>
 {/snippet}
 
+{#snippet shownIn(t: Tab)}{@render pageOf(t)}{/snippet}
+{#snippet pageOf(t: Tab | undefined)}
+  {#if under.src && t?.id === app.s.active_tab_id}<!-- An emulated device has its own size: its picture is not stretched over the page area. --><img class="under" src={under.src} alt="" aria-hidden="true" style:width={t?.emulation && `${t.emulation.width}px`} style:height={t?.emulation && `${t.emulation.height}px`} />{/if}
+  {#if t?.locked}
+    {#key t.id}<LockPage tab={t} />{/key}
+  {:else if t?.url === "about:settings"}
+    {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}>{#key t.id}<Settings />{/key}{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+    {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
+    {:else}<p class="muted wait">Opening settings…</p>{/if}
+  {:else if !t || isChromePage(t.url)}
+    <svelte:boundary onerror={failed("start page")}><StartPage on={t} />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+  {:else if t.error}
+    {#key t.id}<ErrorPage tab={t} />{/key}
+  {:else if t.state === "crashed" || t.state === "error"}
+    <div class="state"><span class="bad"><Icon name="warn" size={32} /></span><h1>This page stopped working</h1><p class="muted">Your other tabs are not affected.</p>
+      <button class="btn primary" onclick={() => send({ cmd: "reload_tabs", ids: [t.id] })}>Reload</button></div>
+  {:else if t.state === "idle" || t.state === "suspended" || t.state === "unloaded"}
+    <div class="state"><h1>This tab is asleep</h1><p class="muted">It was put to sleep to save memory.</p>
+      <button class="btn primary" onclick={() => send({ cmd: "tab_lifecycle", ids: [t.id], action: "wake" })}>Wake up</button></div>
+  {/if}
+  {#if ui.find && t && t.id === app.s.active_tab_id && !isChromePage(t.url)}<FindBar />{/if}
+{/snippet}
+
 <div class="app">
   {#if bare && !peek}<div class="strip" role="presentation" onpointerenter={() => show(true)}></div>{/if}
   {#if !bare || peek}
@@ -250,25 +277,8 @@
     {#if want.sidebar && got.sidebar}{@const Side = got.sidebar}<svelte:boundary onerror={failed("sidebar")}><Side />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>{/if}
     <div class="col">
       <main class="page" bind:this={page} aria-label="Page">
-        {#if under.src}<!-- An emulated device has its own size: its picture is not stretched over the page area. --><img class="under" src={under.src} alt="" aria-hidden="true" style:width={active?.emulation && `${active.emulation.width}px`} style:height={active?.emulation && `${active.emulation.height}px`} />{/if}
-        {#if active?.locked}
-          {#key active.id}<LockPage tab={active} />{/key}
-        {:else if active?.url === "about:settings"}
-          {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}><Settings />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
-          {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
-          {:else}<p class="muted wait">Opening settings…</p>{/if}
-        {:else if !active || isChromePage(active.url)}
-          <svelte:boundary onerror={failed("start page")}><StartPage />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
-        {:else if active.error}
-          {#key active.id}<ErrorPage tab={active} />{/key}
-        {:else if active.state === "crashed" || active.state === "error"}
-          <div class="state"><span class="bad"><Icon name="warn" size={32} /></span><h1>This page stopped working</h1><p class="muted">Your other tabs are not affected.</p>
-            <button class="btn primary" onclick={() => send({ cmd: "reload_tabs", ids: [active.id] })}>Reload</button></div>
-        {:else if active.state === "idle" || active.state === "suspended" || active.state === "unloaded"}
-          <div class="state"><h1>This tab is asleep</h1><p class="muted">It was put to sleep to save memory.</p>
-            <button class="btn primary" onclick={() => send({ cmd: "tab_lifecycle", ids: [active.id], action: "wake" })}>Wake up</button></div>
-        {/if}
-        {#if ui.find && active && !isChromePage(active.url)}<FindBar />{/if}
+        {#if split}<Splits {split} content={shownIn} />{:else}{@render pageOf(active)}{/if}
+        {#if drag.id}<SplitDrop />{/if}
       </main>
       {#if dtSide === "bottom"}{@render devtools("bottom")}{/if}
       {#if want.dock && got.dock && dock.pos === "bottom"}{@render devDock()}{/if}
@@ -293,6 +303,7 @@
 <Menu />
 <Dialog />
 {#each ["library", "tasks", "shortcuts", "clearData", "switcher", "flip", "extPrompt", "sessionEdit", "sessionIO", "profiles", "profileEdit", "pin", "login", "agentAsk"] as k (k)}{@render panel(k)}{/each}
+{#if ui.splitPop}<SplitPicker />{/if}
 <PermissionAsk />
 <SignInAsk />
 <LoginOffer />

@@ -4,12 +4,12 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
-  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, newTab, openSettings, sessionOf } from "./store.svelte";
+  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, isolatedOf, isolatedSessions, lists, newTab, openSettings, sessionOf, siteUrl } from "./store.svelte";
   import { ui, dl, menuAt, toast, type MenuItem } from "./ui.svelte";
   import { copyText, cutout, send } from "./ipc.svelte";
   import type { PermissionKind } from "./types";
   import Icon from "./Icon.svelte";
-  import { shows } from "./edition";
+  import { feat, shows } from "./edition";
   import { secretOf } from "./profiles.svelte";
   import { uaGroups } from "./uas";
   import ZoomButton from "./ZoomButton.svelte";
@@ -38,7 +38,7 @@
   const web = $derived(!isChromePage(url));
   // Mirrors browser.rs stored_url: bookmarks keep no user:pass@, query or fragment.
   const storedUrl = (u: string) => u.replace(/^(https?:\/\/)[^/?#]*@/i, "$1").split(/[?#]/)[0];
-  const bookmarked = $derived(web && (app.s.bookmarks ?? []).some((b) => b.url === storedUrl(url)));
+  const bookmarked = $derived(web && lists.bookmarks.some((b) => b.url === storedUrl(url)));
   const source = $derived(url.startsWith("view-source:"));
   const secure = $derived(url.startsWith("https://"));
   // This computer: nothing crosses a network, so http is not a warning (Chrome does the same).
@@ -89,10 +89,11 @@
       ...(asks ? [{ label: "Site permissions", icon: "sliders", sub: permItems(u) }] : []),
       ...(scheme ? [{ label: "User agent for this site", icon: "globe", sub: uaItems(u, tab.id) }] : []),
       { label: "Site protection…", icon: "shield", disabled: !scheme, run: () => (ui.shieldPop = true) },
+      ...(scheme && !tab.locked ? [{ label: "Clear this site…", icon: "trash", run: () => (ui.clearSite = { tab: tab.id, host: hostOf(u).replace(/^www\./, ""), session: isolatedOf(tab)?.name ?? (feat("isolated_accounts") ? "your normal tabs" : undefined) }) }] : []),
     ]);
   }
 
-  type Sug = { kind: "go" } | { kind: "tab"; id: string; title: string; url: string } | { kind: "closed"; title: string; url: string; session_id: string }
+  type Sug = { kind: "go" } | { kind: "tab"; id: string; title: string; url: string; from?: string } | { kind: "session"; id: string; title: string; url: string; open: number } | { kind: "closed"; title: string; url: string; session_id: string }
     | { kind: "bookmark" | "history"; title: string; url: string };
   // Suggestions while typing: open tabs, bookmarks, history, recently closed. One entry per URL, few per group.
   const sugs = $derived.by((): Sug[] => {
@@ -101,13 +102,19 @@
     const hit = (a: string, b: string) => a.toLowerCase().includes(q) || b.toLowerCase().includes(q);
     const used = new Set<string>();
     const fresh = <T extends { url: string }>(xs: T[], n: number) => xs.filter((x) => !used.has(x.url) && used.add(x.url)).slice(0, n);
-    const tabs = fresh(visibleTabs(app.s).filter((t) => hit(tabTitle(t), t.url)).map((t) => ({ id: t.id, title: tabTitle(t), url: t.url })), 3);
-    const marks = fresh((app.s.bookmarks ?? []).filter((b) => hit(b.title, b.url)), 3);
-    const past = fresh((app.s.history ?? []).filter((h) => hit(h.title, h.url)), 4);
+    const tabs = fresh(visibleTabs(app.s).filter((t) => hit(tabTitle(t), t.url)).map((t) => ({ id: t.id, title: tabTitle(t), url: t.url, from: isolatedOf(t)?.name })), 3);
+    // Isolated sessions of a matching website, open or not: each is an account of its own. Those of an agent are not the user's.
+    const mine = new Set(visibleTabs(app.s).map((t) => t.id)), theirs = new Set(app.s.tabs.filter((t) => !mine.has(t.id)).map((t) => t.session_id));
+    const accounts = !feat("isolated_accounts") ? [] : isolatedSessions().filter((s) => s.site && !theirs.has(s.id) && hit(s.name, s.site))
+      .sort((a, b) => b.last_used_at - a.last_used_at).slice(0, 5)
+      .map((s) => ({ id: s.id, title: s.name, url: siteUrl(s.site!), open: app.s.tabs.filter((t) => t.session_id === s.id).length }));
+    const marks = fresh(lists.bookmarks.filter((b) => hit(b.title, b.url)), 3);
+    const past = fresh(lists.history.filter((h) => hit(h.title, h.url)), 4);
     const closed = fresh(app.s.recently_closed.filter((c) => hit(c.title, c.url)), 2);
     return [
       { kind: "go" },
       ...tabs.map((t) => ({ kind: "tab" as const, ...t })),
+      ...accounts.map((s) => ({ kind: "session" as const, ...s })),
       ...marks.map((b) => ({ kind: "bookmark" as const, title: b.title || b.url, url: b.url })),
       ...past.map((h) => ({ kind: "history" as const, title: h.title || h.url, url: h.url })),
       ...closed.map((c) => ({ kind: "closed" as const, ...c })),
@@ -137,6 +144,10 @@
   function go(s?: Sug) {
     const x = s ?? sugs[sel] ?? { kind: "go" as const };
     if (x.kind === "tab") send({ cmd: "activate_tab", id: x.id });
+    else if (x.kind === "session") {
+      send({ cmd: "new_tab", url: x.url, mode: "existing", session_id: x.id });
+      if (tab?.url === "about:blank" && !tab.pinned) send({ cmd: "close_tabs", ids: [tab.id] }); // the empty tab it was chosen in
+    }
     else if (x.kind === "closed") send({ cmd: "new_tab", url: x.url, mode: "existing", session_id: x.session_id });
     else if (x.kind === "bookmark" || x.kind === "history") { if (tab && !tab.locked) send({ cmd: "navigate", id: tab.id, url: x.url }); else newTab(x.url); }
     else if (!draft.trim()) return;
@@ -195,12 +206,12 @@
     <ul class="drop popup" id="addr-list" role="listbox" aria-label="Suggestions" use:cutout={sugs.length}>
       {#each sugs as s, i}
         <li id="sug-{i}" role="option" aria-selected={i === sel} class:sel={i === sel} onpointerdown={(e) => { e.preventDefault(); go(s); }} onmouseenter={() => (sel = i)}>
-          <span class="k"><Icon name={s.kind === "go" ? "search" : s.kind === "tab" ? "layout" : s.kind === "bookmark" ? "star" : s.kind === "history" ? "history" : "undo"} /></span>
+          <span class="k"><Icon name={s.kind === "go" ? "search" : s.kind === "tab" ? "layout" : s.kind === "session" ? "isolated" : s.kind === "bookmark" ? "star" : s.kind === "history" ? "history" : "undo"} /></span>
           {#if s.kind === "go"}
             <span class="truncate">{draft.trim()}</span><span class="tag">Search or open</span>
           {:else}
             <span class="truncate">{s.title}</span><span class="truncate muted u">{hostOf(s.url)}</span>
-            {#if s.kind === "tab"}<span class="tag">Switch to tab</span>{:else if s.kind === "closed"}<span class="tag">Reopen</span>{/if}
+            {#if s.kind === "tab"}<span class="tag">{s.from ? `${s.from} · ` : ""}Switch to tab</span>{:else if s.kind === "session"}<span class="tag">{s.open ? "New tab in this isolated session" : "Open isolated session"}</span>{:else if s.kind === "closed"}<span class="tag">Reopen</span>{/if}
           {/if}
         </li>
       {/each}

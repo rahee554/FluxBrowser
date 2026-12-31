@@ -4,6 +4,7 @@ pub mod base;
 pub mod crx;
 pub mod keys;
 pub mod manifest;
+pub mod need;
 pub mod worker;
 pub mod wv;
 
@@ -47,6 +48,10 @@ pub enum ExtEv {
     WindowClose(u64),
     /// The shortcut `.1` of extension `.0`, and what Flux does with that key where the extension does not run.
     Command(String, String, Option<&'static str>),
+    /// What the page of tab `.0` said to `need::PAGE_JS`; `.1` = extensions that just started there.
+    Page(String, Option<Vec<String>>, String),
+    /// These extensions run in the session of this tab now, and pages get their scripts.
+    Started(String, Vec<String>),
     /// Some time after its button was pressed where no page is.
     PanelLate(String),
     /// The document of window `.0` itself, not a frame in it, asks for a page of its extension.
@@ -87,6 +92,11 @@ pub struct Ext {
     /// Sessions where this extension is switched off.
     #[serde(default)]
     pub off_sessions: Vec<String>,
+    /// When it runs in isolated sessions, and those where it was needed (`need`).
+    #[serde(default)]
+    pub isolated: need::Isolated,
+    #[serde(default)]
+    pub on_sessions: Vec<String>,
     /// profile -> version installed there (WebView2 keeps the extension inside the profile).
     #[serde(default)]
     pub applied: BTreeMap<String, String>,
@@ -137,6 +147,11 @@ pub struct ExtView {
     pub enabled: bool,
     pub pinned: bool,
     pub off_sessions: Vec<String>,
+    pub isolated: need::Isolated,
+    /// What starts it there by itself.
+    pub wakes: need::Wakes,
+    /// Isolated sessions where it has not started yet.
+    pub waiting: Vec<String>,
     pub compat: Compat,
     pub reasons: Vec<String>,
     pub native_messaging: bool,
@@ -405,6 +420,8 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         enabled: true,
         pinned: true,
         off_sessions: vec![],
+        isolated: need::Isolated::Needed,
+        on_sessions: vec![],
         applied: BTreeMap::new(),
         greeted: false,
         compat,

@@ -1,4 +1,4 @@
-import type { Group, Session, State, Tab } from "./types";
+import type { Bookmark, Group, HistoryEntry, Session, State, Tab } from "./types";
 import { send } from "./ipc.svelte";
 import { ui } from "./ui.svelte";
 
@@ -13,8 +13,32 @@ const empty: State = {
   metrics: { app_mem_mb: null, browser_mem_mb: null, live_webviews: 0 },
 };
 
-/** Single source of truth: replaced wholesale by every `state` snapshot from Rust. */
+/** Single source of truth: what a `state` snapshot from Rust changes is replaced (`takeState`). */
 export const app = $state<{ s: State }>({ s: empty });
+/** The two lists that can be long. Always replaced whole, so they need no watching of each entry. */
+class Lists { history = $state.raw<HistoryEntry[]>([]); bookmarks = $state.raw<Bookmark[]>([]); }
+export const lists = new Lists();
+
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>, keys = Object.keys(x);
+  return keys.length === Object.keys(y).length && keys.every((k) => k in y && same(x[k], y[k]));
+}
+
+/** A snapshot from Rust. What is equal keeps its object, so only what shows a change is drawn again. `stale`: not in this snapshot. */
+export function takeState(next: State, stale: string[]) {
+  const s = app.s as unknown as Record<string, unknown>, n = next as unknown as Record<string, unknown>;
+  for (const k of Object.keys(s)) if (!(k in n) && !stale.includes(k)) delete s[k];
+  const old = new Map(app.s.tabs.map((t) => [t.id, t]));
+  next.tabs = next.tabs.map((t) => { const o = old.get(t.id); return o && same(o, t) ? o : t; });
+  for (const k of Object.keys(n)) {
+    if (stale.includes(k)) continue;
+    if (k === "history" || k === "bookmarks") (lists as unknown as Record<string, unknown>)[k] = n[k] ?? [];
+    // Settings always: a control that Rust did not accept goes back to what holds.
+    else if (k === "settings" || !same(s[k], n[k])) s[k] = n[k];
+  }
+}
 
 export const PALETTE = ["#5b8def", "#8b6cf0", "#e0699a", "#e5654f", "#f26b21", "#e8a23a", "#5bb26a", "#2fa8a0", "#8a93a3"];
 
@@ -48,6 +72,8 @@ export const isolatedOf = (t: Tab): Session | undefined => {
 };
 /** Every session of isolated tabs: all but the main one, private tabs, profiles and those made for a DNS server. */
 export const isolatedSessions = (): Session[] => app.s.sessions.filter(isMain).slice(1);
+/** The front page of the website an isolated session belongs to (a host, with its port). */
+export const siteUrl = (site: string) => `${/^(localhost|127\.|\[|[^/]*:\d+$)/.test(site) ? "http" : "https"}://${site}/`;
 /** An icon that did not load (an address kept by an older version) makes room for the globe. */
 const failed = $state<Record<string, true>>({});
 export const iconFails = (e: Event) => { failed[(e.currentTarget as Element).getAttribute("src") ?? ""] = true; };
@@ -64,7 +90,9 @@ export function newTab(url?: string) {
 /** Settings opens as a tab, like a web page. An open Settings tab is focused instead of a second one. */
 export function openSettings(sec?: string) {
   if (sec) ui.settingsSec = sec;
-  const t = visibleTabs(app.s).find((x) => x.url === "about:settings"), a = activeTab(app.s);
+  const a = activeTab(app.s);
+  if (a?.url === "about:settings") return; // in front already: it shows the asked section itself
+  const t = visibleTabs(app.s).find((x) => x.url === "about:settings");
   if (t) send({ cmd: "activate_tab", id: t.id });
   else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url: "about:settings" });
   else send({ cmd: "new_tab", url: "about:settings", mode: "shared" });

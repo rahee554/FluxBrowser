@@ -20,8 +20,9 @@ use windows::Win32::{
 };
 
 /// How long to wait for an instance that has no visible window (starting up or shutting down; shutdown
-/// waits up to 5 s for the WebView2 processes). Generous, because starting anyway puts two on the same data.
-const WAIT: Duration = Duration::from_secs(20);
+/// gives the engine `CLOSE` in main.rs, then puts an update in place). Generous, because starting anyway puts
+/// two on the same data.
+const WAIT: Duration = Duration::from_secs(45);
 
 pub enum Start {
     /// Run. `guarded`: this process holds the mutex until it exits.

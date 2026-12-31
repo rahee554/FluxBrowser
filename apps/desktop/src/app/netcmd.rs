@@ -452,7 +452,7 @@ impl App {
             self.xt.synced.remove(&p);
         }
         if !eff.page_tools {
-            self.ask_pick_end();
+            self.ask_end();
             self.moments_end(false);
             self.points_end(false);
             crate::compare::retain(|_| false);
@@ -461,8 +461,8 @@ impl App {
         if !dev {
             self.net.conds.clear();
         }
-        // Nothing left that could show a capture: none goes on.
-        if !dev || (!eff.interceptor && !eff.network_console_panels) {
+        // Without the network panels the Network domain goes off, so no capture goes on.
+        if !eff.network_console_panels {
             for t in self.net.tabs.values_mut() {
                 t.capture = false;
             }
@@ -494,6 +494,37 @@ impl App {
             }
             self.net_apply(&t, false);
         }
+        self.net_release();
+    }
+
+    /// Let go of what was recorded and nothing can read any more. With the network panels on, all of it stays.
+    fn net_release(&mut self) {
+        let eff = self.b.settings.effective();
+        if eff.network_console_panels {
+            return;
+        }
+        let moments = &self.moments;
+        self.net.tabs.retain(|id, t| {
+            t.release_requests();
+            // Agents and a recording still read the console.
+            if !eff.agent_control && !moments.on(id) {
+                t.release_console();
+            }
+            !t.idle()
+        });
+        self.net.tabs.shrink_to_fit();
+    }
+
+    /// Let go of everything recorded of these tabs, which still exist (the Secret profile is locked). Save points
+    /// are not looked at: none is ever made in that profile (`point_tab`).
+    pub(super) fn tools_forget_tabs(&mut self, ids: &[String]) {
+        for id in ids {
+            self.net_forget_tab(id);
+            self.net.tabs.remove(id);
+        }
+        self.net.tabs.shrink_to_fit();
+        crate::compare::retain(|t| !ids.iter().any(|i| i == t));
+        self.ask_forget_tabs(ids);
     }
 
     /// The global default UA changed: re-send the effective UA to every live tab.
@@ -696,11 +727,16 @@ impl App {
             return self.fetch_paused(&tab, &v);
         }
         let now = now_ms();
+        let network = method.starts_with("Network.");
+        // Kept only while something reads it, and no entry is made for nothing.
+        let capture = self.net.tabs.get(&tab).is_some_and(|t| t.capture);
+        let read = capture
+            || !network && (self.b.settings.effective().agent_control || self.moments.on(&tab));
+        if !read {
+            return;
+        }
         let tn = self.net.tabs.entry(tab).or_default();
-        if method.starts_with("Network.") {
-            if !tn.capture {
-                return;
-            }
+        if network {
             tn.event(&method, &v, now);
         } else {
             tn.console_event(&method, &v, now);

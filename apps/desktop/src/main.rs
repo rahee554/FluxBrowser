@@ -29,6 +29,8 @@ mod procs;
 mod shield;
 mod signin;
 mod single;
+mod site;
+mod split;
 mod store;
 mod ua;
 mod update;
@@ -54,6 +56,8 @@ use tao::{
 pub enum PageMenu {
     Open(String),
     OpenPrivate(String),
+    /// Beside the page.
+    OpenSplit(String),
     /// From an isolated tab: in the main session.
     OpenMain(String),
     Search(String),
@@ -76,6 +80,8 @@ pub fn mark(what: &str) {
 
 /// How long a busy or locked database is retried before giving up.
 const DB_RETRY: Duration = Duration::from_secs(8);
+/// How long the engine may take to close when Flux does. The window is hidden then.
+const CLOSE: Duration = Duration::from_secs(15);
 
 #[derive(Debug, PartialEq)]
 enum DbFault {
@@ -238,6 +244,10 @@ pub enum Ev {
     Crashed(String),
     /// Tab: its site may show notifications.
     Notifies(String, bool),
+    /// Something new arrived in this tab.
+    News(String),
+    /// The page of this tab got the keyboard: in a split the user clicked another tile.
+    PageFocus(String, platform::Press),
     /// The main document of a tab failed to load, or a new navigation cleared that.
     LoadError(String, Option<model::LoadError>),
     /// A navigation began in this tab. What it shows stays until the new document arrives.
@@ -257,6 +267,8 @@ pub enum Ev {
     Shot(String, Option<Vec<u8>>),
     /// Site permissions read from the profiles; `None` = something changed, read them again.
     Permissions(Option<Vec<permissions::Item>>),
+    /// Stored answers of a site that is being cleared.
+    ForgetAnswers(Vec<permissions::Item>),
     /// Tab, address, and the size when it asked for a window of its own.
     NewWindow(String, String, Option<Ask>),
     /// A password was checked, or made into a hash (app/profilecmd.rs).
@@ -549,6 +561,14 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
     // Browser arguments are environment-wide: set before the first WebView exists.
     shield::init_args(&browser.settings.privacy);
+    webviews::SHARE_PROCESS.store(
+        browser.settings.memory_saver.share_process,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    webviews::KEEP_PAGE.store(
+        browser.settings.memory_saver.keep_page,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     // Beside the building of the window; finished before the first WebView (below).
     let dns = {
         let (dir, server) = (data_dir.clone(), browser.settings.dns_server.clone());
@@ -685,17 +705,22 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 if a.quit {
                     let t = Instant::now();
                     single::unmark_window(&root, hwnd);
+                    // On a busy computer the engine answers late, or never. This thread waits for it at every step.
+                    let limit = procs::limit_engine(CLOSE);
                     a.shutdown();
+                    let closed = t.elapsed();
                     // Close every WebView and wait for the WebView2 browser process(es) to exit, so a quick
                     // relaunch does not attach to a half-dead browser holding the user-data-dir.
                     let pids = a.browser_pids();
                     let (update, relaunch) = (a.update.pending(), a.update.relaunch);
                     let seal = a.last_seal();
                     drop(app.take());
-                    // On a busy computer that takes more than five seconds. A new Flux waits longer than this (single.rs).
-                    let left = platform::wait_exit(&pids, Duration::from_secs(10));
+                    // A little longer than the limit: told to end, they need a moment. A new Flux waits longer (single.rs).
+                    let rest = (CLOSE + Duration::from_secs(3)).saturating_sub(t.elapsed());
+                    let left = platform::wait_exit(&pids, rest);
+                    drop(limit);
                     tracing::info!(
-                        "shutdown took {:?} ({left} browser process(es) still alive)",
+                        "shutdown took {:?}, pages closed after {closed:?} ({left} browser process(es) still alive)",
                         t.elapsed()
                     );
                     if left > 0 {

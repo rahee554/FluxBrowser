@@ -1,5 +1,6 @@
 import { send } from "./ipc.svelte";
 import { activeTab, app, isChromePage } from "./store.svelte";
+import { look } from "./edition";
 import type { Tab } from "./types";
 
 // What the hover card of a tab shows. Small pictures of pages the user has looked at, in memory only.
@@ -9,8 +10,11 @@ export const mem = $state<Record<string, { mb: number; tabs: number }>>({});
 export const shotOf = (t: Tab) => (t.locked ? undefined : shots[t.id]?.url === t.url ? shots[t.id].src : t.thumb);
 
 let at = 0, of = "";
+/** Neither the hover card nor Ctrl+Tab shows pictures: none are made or kept. */
+const unused = () => !look().tab_preview && look().tab_switch === "off";
 /** Take a new picture of the page in front, but not of the same one over and over. */
 export function askShot() {
+  if (unused()) { for (const k in shots) delete shots[k]; return; }
   const t = activeTab(app.s);
   if (!t || isChromePage(t.url) || t.state !== "active" || t.error || document.hidden || (of === t.id + t.url && Date.now() - at < 1500)) return;
   at = Date.now(); of = t.id + t.url;

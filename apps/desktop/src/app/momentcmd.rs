@@ -171,6 +171,17 @@ impl App {
         if r.net {
             self.net_capture(tab, false);
         }
+        // Recording switched these on. Agents and a capture still need them; else nobody reads what they say.
+        let agents = self.b.settings.effective().agent_control;
+        let capture = self.net.tabs.get(tab).is_some_and(|t| t.capture);
+        if !agents && !capture {
+            for m in ["Runtime.disable", "Log.disable", "Page.disable"] {
+                self.cdp0(tab, m, json!({}));
+            }
+            if let Some(t) = self.net.tabs.get_mut(tab) {
+                t.release_console();
+            }
+        }
         let t = tab.to_string();
         self.world(tab, WORLD, move |app, r| {
             if let Ok(ctx) = r {

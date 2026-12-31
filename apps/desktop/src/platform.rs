@@ -53,6 +53,9 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (k @ 0x31..=0x39, true, false, false) => TABS[(k - 0x31) as usize], // Ctrl+1..9
         (k @ 0x61..=0x69, true, false, false) => TABS[(k - 0x61) as usize], // the same on the number pad
         (0x4E, true, true, false) => "new_temp",                            // Ctrl+Shift+N
+        (0x4E, false, true, true) => "split",                               // Alt+Shift+N
+        (0x27, false, true, true) => "tile_next",                           // Alt+Shift+Right
+        (0x25, false, true, true) => "tile_prev",                           // Alt+Shift+Left
         (0x55, true, true, false) => "profiles",                            // Ctrl+Shift+U
         (0x4C, true, true, false) => "lock_profile",                        // Ctrl+Shift+L
         (0x53, true, true, false) => "new_same",                            // Ctrl+Shift+S
@@ -103,6 +106,54 @@ pub fn map_shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'sta
         (0x4D, true, true, false) => "device_mode", // Ctrl+Shift+M
         _ => return None,
     })
+}
+
+/// What the user did to give a page the keyboard, seen from inside its focus event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Mouse,
+    /// A finger or a pen: neither has a button, but something was just done and it was no key.
+    Touch,
+    /// Nothing: a script or the engine did it.
+    None,
+}
+
+fn press() -> Press {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // Now, or since somebody asked last.
+    // SAFETY: takes a number and only reads the state of that key.
+    let hit = |k: i32| unsafe { GetAsyncKeyState(k) } as u16 & 0x8001 != 0;
+    if [1, 2, 4].into_iter().any(hit) {
+        Press::Mouse
+    } else if idle_time().as_millis() < 300 && !(8..=254).any(hit) {
+        Press::Touch
+    } else {
+        Press::None
+    }
+}
+
+/// Where the pointer is in the window `hwnd` (physical px).
+pub fn pointer(hwnd: isize) -> Option<(f64, f64)> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::{Graphics::Gdi::ScreenToClient, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT::default();
+    // SAFETY: `p` is a live out-param; a window handle that is no longer valid makes the second call fail.
+    unsafe {
+        GetCursorPos(&mut p).ok()?;
+        ScreenToClient(HWND(hwnd as *mut _), &mut p).ok().ok()?;
+    }
+    Some((p.x.into(), p.y.into()))
+}
+
+/// The page of this tab is the answer to a form: loading it again would send the form again.
+pub fn by_form(tab: &str) -> bool {
+    BY_FORM.with_borrow(|f| f.contains(tab))
+}
+
+thread_local! {
+    static BY_FORM: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::default();
+    /// The chrome had the keyboard last, not a page (UI thread only).
+    pub static CHROME_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the user works in the window `hwnd`, in a page of it too.
@@ -259,6 +310,12 @@ pub fn hook_page(
     // are made on the UI thread that created the WebView2 controller.
     unsafe {
         hook_keys(&controller, proxy.clone(), false)?;
+        let (p, t) = (proxy.clone(), tab.clone());
+        let got = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            let _ = p.send_event(Ev::PageFocus(t.clone(), press()));
+            Ok(())
+        }));
+        controller.add_GotFocus(&got, &mut token)?;
         // Id of the navigation that began last. Rc: all handlers run on this thread.
         let latest = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let broken = std::rc::Rc::new(std::cell::Cell::new(0u64));
@@ -588,6 +645,16 @@ fn hook_loads(
                     {
                         tracing::warn!("user agent not set: {e}");
                     }
+                    // Only a form that is sent has a body, and with it a type.
+                    let sent = args.RequestHeaders().and_then(|h| {
+                        let mut has = windows_core::BOOL(0);
+                        h.Contains(windows::core::w!("Content-Type"), &mut has)?;
+                        Ok(has.as_bool())
+                    });
+                    BY_FORM.with_borrow_mut(|f| match sent {
+                        Ok(true) => f.insert(t1.clone()),
+                        _ => f.remove(&t1),
+                    });
                     l1.set(id);
                     // The user expects the spinner now. The end of the load comes from below, which knows whether it
                     // still is the current one.
@@ -1156,8 +1223,17 @@ fn page_menu(
                     add(n, "Open link in new tab (Main)", main)?;
                     n += 1;
                 }
-                add(n, "Open link in private tab", PageMenu::OpenPrivate(url))?;
-                line(n + 1)?;
+                add(
+                    n,
+                    "Open link in split view",
+                    PageMenu::OpenSplit(url.clone()),
+                )?;
+                add(
+                    n + 1,
+                    "Open link in private tab",
+                    PageMenu::OpenPrivate(url),
+                )?;
+                line(n + 2)?;
             }
         }
         let selected = flag(|b| target.HasSelection(b));
@@ -1386,6 +1462,11 @@ pub fn hook_chrome(view: &WebView, proxy: EventLoopProxy<Ev>) -> windows_core::R
         let st: ICoreWebView2Settings3 = wv.Settings()?.cast()?;
         st.SetAreBrowserAcceleratorKeysEnabled(false)?;
         hook_keys(&view.controller(), proxy.clone(), true)?;
+        let got = FocusChangedEventHandler::create(Box::new(|_, _| {
+            CHROME_KEYS.set(true);
+            Ok(())
+        }));
+        view.controller().add_GotFocus(&got, &mut 0i64)?;
         if let Err(e) = hook_chrome_menu(&wv) {
             tracing::warn!("chrome context menu hook failed: {e}");
         }
@@ -1448,7 +1529,7 @@ pub fn set_memory_low(view: &WebView, low: bool) {
     }
 }
 
-/// ICoreWebView2_3::TrySuspend (needs a hidden view). Page state is kept.
+/// ICoreWebView2_3::TrySuspend (needs a hidden view). Page state is kept. Any script Flux runs in the page ends the pause.
 pub fn try_suspend(view: &WebView) {
     // SAFETY: Checked QueryInterface to ICoreWebView2_3 (`if let Ok`). `h` is an owned handler passed by
     // reference; COM keeps its own reference until the async completion. Runs on the UI thread.
@@ -1826,6 +1907,29 @@ pub fn cache_now(root: Option<&std::path::Path>) -> Option<f64> {
     root.map(crate::perf::cache_size_mb)
 }
 
+/// Out of sight at once, also while the engine does not answer. Hiding a window is not enough for that: the pages in it
+/// belong to the engine, and Windows waits for them.
+pub fn vanish(hwnd: isize) {
+    use windows::core::BOOL;
+    use windows::Win32::Graphics::Dwm::DWMWA_CLOAK;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    use windows::Win32::UI::WindowsAndMessaging::DisableProcessWindowsGhosting;
+    let (hwnd, on) = (HWND(hwnd as *mut _), BOOL(1));
+    // SAFETY: `hwnd` is the main window of this process, on its own thread. `on` outlives the call, which gets its exact
+    // size and only reads it. The taskbar object is owned here, and COM runs on this thread since the first WebView.
+    unsafe {
+        let size = std::mem::size_of::<BOOL>() as u32;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), size);
+        // Or Windows would show a picture of it with "not responding".
+        DisableProcessWindowsGhosting();
+        let bar = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER);
+        if let Ok(bar) = bar {
+            let _ = bar.HrInit().and_then(|_| bar.DeleteTab(hwnd));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::map_shortcut as m;
@@ -1901,6 +2005,7 @@ mod tests {
         is(c(0x09), "flip_next");
         is(cs(0x09), "flip_prev");
         is(cs(0x55), "profiles");
+        is(m(0x4E, false, true, true), "split");
         is(c(0x22), "next_tab");
         is(c(0x21), "prev_tab");
         is(c(0x31), "tab_1");

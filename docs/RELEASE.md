@@ -59,6 +59,24 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.3.0 (2026-12-31)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).
+- In the running app (test copy): split view, message dots on Main and the secret profile (also behind the lock and after the PIN), two tabs dragged
+  to Main and one back, unloading after an hour, extensions on demand with Bitwarden in six isolated sessions, the debugging port for one run,
+  clearing one site, "Restart now" on a busy computer.
+- Which profile pictures are in the toolbar: each of the three rules, behind the lock too, from the menu, from Settings and while a tab is dragged.
+- The last checks found two mistakes in the message dots, both fixed: with the Flux window in front a tab in the background got none, and a site allowed to
+  notify while its page was open was not known as one that brings messages until it loaded again. Earlier runs had passed because the test window was behind
+  another one: test with the window in front too.
+- `unpacked_extension_lifecycle` failed in about half its runs: a page that loaded again right after an extension had started in its session came up
+  without it, because the engine brings the scripts a little later. Flux waits 500 ms now (`SCRIPTS_IN`); then 8 of 8 passed.
+- Back from memory: 11 of 15 visits on real sites, 11 ms against 636 ms to the first paint ([PERFORMANCE.md](PERFORMANCE.md)).
+- Known: a reload by hand sends a form again without asking (not new). Clearing one site was checked with two
+  sessions on one website in the running app (one signed out, the other still signed in), but no test in the repository does this yet.
+- Not done: a click with a real mouse into another page of a split (its rule changed late), "Open link in split view" in the menu of a link, real messages
+  from WhatsApp or Snapchat, a whole sign-in with a Google account, installing on a clean computer.
+
 ## Checks for 0.2.9 (2026-12-31)
 
 - Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).

@@ -25,7 +25,7 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_core::Interface;
@@ -310,6 +310,47 @@ pub fn end_left(root: &std::path::Path, patience: Duration) {
             let _ = CloseHandle(h);
         }
     }
+}
+
+/// While Flux closes: the engine gets `after`, then its processes are ended, so that no call waits for them for ever.
+/// Dropping the answer calls it off.
+pub fn limit_engine(after: Duration) -> mpsc::Sender<()> {
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(after) != Err(mpsc::RecvTimeoutError::Timeout) {
+            return;
+        }
+        let n = end_engine();
+        tracing::warn!("the engine did not close in time: {n} process(es) told to end");
+    });
+    tx
+}
+
+/// End every engine process below this one.
+fn end_engine() -> usize {
+    let names = names();
+    // SAFETY: a pseudo handle of this process, which needs no closing.
+    let own = born(unsafe { GetCurrentProcess() });
+    let ours = |pid: &u32| {
+        names
+            .get(pid)
+            .is_some_and(|n| n.eq_ignore_ascii_case("msedgewebview2.exe"))
+    };
+    let end = |pid: u32| {
+        // SAFETY: the handle is owned here and closed once. It keeps naming the same process, and that one is only
+        // ended if it began after Flux: an older one is a child of a program that had our id before.
+        unsafe {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
+            let Ok(h) = OpenProcess(access, false, pid) else {
+                return false; // it has ended
+            };
+            let r = born(h) >= own && TerminateProcess(h, 1).is_ok();
+            let _ = CloseHandle(h);
+            r
+        }
+    };
+    let tree = tree_pids();
+    tree.into_iter().filter(ours).filter(|&p| end(p)).count()
 }
 
 fn cpu_100ns(h: windows::Win32::Foundation::HANDLE) -> Option<u64> {

@@ -264,6 +264,10 @@ impl App {
                 self.wake_one(id);
             }
         }
+        let secret = |id: &String| self.b.tab(id).is_some_and(|t| self.b.is_secret_tab(t));
+        if minutes == Some(0) && ids.iter().any(secret) {
+            self.toast("info", "This tab also keeps running while the profile is locked. Until it closes, the profile's files are not encrypted on this computer.");
+        }
         let map: HashMap<&str, u32> = self
             .b
             .tabs

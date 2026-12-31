@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, activeTab, iconFails, newTab, hostOf, siteIcon } from "./store.svelte";
+  import { app, activeTab, iconFails, newTab, hostOf, lists, siteIcon } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import { ui, menuAt, openMenu } from "./ui.svelte";
   import { hint } from "./shortcuts";
@@ -7,7 +7,7 @@
   import Icon from "./Icon.svelte";
 
   // Click opens in this tab; middle-click or Ctrl+click opens a new tab. Entries that do not fit go into the "more" menu.
-  const marks = $derived(app.s.bookmarks ?? []);
+  const marks = $derived(lists.bookmarks);
   const tab = $derived(activeTab(app.s));
   const shown = $derived(marks.length > 0 && app.s.settings.show_bookmarks_bar !== false);
   let row: HTMLElement | undefined = $state();

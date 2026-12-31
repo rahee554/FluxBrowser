@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, activeTab, newTab, hostOf } from "./store.svelte";
+  import { app, activeTab, newTab, hostOf, lists } from "./store.svelte";
   import { cutout, leaveRow, modal, send } from "./ipc.svelte";
   import { ui, openMenu } from "./ui.svelte";
   import Icon from "./Icon.svelte";
@@ -14,7 +14,7 @@
   interface Row { id: string; url: string; title: string; at?: number; icon?: string | null }
   const rows = $derived.by((): Row[] => {
     const n = q.trim().toLowerCase();
-    const all: Row[] = isB ? (app.s.bookmarks ?? []).map((b) => ({ id: b.id, url: b.url, title: b.title, icon: b.favicon })) : (app.s.history ?? []);
+    const all: Row[] = isB ? lists.bookmarks.map((b) => ({ id: b.id, url: b.url, title: b.title, icon: b.favicon })) : lists.history;
     return n ? all.filter((h) => h.title.toLowerCase().includes(n) || h.url.toLowerCase().includes(n)) : all;
   });
   const day = (at: number) => {
@@ -33,7 +33,9 @@
     openMenu([
       { label: "Open in new tab", icon: "plus", run: () => { newTab(r.url); close(); } },
       { label: "Open in private tab", icon: "private", run: () => { send({ cmd: "new_tab", url: r.url, mode: "temporary" }); close(); } },
-      ...(isB ? [{ sep: true }, { label: "Remove bookmark", icon: "trash", run: () => send({ cmd: "remove_bookmark", id: r.id }) }] : []),
+      ...(isB ? [{ sep: true }, { label: "Remove bookmark", icon: "trash", run: () => send({ cmd: "remove_bookmark", id: r.id }) }] : [{ sep: true },
+        { label: "Remove from history", icon: "trash", run: () => send({ cmd: "history_remove", id: r.id }) },
+        { label: `Remove everything from ${hostOf(r.url).replace(/^www\./, "")}`, icon: "trash", danger: true, run: () => send({ cmd: "history_remove_site", url: r.url }) }]),
     ], e.clientX, e.clientY);
   }
   function tabKey(e: KeyboardEvent) {

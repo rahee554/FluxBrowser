@@ -165,6 +165,29 @@ impl TabNet {
         self.dirty.clear();
         self.marks.clear();
         self.shield_marks.clear();
+        self.extra_req.clear();
+        self.extra_res.clear();
+    }
+
+    /// Nothing reads the requests any more: they go, and so does the room they took.
+    pub fn release_requests(&mut self) {
+        self.recs = Default::default();
+        self.dirty = Default::default();
+        self.marks = Default::default();
+        self.shield_marks = Default::default();
+        self.extra_req = Default::default();
+        self.extra_res = Default::default();
+    }
+
+    /// The same for the console lines.
+    pub fn release_console(&mut self) {
+        self.console = Default::default();
+        self.console_out = Default::default();
+    }
+
+    /// Nothing recorded and not recording: the tab needs no entry.
+    pub fn idle(&self) -> bool {
+        !self.capture && self.recs.is_empty() && self.console.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -1194,6 +1217,25 @@ pub fn emulation_steps(e: Option<&crate::model::Emulation>, fresh: bool) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_data_takes_no_room() {
+        let mut t = TabNet::default();
+        t.event(
+            "Network.requestWillBeSent",
+            &will("1", "https://a.test/", 1.0),
+            0,
+        );
+        t.console_event(
+            "Log.entryAdded",
+            &json!({"entry": {"level": "info", "text": "x"}}),
+            0,
+        );
+        t.release_requests();
+        assert!(t.len() == 0 && t.recs.capacity() == 0 && !t.console.is_empty() && !t.idle());
+        t.release_console();
+        assert!(t.console.capacity() == 0 && t.console_out.capacity() == 0 && t.idle());
+    }
 
     fn will(id: &str, url: &str, ts: f64) -> Value {
         json!({"requestId": id, "timestamp": ts, "wallTime": 1_700_000_000.5, "type": "XHR",

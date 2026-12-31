@@ -24,14 +24,20 @@ A profile is a session with a workspace of its own (`Session.space`). Status: se
 - Main is the profile of the tabs that have none. It has a colour (orange by default, `Settings.interface.main_color`)
   and a picture (`main_avatar`).
 - Create and edit in Manage profiles, a window over the page. Developer Mode is not needed.
-- A tab of a profile can be shown among the Main tabs (`tabs_to_main`). It keeps its own sign-ins there.
+- A tab of a profile can be shown among the Main tabs (`tabs_to_main`). It keeps its own sign-ins there. Drag one tab, or several
+  (Ctrl or Shift+click), onto the Main picture ("Move 2 tabs to Main"), and back onto their profile. The right-click row
+  "Bring to the main tabs (N)" stays.
+- Message dots: a tab that got something new (`Tab.news`) shows a dot; the profile picture shows a red dot while any of its tabs has
+  news. The dot is cleared when the tab is shown, or when a messaging title says none are left. Off in a profile whose rule is Off.
+  Details: [UI_DESIGN](UI_DESIGN.md#profiles-messages-and-icon-only-tabs-02-unreleased).
 - **Secret profile:** at most one. It has a PIN or password of 4 to 128 characters and starts locked after every start.
   It locks by hand or after `lock_after_min` minutes.
 - While it is locked its tabs show "Locked tab", with no address, title or icon. Commands that name one are refused
   (exceptions in [IPC](IPC.md#profiles-od-028-od-030-behaviour-docssession_managementmd)). Its tabs never enter history,
   closed tabs or bookmarks. Agents, the automation API and the MCP server do not see it.
-- `notify_locked` sets whether its pages notify while it is locked. Its folder is sealed only when Flux closes, because
-  the pages stay loaded (see the limits below).
+- `notify_locked` sets whether its pages notify while it is locked. Its folder is sealed while it is locked, except while a
+  tab that stays running after the lock ("Stay active", or a messaging tab with `notify_locked`) runs. Then its files are not
+  encrypted: [SECURITY](SECURITY.md#encryption-at-rest-od-030), [MEMORY](MEMORY.md#behind-the-secret-profiles-lock).
 - A forgotten PIN cannot be reset. The profile can only be deleted.
 - Encryption of the profile folder: [SECURITY](SECURITY.md#encryption-at-rest-od-030).
 

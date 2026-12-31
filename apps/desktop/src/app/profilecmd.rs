@@ -228,6 +228,8 @@ fn behind_lock(b: &Browser, cmd: &Cmd) -> bool {
             | Cmd::DeleteSession { .. }
             // Refused further on, with an answer the open dialog waits for.
             | Cmd::ProfileUpdate { .. }
+            // Only what the toolbar shows.
+            | Cmd::ProfileIcon { .. }
             | Cmd::TabsToMain { main: false, .. }
     ) {
         return false;
@@ -312,6 +314,7 @@ impl App {
                     ua_fixed,
                     notify,
                     avatar,
+                    icon: None,
                     secret: secret.as_ref().map(|s| SecretSpace {
                         notify_locked: s.notify_locked,
                         lock_after_min: s.lock_after_min,
@@ -363,6 +366,12 @@ impl App {
                     self.sessions_net_changed(old);
                 }
                 self.profile_result(r);
+            }
+            Cmd::ProfileIcon { id, show } => {
+                if let Err(e) = self.b.set_profile_icon(id.as_deref(), show) {
+                    self.toast("error", &e);
+                }
+                self.finish();
             }
             Cmd::ProfileSwitch { id } => {
                 let r = self.b.switch_profile(id.as_deref(), now);
@@ -543,6 +552,7 @@ impl App {
                 open_texts(&mut self.b, &key);
                 self.login_secret_opened(key);
                 self.b.unlock_secret(now);
+                self.perf.woke = false; // its messaging tabs load now, so that they can go on behind the next lock
                 self.lock.used = Some(Instant::now());
                 for id in std::mem::take(&mut self.lock.muted) {
                     if let Some(v) = self.views.get(&id) {
@@ -576,9 +586,17 @@ impl App {
             .filter(|t| self.b.is_secret_tab(t))
             .map(|t| t.id.clone())
             .collect();
-        if !self.b.lock_secret(now_ms()) {
+        // Everything stops, but for tabs with "Stay active" and, if the user wants that, those that bring messages.
+        let notify = self.b.secret().and_then(Session::secret);
+        let notify = notify.is_some_and(|s| s.notify_locked);
+        let stays = |id: &&String| {
+            self.b.tab(id).is_some_and(|t| t.keep_awake) || (notify && self.brings_messages(id))
+        };
+        let stay: Vec<String> = ids.iter().filter(stays).cloned().collect();
+        if !self.b.lock_secret_but(now_ms(), &stay) {
             return;
         }
+        self.rest_behind_lock(&stay);
         tracing::info!("secret profile locked");
         // A tab of it among the main tabs stays in front and asks for the PIN: that is where typing goes.
         let front = self.b.active_tab_id.as_deref();
@@ -596,6 +614,7 @@ impl App {
                 self.lock.muted.insert(id.clone());
             }
         }
+        self.tools_forget_tabs(&ids);
         self.find.take_if(|f| ids.contains(&f.0));
         let profile = self.b.secret().map(|s| s.profile.clone());
         self.perm_views.retain(|v| Some(&v.0) != profile.as_ref());
@@ -768,9 +787,23 @@ impl App {
         let mut st = self.b.state(Metrics::default());
         st.tabs
             .retain(|t| t.workspace_id != crate::browser::AGENT_SPACE);
+        // Ids only, but whoever reads them would know that there was a private tab.
+        let b = &self.b;
+        st.splits.retain_mut(|s| saved_split(b, s));
         self.lock.sealer.state(&self.b, &mut st);
         st
     }
+}
+
+/// The split as it is saved: without its private tabs. None of it with the secret profile, or with less than two left.
+fn saved_split(b: &Browser, s: &mut crate::split::Split) -> bool {
+    let tabs: Vec<String> = s.tabs().into_iter().map(String::from).collect();
+    let secret = |t: &String| b.tab(t).is_some_and(|t| b.is_secret_tab(t));
+    let private = |t: &String| {
+        let session = b.tab(t).and_then(|t| b.session(&t.session_id));
+        session.is_none_or(|s| s.temporary)
+    };
+    !tabs.iter().any(secret) && tabs.iter().filter(|t| private(t)).all(|t| s.take_out(t))
 }
 
 /// What a thread of the vault has to say.
@@ -936,6 +969,31 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_in_the_toolbar_can_be_chosen_behind_the_lock() {
+        let mut b = Browser::default();
+        let mut space = ProfileSpace::unreadable();
+        space.secret = ProfileSpace::unreadable().secret;
+        let id = b.create_profile("S", None, None, space, 1).unwrap();
+        b.lock_secret(2);
+        let cmd = |id: &str| Cmd::ProfileIcon {
+            id: Some(id.into()),
+            show: "news".into(),
+        };
+        assert!(!behind_lock(&b, &cmd(&id)));
+        b.set_profile_icon(Some(&id), "news".into()).unwrap();
+        b.set_profile_icon(None, "never".into()).unwrap();
+        assert!(b.set_profile_icon(Some(&id), "x".into()).is_err());
+        assert!(b.set_profile_icon(Some("none"), "news".into()).is_err());
+        let icon = |b: &Browser| b.session(&id).unwrap().space.clone().unwrap().icon;
+        assert_eq!(icon(&b).as_deref(), Some("news"));
+        assert_eq!(b.settings.interface.main_icon.as_deref(), Some("never"));
+        assert!(b.secret_locked());
+        // A profile saved by an earlier version has no choice yet.
+        let old: ProfileSpace = serde_json::from_str(r#"{"workspace_id":"w"}"#).unwrap();
+        assert_eq!(old.icon, None);
+    }
+
+    #[test]
     fn a_refused_change_of_a_profile_changes_nothing() {
         let mut b = Browser::default();
         let mut space = ProfileSpace::unreadable();
@@ -1033,6 +1091,27 @@ mod tests {
         let mut st = b.state(Metrics::default());
         Sealer::default().state(&b, &mut st);
         assert!(!serde_json::to_string(&st.tabs).unwrap().contains("example"));
+    }
+
+    #[test]
+    fn a_saved_split_leaves_private_tabs_out() {
+        use crate::{model::SessionMode, split::Layout};
+        let mut b = Browser::default();
+        let mut open = |m| {
+            b.new_tab(Some("https://a.example"), m, None, None, 1)
+                .unwrap()
+        };
+        let (x, y) = (open(None), open(None));
+        let private = open(Some(SessionMode::Temporary));
+        b.split_make(&[x.clone(), private.clone(), y.clone()], Layout::Columns, 2)
+            .unwrap();
+        let mut s = b.splits[0].clone();
+        assert!(saved_split(&b, &mut s));
+        assert_eq!(s.tabs(), [&x, &y]);
+        assert!(s.valid());
+        b.split_make(&[x, private], Layout::Columns, 3).unwrap();
+        let mut s = b.splits.last().unwrap().clone();
+        assert!(!saved_split(&b, &mut s), "one tab is no split");
     }
 
     #[test]

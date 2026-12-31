@@ -1,7 +1,7 @@
 ; Flux Browser per-user installer. Build: scripts/build-release.ps1 (passes /DAppVersion and /DStageDir).
 ; Flux runs it silently to update itself (apps/desktop/src/update.rs) with /WAITPID=<process> and /RELAUNCH=1.
 #ifndef AppVersion
-  #define AppVersion "0.2.9"
+  #define AppVersion "0.3.0"
 #endif
 #define AppTitle "Flux Browser"
 ; Never change AppGuid: upgrades find the installed copy by it.

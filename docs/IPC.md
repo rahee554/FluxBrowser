@@ -64,6 +64,17 @@ type Cmd =
   | { cmd: "toggle_bookmark"; id: string }          // tab id: bookmark its page, or remove it
   | { cmd: "remove_bookmark"; id: string }          // bookmark id
   | { cmd: "clear_history"; range: "last_hour" | "last_day" | "all" }
+  | { cmd: "history_remove"; id: string }
+  | { cmd: "history_remove_site"; url: string }        // every visit of the website of this address, closed tabs too
+  | { cmd: "split_make"; ids: string[]; layout: "columns" | "rows" | "main" | "main_right" | "top" | "grid" } // SplitLayout. 2 to 6 tabs side by side (OD-037); each leaves the split it was in. One workspace; the secret profile only among itself. All split_*: never from agents
+  | { cmd: "split_add"; tab: string; at: string; side: "left" | "right" | "top" | "bottom" } // `tab` beside `at`; both in one split = the tile moves there
+  | { cmd: "split_swap"; tab: string; at: string }     // `tab` takes the place of `at`, which stays open; in one split the two change places
+  | { cmd: "split_pick"; layout: SplitLayout; count: number } // a ready arrangement with 2 to 6 places for the tab in front: the tabs of its split, then those used last, then new ones
+  | { cmd: "split_take_out"; tab: string }             // the tab stays open; with one left the split ends
+  | { cmd: "split_end"; id: string }
+  | { cmd: "split_share"; id: string; path: number[]; at: number; by: number | null } // edge after part `at` of the row or column at `path`, by a share of its length; null = all equal
+  | { cmd: "split_layout"; id: string; layout: SplitLayout }
+  | { cmd: "site_clear"; id: string; history: boolean; data: boolean; answers: boolean } // the website of this tab (OD-044). data: cookies and storage in the session of the tab only, then its open pages load again. answers: permissions, zoom, blocker exceptions (all sessions). Never from agents
   | { cmd: "move_tab"; id: string; index: number; group_id?: string | null }
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
@@ -148,6 +159,7 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
   net_held?: number | null;      // interceptor on: how many requests wait; null = off
   shield_blocked: number; emulation?: Emulation | null;
   keep_awake: boolean;
+  news?: boolean;                // something new arrived since the user last looked (a page notification, or "(3) WhatsApp" in the title of a messaging tab). Live, never saved; off while the rule of the profile is Off. Cleared when the tab is shown. Locked tabs: only with notify_locked (`lock_secret_but`, browser.rs)
   sleep_after?: number | null;   // minutes in the background until it sleeps; null = as the memory saver says
   thumb?: string | null;         // data URL, idle tabs only, never saved
   audible: boolean; muted: boolean;
@@ -186,12 +198,12 @@ interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "d
   shields: object; privacy: object;     // see "Shields and privacy"
   cache: { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean };
   memory_saver: { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
-    ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean }; } // docs/MEMORY.md
+    ram_cap_mb: number | null; unload_min: number /* minutes until a paused tab is unloaded in "balanced" and "max"; 0 = never */; never_freeze: string[]; messengers: boolean; share_process: boolean /* tabs of one site and session share a process; needs a restart */; keep_page: boolean /* Back and Forward from memory, one page kept per tab (OD-043); read at start, needs a restart */ }; } // docs/MEMORY.md
 interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy";
   tab_width: number;            // 120-360 px, default 240
   motion: "full" | "always" | "less"; // full = as Windows says
   tab_preview: boolean; // picture card on tab hover
-  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session")[];
+  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session" | "split" | "profiles")[]; // "profiles": Main and each profile side by side, red dot for new messages; hidden = only the profile in front (model.rs HIDEABLE)
   pinned: PinnedTool[]; } // developer tools with a button in the main bar; none by default. Settings key is `interface.pinned` (model.rs PINNABLE)
 type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
 interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: boolean; dock: boolean;
@@ -202,7 +214,8 @@ interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: bo
   api_client: boolean;             // Requests of your own to an API (the API panel; OD-034)
   json_view: boolean;              // A page that is only JSON is shown as a tree (OD-034)
   agent_control: boolean;          // Settings > Developer > AI Agent Control (docs/MCP.md)
-  debug_port: boolean; }           // Debugging port for outside Playwright scripts, off by default (OD-022); applies after a restart
+  debug_port: boolean;             // Debugging port for outside Playwright scripts, off by default (OD-022): opens at the next start, for that run
+  debug_port_keep: boolean; }      // open it at every start (OD-047)
 interface State { workspaces: Workspace[]; active_workspace_id: string;
   groups: Group[];          // ordered
   tabs: Tab[];              // ordered (strip order), all workspaces
@@ -341,15 +354,17 @@ are refused over the automation API. While the secret profile is locked, Rust se
 (`Tab.locked`), and refuses every command that names one, except `activate_tab`, `close_tabs`, `move_tab`, `pin_tabs`, `icon_tabs`, `delete_session`, and `tabs_to_main` with `main: false`.
 
 ```ts
-type ProfileSpace = { workspace_id: string; ua_fixed: boolean; notify: boolean; avatar?: string | null; secret: SecretSpace | null };
+type ProfileSpace = { workspace_id: string; ua_fixed: boolean; notify: boolean; avatar?: string | null; icon?: IconRule | null; secret: SecretSpace | null };
+type IconRule = "always" | "news" | "never"; // the picture in the toolbar: always, only while something new waits, never. The profile in front keeps its picture. None = always (with more than four pictures: "news", but Main and the secret one always)
 type SecretSpace = { notify_locked: boolean; lock_after_min: number; disabled: boolean; locked: boolean };
 type ProfileCmd =
   | { cmd: "profile_create"; name: string; color: string | null; user_agent: string | null; ua_fixed: boolean; notify: boolean;
       avatar: string | null; secret?: { password: string; notify_locked: boolean; lock_after_min: number } }
   | { cmd: "profile_update"; id: string; name?: string; color?: string; user_agent?: string | null; ua_fixed?: boolean;
       notify?: boolean; notify_locked?: boolean; lock_after_min?: number; avatar?: string }  // avatar "" = the first letter
+  | { cmd: "profile_icon"; id: string | null; show: IconRule } // null = the main tabs (`Settings.interface.main_icon`). Works on the locked secret profile too: it only changes what the toolbar shows. No answer
   | { cmd: "profile_switch"; id: string | null }          // null = the main tabs
-  | { cmd: "tabs_to_main"; ids: string[]; main: boolean } // show tabs of a profile among the main ones, or send them back
+  | { cmd: "tabs_to_main"; ids: string[]; main: boolean } // show tabs of a profile among the main ones, or send them back. The UI drags one or several tabs (Ctrl/Shift+click) onto the Main picture or back onto their profile; same command
   | { cmd: "profile_lock" }
   | { cmd: "profile_unlock"; password: string; open: boolean } // open = go to its tabs
   | { cmd: "profile_disable"; password: string }
@@ -358,7 +373,7 @@ type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null };
 // unlock: ok = the PIN was right. Its files are decrypted after that; if this fails, a toast says so and it is locked again.
 ```
 
-`Settings.interface` has `main_color` (`#rrggbb`) and `main_avatar` for the main tabs, `toast_place` (`top_left`, `top`,
+`Settings.interface` has `main_color` (`#rrggbb`), `main_avatar` and `main_icon` (`IconRule`, set by `profile_icon` only) for the main tabs, `toast_place` (`top_left`, `top`,
 `top_right`, `bottom_left`, `bottom`, `bottom_right`), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `recent`, `order`, `off`). `Settings.accent == "default"`
 means the colour of the profile in front.
 
@@ -513,6 +528,7 @@ or list ids are rejected. Changing the enabled lists triggers a background rebui
 ```ts
 // State.extensions: ExtInfo[]   { id, name, version, description, mv, source: "store"|"file"|"unpacked", icon (data: URI|null),
 //                                 has_popup, has_click (button without a popup whose click reaches the extension), has_options, enabled, pinned, off_sessions: session_id[],
+//                                 isolated: "needed"|"always"|"click" (when it runs in isolated sessions, OD-047), wakes: "everywhere"|"logins"|"sites"|"click" (what starts it there by itself), waiting: session_id[] (isolated sessions where it has not started),
 //                                 compat: "full"|"partial"|"limited", reasons: string[], native_messaging }
 // State.ext_prompt: ExtPrompt | null  review of a package waiting for confirmation
 //                                 { key, name, version, source, update, icon, permissions, hosts, compat, reasons, native_messaging }
@@ -524,6 +540,7 @@ type ExtCmd =
   | { cmd: "ext_confirm"; key: string; accept: boolean }     // answer to ext_prompt (field is `key`: `token` is the automation auth)
   | { cmd: "ext_set_enabled"; id: string; enabled: boolean }
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean } // per-account switch
+  | { cmd: "ext_set_isolated"; id: string; mode: "needed" | "always" | "click" } // also makes it wait again where it was only started on demand. Refused over the automation API (automation.rs): only the user chooses where extensions run
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }                                    // check the Web Store now
@@ -568,3 +585,12 @@ except for private tabs.
 Rust -> UI (only while `task_manager` is on, every 2 s): `{type:"processes", sampled_at, system:{total_mb, avail_mb}, rows:[{kind:
 "browser"|"tab"|"gpu"|"utility"|"extension", pid, mem_mb, cpu, tab_ids?, title?, state?}], saved_mb_est}`. Dev automation:
 `{cmd:"processes"}` returns the latest rows.
+
+## Tabs side by side
+
+`State.splits`: `{ id, workspace_id, root }`. A node is `{ tile: { tab } }` or `{ parts: { dir: "row" | "column", parts: [{ share, node }] } }`; the
+shares of one row or column add up to 1. While `active_tab_id` is in a split, all its tabs are visible, and `active_tab_id` is the tile with the
+keyboard: the address bar, find, zoom and all shortcuts mean it. A click in a page makes it that tile. A locked tab is shown alone.
+
+Rust places the pages, and the chrome draws the same tree with flex boxes and the same sizes (`split.rs`, `split.svelte.ts`): 6 px between two
+tiles, and a bar of 28 px at the top of each. `layout` stays the whole page area.

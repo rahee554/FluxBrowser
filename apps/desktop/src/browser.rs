@@ -26,6 +26,7 @@ pub struct Browser {
     pub tabs: Vec<Tab>,
     pub sessions: Vec<Session>,
     pub active_tab_id: Option<String>,
+    pub splits: Vec<crate::split::Split>,
     pub recently_closed: Vec<Closed>,
     pub settings: Settings,
     pub dirty: bool,
@@ -65,6 +66,7 @@ impl Default for Browser {
             tabs: vec![],
             sessions: vec![],
             active_tab_id: None,
+            splits: vec![],
             recently_closed: vec![],
             settings: Settings::default(),
             dirty: true,
@@ -109,6 +111,7 @@ impl Browser {
             tabs: s.tabs,
             sessions: s.sessions,
             active_tab_id: s.active_tab_id,
+            splits: s.splits,
             recently_closed: s.recently_closed,
             settings: s.settings,
             dirty: false,
@@ -158,6 +161,7 @@ impl Browser {
             b.active_workspace_id = b.workspaces[0].id.clone();
         }
         b.repair_spaces();
+        b.check_splits();
         if !b.active_tab_id.as_ref().is_some_and(|id| {
             b.tab(id)
                 .is_some_and(|t| t.workspace_id == b.active_workspace_id)
@@ -320,6 +324,7 @@ impl Browser {
             tabs: self.tabs.clone(),
             sessions: self.sessions.clone(),
             active_tab_id: self.active_tab_id.clone(),
+            splits: self.splits.clone(),
             recently_closed: self.recently_closed.clone(),
             bookmarks: vec![],
             history: vec![],
@@ -750,6 +755,11 @@ impl Browser {
             .map(|s| s.id.clone())
     }
 
+    /// The session as the user knows it: one made for a DNS server counts as the one it came from.
+    pub fn account(&self, id: &str) -> String {
+        self.home_of(id).unwrap_or_else(|| id.to_string())
+    }
+
     /// Give a tab a DNS server of its own, or None for the normal one. A server belongs to a whole browser
     /// environment, so the tab moves to a session made for it and its cookies start empty; tabs with the same
     /// server and the same origin share that session. A private tab keeps its session, which is its own anyway.
@@ -1071,6 +1081,7 @@ impl Browser {
             thumb: None,
             audible: false,
             muted: false,
+            news: false,
             error: None,
             locked: false,
             last_active_at: now,
@@ -1118,6 +1129,7 @@ impl Browser {
         }
         let t = self.tab_mut(id).unwrap();
         t.last_active_at = now;
+        t.news = t.news && locked;
         t.state = match t.state {
             // Drawn by the chrome: there is nothing to load, so it is ready at once.
             _ if is_chrome_page(&t.url) => TabState::Active,
@@ -1186,11 +1198,17 @@ impl Browser {
                 .map(|(i, _)| i)
                 .collect();
             let p = active_pos.unwrap_or(0);
+            // Beside it was another tile: that one stays in view.
+            let beside = was_active
+                .as_deref()
+                .and_then(|a| self.split_of(a))
+                .and_then(|s| s.tabs().into_iter().find(|t| self.tab(t).is_some()));
             let next = in_ws
                 .iter()
                 .find(|&&i| i >= p.min(self.tabs.len()))
                 .or(in_ws.last())
-                .map(|&i| self.tabs[i].id.clone());
+                .map(|&i| self.tabs[i].id.as_str());
+            let next = beside.or(next).map(String::from);
             self.active_tab_id = None;
             if let Some(n) = next {
                 self.activate(&n, now);
@@ -1301,6 +1319,7 @@ impl Browser {
     }
 
     pub fn pin_tabs(&mut self, ids: &[String], pinned: bool) {
+        let ids = self.with_split(ids);
         for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
             t.pinned = pinned;
         }
@@ -1334,33 +1353,49 @@ impl Browser {
 
     /// `index` is the final position in the global `tabs` order (after removal and insertion).
     /// `group_id`: None = unchanged, Some(None) = ungroup, Some(Some(g)) = move into g.
+    /// A tab of a split takes the others along: they land where it was let go, in the order of their tiles.
     pub fn move_tab(&mut self, id: &str, index: usize, group_id: Option<Option<String>>) -> R<()> {
         let from = self
             .tabs
             .iter()
             .position(|t| t.id == id)
             .ok_or("Unknown tab")?;
-        let mut t = self.tabs.remove(from);
-        if let Some(g) = group_id {
-            t.group_id = match g {
-                Some(g)
-                    if self
-                        .groups
-                        .iter()
-                        .any(|x| x.id == g && x.workspace_id == t.workspace_id) =>
-                {
-                    Some(g)
-                }
-                Some(_) => {
-                    self.tabs.insert(from, t);
-                    return Err("Unknown group".into());
-                }
-                None => None,
-            };
+        if let Some(Some(g)) = &group_id {
+            let ws = &self.tabs[from].workspace_id;
+            if !self
+                .groups
+                .iter()
+                .any(|x| x.id == *g && x.workspace_id == *ws)
+            {
+                return Err("Unknown group".into());
+            }
         }
-        // index = final position in the global tab order.
-        let pos = index.min(self.tabs.len());
-        self.tabs.insert(pos, t);
+        let block: Vec<String> = match self.split_of(id) {
+            Some(s) => s.tabs().into_iter().map(String::from).collect(),
+            None => vec![id.into()],
+        };
+        // Both places are counted among the tabs that stay.
+        let stays = |t: &&Tab| !block.contains(&t.id);
+        let was = self.tabs[..from].iter().filter(stays).count();
+        let rest = self.tabs.iter().filter(|t| t.id != id);
+        let mut pos = rest.take(index).filter(stays).count();
+        let (mut mine, mut others): (Vec<Tab>, Vec<Tab>) =
+            self.tabs.drain(..).partition(|t| block.contains(&t.id));
+        mine.sort_by_key(|t| block.iter().position(|b| *b == t.id));
+        // Never between the tiles of another split: on to its far end, the way the tab was going.
+        let joined = |a: &Tab, b: &Tab| self.splits.iter().any(|s| s.has(&a.id) && s.has(&b.id));
+        while pos > 0 && pos < others.len() && joined(&others[pos - 1], &others[pos]) {
+            if pos < was {
+                pos -= 1;
+            } else {
+                pos += 1;
+            }
+        }
+        if let Some(g) = group_id {
+            mine.iter_mut().for_each(|t| t.group_id.clone_from(&g));
+        }
+        others.splice(pos..pos, mine);
+        self.tabs = others;
         self.dirty = true;
         Ok(())
     }
@@ -1379,6 +1414,7 @@ impl Browser {
             }
         }
         // Group membership never touches the session.
+        let ids = self.with_split(ids);
         for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
             t.group_id = group.map(String::from);
         }
@@ -1391,6 +1427,7 @@ impl Browser {
 
     pub fn create_group(&mut self, name: &str, color: &str, tab_ids: &[String]) -> String {
         let id = new_id();
+        let tab_ids = self.with_split(tab_ids);
         self.groups.push(Group {
             id: id.clone(),
             workspace_id: self.active_workspace_id.clone(),
@@ -1780,6 +1817,25 @@ impl Browser {
         Ok(())
     }
 
+    /// When its picture is in the toolbar; `None` = of the main tabs. Says nothing about the profile, so a locked one
+    /// can be changed too.
+    pub fn set_profile_icon(&mut self, id: Option<&str>, show: String) -> R<()> {
+        if !crate::model::ICON_RULES.contains(&show.as_str()) {
+            return Err(format!("unknown value '{show}'"));
+        }
+        let to = match id {
+            None => &mut self.settings.interface.main_icon,
+            Some(id) => {
+                let s = self.sessions.iter_mut().find(|s| s.id == id);
+                let p = s.and_then(|s| s.space.as_mut());
+                &mut p.ok_or("Unknown profile")?.icon
+            }
+        };
+        *to = Some(show);
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Go to a profile's tabs; `None` = the main ones. There is always a tab to look at.
     pub fn switch_profile(&mut self, id: Option<&str>, now: i64) -> R<()> {
         let ws = match id {
@@ -1844,18 +1900,24 @@ impl Browser {
         Ok(())
     }
 
-    /// Lock the secret profile. Its pages are closed, or kept out of sight when they may still notify.
+    /// Lock the secret profile. Its pages are closed.
     pub fn lock_secret(&mut self, now: i64) -> bool {
+        self.lock_secret_but(now, &[])
+    }
+
+    /// The tabs in `stay` keep running, out of sight.
+    pub fn lock_secret_but(&mut self, now: i64, stay: &[String]) -> bool {
         let Some(s) = self.secret_mut().filter(|s| !s.locked) else {
             return false;
         };
         s.locked = true;
-        let keep = s.notify_locked && !s.disabled;
+        let tells = s.notify_locked;
         let ids = self.secret_ids();
         let front = self.active_tab_id.clone();
         for t in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
             t.thumb = None;
-            if !keep {
+            t.news &= tells;
+            if !stay.contains(&t.id) {
                 t.state = TabState::Unloaded;
                 (t.can_go_back, t.can_go_forward, t.audible) = (false, false, false);
             } else if t.state.is_live() && front.as_ref() == Some(&t.id) {
@@ -1947,12 +2009,14 @@ impl Browser {
                 audible: false,
                 muted: false,
                 error: None,
+                news: t.news, // that there is something, not where from; `lock_secret_but` decides
                 locked: true,
                 last_active_at: t.last_active_at,
             };
         }
         st.groups.retain(|g| g.workspace_id != ws);
         let hidden = self.secret_ids();
+        st.splits.retain(|s| !hidden.iter().any(|t| s.has(t)));
         st.shield_stats.per_tab.retain(|t, _| !hidden.contains(t));
         for x in st.sessions.iter_mut().filter(|x| x.id == s.id) {
             (x.user_agent, x.proxy) = (None, None);
@@ -1966,6 +2030,7 @@ impl Browser {
         let hidden: Vec<String> = self.secret_ids();
         st.tabs.retain(|t| !hidden.contains(&t.id));
         st.devtools.retain(|t| !hidden.contains(t));
+        st.splits.retain(|s| !hidden.iter().any(|t| s.has(t)));
         st.shield_stats.per_tab.retain(|t, _| !hidden.contains(t));
         if let Some(a) = &mut st.agent {
             a.tabs.retain(|t, _| !hidden.contains(t));
@@ -2096,6 +2161,8 @@ impl Browser {
 
     // ---------- updates reported by webviews ----------
 
+    // Neither of these two marks `dirty`: the state of a tab is not saved.
+
     /// Memory saver: reflect trim/freeze in the tab state (only for hidden live tabs).
     pub fn set_saver_state(&mut self, id: &str, s: TabState) {
         if let Some(t) = self.tab_mut(id)
@@ -2103,24 +2170,22 @@ impl Browser {
             && t.state != s
         {
             t.state = s;
-            self.dirty = true;
         }
     }
 
     pub fn set_loading(&mut self, id: &str, loading: bool) {
-        let active = self.active_tab_id.clone();
+        let visible = self.is_on_screen(id);
         if let Some(t) = self.tab_mut(id) {
             if !t.state.is_live() {
                 return;
             }
             t.state = if loading {
                 TabState::Loading
-            } else if active.as_deref() == Some(id) {
+            } else if visible {
                 TabState::Active
             } else {
                 TabState::Background
             };
-            self.dirty = true;
         }
     }
 
@@ -2191,6 +2256,16 @@ impl Browser {
                 self.dirty = true;
             }
         }
+    }
+
+    /// The dot on a tab and on the picture of its profile: something new arrived, or the user has seen it.
+    pub fn set_news(&mut self, id: &str, news: bool) -> bool {
+        let Some(t) = self.tab_mut(id).filter(|t| t.news != news) else {
+            return false;
+        };
+        t.news = news;
+        self.dirty = true;
+        true
     }
 
     /// None (the engine forgets the icon at every page load) changes nothing: another website takes it away (`next_icon`).
@@ -2279,6 +2354,11 @@ impl Browser {
         !self.errors.contains_key(id)
             && !self.tab_locked(id)
             && self.tab(id).is_some_and(|t| !is_chrome_page(&t.url))
+    }
+
+    /// The page of this tab is the one, or one of those, that the user sees now.
+    pub fn page_on_screen(&self, id: &str) -> bool {
+        self.is_on_screen(id) && self.shows_page(id)
     }
 
     pub fn set_crashed(&mut self, id: &str) {
@@ -2814,6 +2894,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_page_in_front_is_seen() {
+        let mut b = Browser::default();
+        let mut open = |u: &str, now| b.new_tab(Some(u), None, None, None, now).unwrap();
+        let (back, front) = (open("https://a.com", 1), open("https://b.com", 2));
+        assert!(b.page_on_screen(&front));
+        assert!(
+            b.shows_page(&back) && !b.page_on_screen(&back),
+            "a dot is due there"
+        );
+        b.activate(&back, 3);
+        assert!(b.page_on_screen(&back) && !b.page_on_screen(&front));
+    }
+
+    #[test]
     fn normal_tabs_share_one_profile_without_developer_mode() {
         let mut b = b();
         assert!(
@@ -3111,6 +3205,19 @@ mod tests {
     }
 
     #[test]
+    fn loading_and_saver_state_are_not_saved() {
+        let mut b = b();
+        let x = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        b.new_tab(Some("b.com"), None, None, None, 2).unwrap();
+        b.dirty = false;
+        b.set_loading(&x, true);
+        b.set_loading(&x, false);
+        b.set_saver_state(&x, TabState::Frozen);
+        assert_eq!(b.tab(&x).unwrap().state, TabState::Frozen);
+        assert!(!b.dirty);
+    }
+
+    #[test]
     fn suspension_lru_and_idle() {
         let mut b = b();
         b.settings.max_live_webviews = 2;
@@ -3129,7 +3236,7 @@ mod tests {
         assert_eq!(b.live_count(), 4);
         assert_eq!(b.tab(&ids[1]).unwrap().state, TabState::Background);
         assert_eq!(b.tab(&ids[3]).unwrap().state, TabState::Active);
-        assert!(b.idle_due(100_000, &[]).is_empty()); // idle rule off (0 = never by idle time)
+        assert!(b.idle_due(100_000, &[]).is_empty()); // by default only after an hour
 
         // idle rule
         let mut b = Browser::default();

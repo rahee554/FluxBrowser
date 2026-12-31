@@ -149,6 +149,31 @@ impl App {
         });
     }
 
+    /// Page tools are off: stop pointing and let go of the wishes and their pictures.
+    pub(super) fn ask_end(&mut self) {
+        self.ask_pick_end();
+        if !self.asks.list.is_empty() {
+            self.asks.list = Default::default();
+            self.asks_send();
+        }
+    }
+
+    /// The wishes about these tabs go, and pointing in one of them ends.
+    pub(super) fn ask_forget_tabs(&mut self, ids: &[String]) {
+        let here = |t: &String| ids.contains(t);
+        if self.asks.picking.as_ref().is_some_and(|p| here(&p.0))
+            || self.asks.picked.as_ref().is_some_and(|a| here(&a.tab))
+        {
+            self.ask_pick_end();
+        }
+        let n = self.asks.list.len();
+        self.asks.list.retain(|a| !here(&a.tab));
+        if n != self.asks.list.len() {
+            self.asks.list.shrink_to_fit();
+            self.asks_send();
+        }
+    }
+
     fn ask_picked(&mut self, tab: &str, round: u64, ctx: i64, info: Value) {
         if self.asks.picking.as_ref().is_none_or(|p| p.1 != round) {
             return;

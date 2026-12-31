@@ -29,3 +29,15 @@ Status: APPROVED 2026-12-29 (owner chat). Tasks: PROF-1..4.
   for them, so with "Notifications while it is locked" on they can show their text over the lock, and the switches of a profile do not
   reach them. With it off, no page of the locked profile runs.
 - After a start nothing notifies until the profile was unlocked once.
+
+## Addendum, 2026-12-31 (owner chat, quoted)
+
+"even when the Secret profile is LOCKED ... it should be running properly in background when we turned on .. and Show icon of the main and private both profile a dot with profile icon means we need to check there is messages etc.. and can move multiple tabs of secret in main as well"
+
+What was built for this, in 0.3.0 (status in [REGISTRY](../tasks/REGISTRY.md) R33-7, R33-10, R33-11):
+
+- Locked: messaging tabs with "Notifications while it is locked" keep running, behind the lock. Their media is paused, and they load by themselves after the PIN. Limits are in [SESSION_MANAGEMENT](../SESSION_MANAGEMENT.md) and [MEMORY](../MEMORY.md).
+- Dots: the toolbar shows Main and each profile; a red dot on a profile means new messages, a tab with news has a dot (`Tab.news`).
+- Several tabs of a secret profile can be dragged onto the Main picture, and back.
+
+This addendum records the owner's words and what was built. It does not change the status line above.

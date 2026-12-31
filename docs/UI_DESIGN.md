@@ -205,3 +205,21 @@ Behaviour: [SESSION_MANAGEMENT](SESSION_MANAGEMENT.md#profiles-od-028). Status: 
 - **Locked tab:** the title reads "Locked tab" and the tab has no icon (`store.svelte.ts` `tabTitle`).
 - **Icon-only tabs:** "Show icon only" in the tab menu. Widths follow the tab strip rules above.
 - **Manage profiles:** a window over the page (`ProfilesDialog.svelte`, `ProfileDialog.svelte`), not a Settings page.
+- **Main and profiles side by side (0.3.0):** with at least one profile, the toolbar shows Main and every profile
+  (`ProfileButton.svelte`, `shownFaces()` in `profiles.svelte.ts`). The one in front has a ring; a click goes to another. A red dot
+  means new messages. Each has a rule, `profile_icon`: always, only with new messages, never (right-click on the picture, or Settings, Profiles,
+  "Pictures in the toolbar"). Without a choice: always, and with more than four pictures the normal profiles only with news.
+  The profile in front keeps its picture whatever the rule says. While tabs are dragged, a hidden one that can take them appears.
+  "Main and profiles" in Settings, Toolbar buttons hides them all; then only the profile in front shows.
+- **Dot on a tab:** a tab with news has a dot. The profile menu says "New messages".
+- **Moving tabs:** one or several selected tabs can be dragged onto the Main picture or back onto their profile. The menu
+  while dragging shows the count ("Move 2 tabs to Main").
+
+## Split view (0.3.0, plan OD-037 PROPOSED)
+
+Rust sends the split as a tree (`split.rs`); the interface draws the same tree with the same sizes. Files: `Splits.svelte`,
+`SplitDrop.svelte` (drop areas on the sides of a page), `SplitPicker.svelte` (twelve layouts), `split.svelte.ts`. The plan in OD-037
+asks that each tile's bar names its site and that the focused tile is marked; that was not checked in this pass. Status and open items: [REGISTRY](tasks/REGISTRY.md) SPLIT-1 to SPLIT-4.
+- 0.3.0 rules seen in use: pin, group and move act on the whole split (`split.rs` tests `a_split_is_pinned_and_grouped_as_one`,
+  `a_split_moves_as_one`). A ready layout with fewer places lets the other tabs stand alone. Private tabs drop out of a saved split.
+  A page beside takes the keyboard only after a click or touch in it (REGISTRY R33-15).

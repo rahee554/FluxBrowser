@@ -200,6 +200,58 @@ pub enum Cmd {
     RemoveBookmark {
         id: String,
     },
+    /// Tabs side by side (split.rs). A tab that is in another split leaves it.
+    SplitMake {
+        ids: Vec<String>,
+        layout: crate::split::Layout,
+    },
+    /// `tab` beside `at`. Both in one split: the tile moves there.
+    SplitAdd {
+        tab: String,
+        at: String,
+        side: crate::split::Side,
+    },
+    /// `tab` takes the place of `at`; in one split they change places.
+    SplitSwap {
+        tab: String,
+        at: String,
+    },
+    /// A ready arrangement for the tab in front; free places get the tabs used last, then new ones.
+    SplitPick {
+        layout: crate::split::Layout,
+        count: usize,
+    },
+    SplitTakeOut {
+        tab: String,
+    },
+    SplitEnd {
+        id: String,
+    },
+    /// Moves the edge after part `at` of the row or column at `path` by a share of its length; null = all parts equal.
+    SplitShare {
+        id: String,
+        path: Vec<usize>,
+        at: usize,
+        by: Option<f64>,
+    },
+    SplitLayout {
+        id: String,
+        layout: crate::split::Layout,
+    },
+    /// One website, in the session of this tab (OD-044). `answers`: permissions, zoom and exceptions of the blocker.
+    SiteClear {
+        id: String,
+        history: bool,
+        data: bool,
+        answers: bool,
+    },
+    HistoryRemove {
+        id: String,
+    },
+    /// Every visit of the website this address belongs to.
+    HistoryRemoveSite {
+        url: String,
+    },
     ClearHistory {
         range: crate::model::HistoryRange,
     },
@@ -573,6 +625,11 @@ pub enum Cmd {
         session_id: String,
         enabled: bool,
     },
+    /// When an extension runs in isolated sessions.
+    ExtSetIsolated {
+        id: String,
+        mode: crate::ext::need::Isolated,
+    },
     ExtPin {
         id: String,
         pinned: bool,
@@ -659,6 +716,11 @@ pub enum Cmd {
         lock_after_min: Option<u32>,
         /// Empty = the first letter of the name.
         avatar: Option<String>,
+    },
+    /// When the picture of a profile is in the toolbar; null = of the main tabs.
+    ProfileIcon {
+        id: Option<String>,
+        show: String,
     },
     /// null = the main tabs.
     ProfileSwitch {

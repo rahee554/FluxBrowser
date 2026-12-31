@@ -1,8 +1,9 @@
 //! WebView2 side of Shields: request filtering, GPC header, navigation rewrites, cosmetic CSS and the
 //! per-profile privacy settings. Everything runs on the UI thread. Pages get no bridge: scripts added
 //! here only apply CSS or define `navigator.globalPrivacyControl`; Rust reads page state via ExecuteScript.
-use super::{request_type, PrivacySettings, Shield, ShieldEv};
+use super::{hide_css, request_type, Last, PageRules, PrivacySettings, Shield, ShieldEv};
 use crate::Ev;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering, sync::Arc};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -23,6 +24,15 @@ pub struct ShieldView {
     gpc: Rc<RefCell<Slot<()>>>,
     webrtc: Rc<RefCell<Slot<()>>>,
     cosmetic: Rc<RefCell<Cosmetic>>,
+    seen: Rc<RefCell<Seen>>,
+}
+
+/// What was last worked out for this view.
+#[derive(Default)]
+struct Seen {
+    rules: PageRules,
+    /// Script of the generic pass, by (address, engine generation, hash of the classes and ids).
+    generic: Last<(String, u64, u64), String>,
 }
 
 /// Cosmetic script, keyed by what it was built for: (host, engine generation).
@@ -197,17 +207,19 @@ pub fn hook(
     }
 
     let cosmetic = Rc::new(RefCell::new(Cosmetic::default()));
+    let seen = Rc::new(RefCell::new(Seen::default()));
     // SAFETY: same contract as above: `wv` and the `w2` cast are COM references owned by this frame or
     // the webview, used only on the UI thread. Each handler captures owned clones (`w`, `c`, `s`, `p`,
     // `t`), and `&mut token` is a live local valid for the duration of each registration call.
     unsafe {
         // Top-level navigations: rewrites (strip params, HTTPS upgrade) and host-specific cosmetic CSS.
-        let (s, p, t, c, w) = (
+        let (s, p, t, c, w, m) = (
             sh.clone(),
             proxy.clone(),
             tab.to_string(),
             cosmetic.clone(),
             wv.clone(),
+            seen.clone(),
         );
         wv.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -227,24 +239,25 @@ pub fn hook(
                 if new_doc {
                     let _ = p.send_event(Ev::Shield(ShieldEv::NewDoc(t.clone())));
                 }
-                register_cosmetic(&w, &s, &t, &uri, &c);
+                register_cosmetic(&w, &s, &t, &uri, &c, &m);
                 Ok(())
             })),
             &mut token,
         )?;
 
         // Generic class/id rules need the page's classes and ids: read them once the DOM exists.
-        let (s, t, w) = (sh.clone(), tab.to_string(), wv.clone());
+        let (s, t, w, m) = (sh.clone(), tab.to_string(), wv.clone(), seen.clone());
         if let Ok(w2) = wv.cast::<ICoreWebView2_2>() {
             w2.add_DOMContentLoaded(
                 &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                    generic_pass(&w, &s, &t);
+                    generic_pass(&w, &s, &t, &m);
                     Ok(())
                 })),
                 &mut token,
             )?;
         }
         let (s, p, t, w) = (sh.clone(), proxy.clone(), tab.to_string(), wv.clone());
+        let m = seen.clone();
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -257,7 +270,7 @@ pub fn hook(
                     let _ = p.send_event(Ev::Shield(ShieldEv::UpgradeFailed(t.clone(), host)));
                 }
                 if ok.as_bool() {
-                    generic_pass(&w, &s, &t); // late-added elements
+                    generic_pass(&w, &s, &t, &m); // late-added elements
                 }
                 Ok(())
             })),
@@ -269,6 +282,7 @@ pub fn hook(
         gpc: Default::default(),
         webrtc: Default::default(),
         cosmetic,
+        seen,
     })
 }
 
@@ -279,17 +293,23 @@ fn register_cosmetic(
     tab: &str,
     url: &str,
     state: &Rc<RefCell<Cosmetic>>,
+    seen: &Rc<RefCell<Seen>>,
 ) {
     let host = super::host_of(url).unwrap_or_default();
     let key = (host, sh.epoch.load(Ordering::Relaxed));
-    let css = sh.cosmetic_for(tab, url).filter(|c| !c.is_empty());
-    let (old, new) = state.borrow_mut().set(css.as_ref().map(|_| key));
+    let mut seen = seen.borrow_mut();
+    let rules = sh
+        .cosmetic_for(tab, url, &mut seen.rules)
+        .filter(|r| !r.hide_selectors.is_empty());
+    let (old, new) = state.borrow_mut().set(rules.map(|_| key));
     if let Some(id) = old {
         remove_script(wv, id);
     }
-    let (Some(epoch), Some(css)) = (new, css) else {
+    let (Some(epoch), Some(rules)) = (new, rules) else {
         return;
     };
+    // Only now: most navigations keep the script they have.
+    let css = hide_css(rules.hide_selectors.iter());
     let js = format!(
         "(function(){{if(window!==window.top)return;try{{var s=new CSSStyleSheet();s.replaceSync({});document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}}catch(e){{}}}})();",
         serde_json::to_string(&css).unwrap_or_default()
@@ -298,19 +318,15 @@ fn register_cosmetic(
 }
 
 /// Read class and id names of the loaded page, ask the engine for generic hide rules, apply them.
-fn generic_pass(wv: &ICoreWebView2, sh: &Arc<Shield>, tab: &str) {
+fn generic_pass(wv: &ICoreWebView2, sh: &Arc<Shield>, tab: &str, seen: &Rc<RefCell<Seen>>) {
     let url = sh.top_of(tab);
-    if url.is_empty()
-        || !sh.has_engine()
-        || !sh.active(tab, &url)
-        || !sh.cfg.read().unwrap().cosmetic
-    {
+    if url.is_empty() || !sh.has_engine() || !sh.cosmetic_on(tab, &url) {
         return;
     }
     const COLLECT: &str = "JSON.stringify((function(){var c=new Set(),i=new Set(),n=0;for(var e of document.querySelectorAll('[class],[id]')){if(++n>20000)break;for(var k of e.classList)c.add(k);if(e.id)i.add(e.id)}return{c:[...c],i:[...i]}})())";
-    let (wv2, sh2, tab2) = (wv.clone(), sh.clone(), tab.to_string());
+    let (wv2, sh2, tab2, seen) = (wv.clone(), sh.clone(), tab.to_string(), seen.clone());
     // SAFETY: `wv` is a borrowed, live COM reference on the UI thread. COLLECT is a 'static literal copied
-    // into an owned HSTRING. The completion handler owns its own clones (`wv2`, `sh2`, `tab2`) and runs
+    // into an owned HSTRING. The completion handler owns its own clones (`wv2`, `sh2`, `tab2`, `seen`) and runs
     // on the UI thread; it only reads the result and returns, so no pointer outlives this call.
     let _ = unsafe {
         wv.ExecuteScript(
@@ -319,29 +335,44 @@ fn generic_pass(wv: &ICoreWebView2, sh: &Arc<Shield>, tab: &str) {
                 if hr.is_err() {
                     return Ok(());
                 }
-                // The result is a JSON string literal that itself holds JSON.
-                let Ok(inner) = serde_json::from_str::<String>(&res) else {
-                    return Ok(());
-                };
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner) else {
-                    return Ok(());
-                };
-                let list = |k: &str| -> Vec<String> {
-                    v[k].as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default()
-                };
                 let url = sh2.top_of(&tab2);
-                let css = sh2.generic_css(&tab2, &url, &list("c"), &list("i"));
-                if css.is_empty() {
+                if !sh2.cosmetic_on(&tab2, &url) {
                     return Ok(());
                 }
-                let js = format!(
-                    "(function(){{try{{var s=window.__dlShield||(window.__dlShield=new CSSStyleSheet());s.replaceSync({});if(!document.adoptedStyleSheets.includes(s))document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}}catch(e){{}}}})()",
-                    serde_json::to_string(&css).unwrap_or_default()
-                );
+                let mut hash = DefaultHasher::new();
+                res.hash(&mut hash);
+                let key = (url.clone(), sh2.epoch.load(Ordering::Relaxed), hash.finish());
+                let mut seen = seen.borrow_mut();
+                let Seen { rules, generic } = &mut *seen;
+                // The second pass usually finds the same names: no second lookup then. The script
+                // still runs, as the page may have dropped the sheet meanwhile.
+                let js = generic.get(key, || {
+                    // The result is a JSON string literal that itself holds JSON.
+                    let Ok(inner) = serde_json::from_str::<String>(&res) else {
+                        return String::new();
+                    };
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner) else {
+                        return String::new();
+                    };
+                    let list = |k: &str| -> Vec<String> {
+                        v[k].as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                            .unwrap_or_default()
+                    };
+                    let css = sh2.generic_css(&tab2, &url, &list("c"), &list("i"), rules);
+                    if css.is_empty() {
+                        return String::new();
+                    }
+                    format!(
+                        "(function(){{try{{var s=window.__dlShield||(window.__dlShield=new CSSStyleSheet());s.replaceSync({});if(!document.adoptedStyleSheets.includes(s))document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}}catch(e){{}}}})()",
+                        serde_json::to_string(&css).unwrap_or_default()
+                    )
+                });
+                if js.is_empty() {
+                    return Ok(());
+                }
                 let _ = wv2.ExecuteScript(
-                    &HSTRING::from(js),
+                    &HSTRING::from(js.as_str()),
                     &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
                 );
                 Ok(())
@@ -411,6 +442,7 @@ impl ShieldView {
 
     /// Settings, site toggles or lists changed: rebuild the cosmetic script on the next navigation.
     pub fn reset_cosmetic(&self) {
+        *self.seen.borrow_mut() = Seen::default();
         let (old, _) = self.cosmetic.borrow_mut().set(None);
         if let Some(id) = old {
             remove_script(&self.wv, id);

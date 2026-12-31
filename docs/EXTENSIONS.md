@@ -138,6 +138,20 @@ without a tab, as in Chrome.
 Shortcuts: `ext/keys.rs` holds the keys of the extensions that run in the tab in front. A key goes to the worker the way a press of the
 toolbar button does.
 
+## Isolated sessions: extensions on demand (OD-047, 0.3.0)
+
+Each isolated session runs its own copies of the extensions, so they cost memory there. `ext/need.rs` decides when each one starts
+in an isolated session: `Everywhere` (blockers, themes), `Logins` (password managers, by their store id), `Sites` (one site), or
+`Click` (its button). The setting is `Needed` (default), `Always` or `Click`. In the main session nothing changes. Measured with the
+real Bitwarden: 895 MB in six isolated sessions with it, 358 MB while it waits ([PERFORMANCE](PERFORMANCE.md#030-work-2026-12-31-live-runs-private-bytes-of-the-process-tree)).
+
+- An update keeps the choice "In isolated tabs" and the place where the extension was started (`ext/need.rs`, test `an_update_keeps_the_choices`).
+- A page that the extension loaded again after an update: only when nothing was typed or changed in it (all kinds of fields,
+  frames and editors), and never when it is the answer to a sent form. Otherwise a message says to reload the page
+  (`app/extcmd.rs` `reload_targets`, test `only_fresh_web_tabs_reload`).
+- A tab with its own DNS server follows the choices of the session it came from.
+- Agents may not use `ext_set_isolated` (refused, `automation.rs`). Only the user chooses where extensions run.
+
 ## UI
 
 - Toolbar: puzzle button (panel of all extensions + Manage) and one icon per pinned extension, right of the Shields button.

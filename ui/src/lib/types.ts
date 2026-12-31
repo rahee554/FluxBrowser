@@ -19,7 +19,8 @@ export interface Tab {
   audible?: boolean; muted?: boolean;
   error?: LoadError | null; // the page could not be loaded: the chrome draws ErrorPage
   sleep_after?: number | null; // minutes in the background until it sleeps; null = as the memory saver says
-  locked?: boolean; // of the locked secret profile: only id, place and pinned are true
+  /** Something new arrived since the user last looked. */ news?: boolean;
+  locked?: boolean; // of the locked secret profile: only id, place, pinned and news are true
   keep_awake?: boolean; thumb?: string; // docs/MEMORY.md; thumb = data URL, idle only
 }
 export interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean }
@@ -32,7 +33,9 @@ export interface Session {
   space?: ProfileSpace | null; // a profile: a session with tabs of its own
   site?: string | null; // the website of an isolated tab: the first one it opened
 }
-export interface ProfileSpace { workspace_id: string; /** The user agent can never be changed again. */ ua_fixed: boolean; notify: boolean; /** A picture of Avatar.svelte; none = the first letter. */ avatar?: string | null; secret: SecretSpace | null }
+export interface ProfileSpace { workspace_id: string; /** The user agent can never be changed again. */ ua_fixed: boolean; notify: boolean; /** A picture of Avatar.svelte; none = the first letter. */ avatar?: string | null; /** None = `iconRule` decides. */ icon?: IconRule | null; secret: SecretSpace | null }
+/** When the picture of a profile is in the toolbar: always, only while something new waits, never. */
+export type IconRule = "always" | "news" | "never";
 /** The lock of the secret profile. `disabled` = shown only in Settings. */
 export interface SecretSpace { notify_locked: boolean; /** 0 = only by hand. */ lock_after_min: number; disabled: boolean; locked: boolean }
 export interface Workspace { id: string; name: string }
@@ -75,14 +78,14 @@ export interface Settings {
 export interface UpdateView { current: string; copy: "installed" | "portable" | "source";
   state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null }
 /** What can be hidden from the bars. */
-export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session";
+export type BarButton = "sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session" | "split" | "profiles";
 export type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
 export interface InterfaceSettings {
   corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy"; tab_width: number;
   motion: "full" | "always" | "less"; tab_preview: boolean;
   /** Where messages appear on the page, and for how long. */ toast_place: "top_left" | "top" | "top_right" | "bottom_left" | "bottom" | "bottom_right"; toast_stay: "short" | "normal" | "long";
   /** Ctrl+Tab: pictures of the tabs, last used first or as in the strip; off = the next tab at once. */ tab_switch: "recent" | "order" | "off";
-  /** Of the main tabs; the other profiles have theirs. */ main_color: string; main_avatar: string | null; hidden: BarButton[];
+  /** Of the main tabs; the other profiles have theirs. */ main_color: string; main_avatar: string | null; main_icon?: IconRule | null; hidden: BarButton[];
   /** Developer tools with a button of their own in the main bar. */ pinned: PinnedTool[];
 }
 /** A request or an answer that waits in the interceptor. */
@@ -105,8 +108,8 @@ export type PermissionKind = "notifications" | "camera" | "microphone" | "locati
 export interface SitePermission { origin: string; kind: PermissionKind; state: "allow" | "block" }
 export interface NamedUa { name: string; ua: string }
 export interface CacheSettings { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean }
-export interface MemorySaverSettings { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
-  ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean } // docs/MEMORY.md
+export interface MemorySaverSettings { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number; /** Minutes before a paused tab is unloaded; 0 = never. */ unload_min: number;
+  ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean; share_process: boolean; /** Back and Forward from memory; needs a restart. */ keep_page: boolean } // docs/MEMORY.md
 export interface ShieldList { id: string; enabled: boolean; name?: string; last_updated?: number | null; rules?: number; error?: string | null }
 export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: ShieldList[] }
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
@@ -151,10 +154,13 @@ export type SettingsPatch = Omit<Partial<Settings>, "new_tab" | "interface" | "s
   privacy?: Partial<PrivacySettings>;
 };
 export type ExtCompat = "full" | "partial" | "limited";
+export type ExtIsolated = "needed" | "always" | "click";
 /** Installed Chrome extension (docs/EXTENSIONS.md). */
 export interface ExtInfo {
   id: string; name: string; version: string; description: string; mv: number; source: "store" | "file" | "unpacked";
   icon: string | null; has_popup: boolean; has_click?: boolean; has_options: boolean; enabled: boolean; pinned: boolean; off_sessions: string[];
+  /** When it runs in isolated sessions, what starts it there by itself, and those where it has not started yet. */
+  isolated: ExtIsolated; wakes: "everywhere" | "logins" | "sites" | "click"; waiting: string[];
   compat: ExtCompat; reasons: string[]; native_messaging: boolean;
 }
 /** Permission review before an install/update completes. */
@@ -178,7 +184,7 @@ export interface DeveloperSettings {
   /** Programs on this computer may drive Flux (docs/MCP.md). */
   agent_control: boolean;
   /** A debugging port without a password for outside Playwright scripts (OD-022). Applies after a restart. */
-  debug_port: boolean;
+  debug_port: boolean; /** Open it at every start, not only at the next one. */ debug_port_keep: boolean;
 }
 export interface Bookmark { id: string; url: string; title: string; created_at: number; favicon?: string | null }
 export interface HistoryEntry { id: string; url: string; title: string; at: number }
@@ -189,6 +195,12 @@ export interface Hole { x: number; y: number; w: number; h: number; r: number }
 /** A tab under an agent's control: the page takes no input from the user, or the user took it over. */
 export type AgentMark = "working" | "paused";
 export type Range = "last_hour" | "last_day" | "all";
+
+export type SplitSide = "left" | "right" | "top" | "bottom";
+export type SplitLayout = "columns" | "rows" | "main" | "main_right" | "top" | "grid";
+/** `share`: of the length of its row or column; all of one add up to 1. */
+export type SplitNode = { tile: { tab: string } } | { parts: { dir: "row" | "column"; parts: { share: number; node: SplitNode }[] } };
+export interface Split { id: string; workspace_id: string; root: SplitNode }
 
 export interface State {
   extensions?: ExtInfo[];
@@ -203,6 +215,8 @@ export interface State {
   site_zoom?: Record<string, number>;
   workspaces: Workspace[]; active_workspace_id: string; groups: Group[]; tabs: Tab[];
   sessions: Session[]; active_tab_id: string | null;
+  /** Tabs shown side by side. */
+  splits?: Split[];
   recently_closed: { url: string; title: string; session_id: string }[];
   settings: Settings;
   update?: UpdateView | null;
@@ -251,6 +265,17 @@ export type Cmd =
   | { cmd: "toggle_bookmark"; id: string }
   | { cmd: "remove_bookmark"; id: string }
   | { cmd: "clear_history"; range: Range }
+  | { cmd: "history_remove"; id: string }
+  | { cmd: "history_remove_site"; url: string }
+  | { cmd: "split_make"; ids: string[]; layout: SplitLayout }
+  | { cmd: "split_add"; tab: string; at: string; side: SplitSide }
+  | { cmd: "split_swap"; tab: string; at: string }
+  | { cmd: "split_pick"; layout: SplitLayout; count: number }
+  | { cmd: "split_take_out"; tab: string }
+  | { cmd: "split_end"; id: string }
+  | { cmd: "split_share"; id: string; path: number[]; at: number; by: number | null }
+  | { cmd: "split_layout"; id: string; layout: SplitLayout }
+  | { cmd: "site_clear"; id: string; history: boolean; data: boolean; answers: boolean }
   | { cmd: "move_tab"; id: string; index: number; group_id?: string | null }
   | { cmd: "duplicate_tabs" | "suspend_tabs" | "wake_tabs" | "reload_tabs"; ids: string[] }
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
@@ -305,6 +330,7 @@ export type Cmd =
   | { cmd: "ext_confirm"; key: string; accept: boolean }
   | { cmd: "ext_set_enabled"; id: string; enabled: boolean }
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean }
+  | { cmd: "ext_set_isolated"; id: string; mode: ExtIsolated }
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }
@@ -332,6 +358,7 @@ export type Cmd =
   | { cmd: "profile_create"; name: string; color: string | null; user_agent: string | null; ua_fixed: boolean; notify: boolean; avatar: string | null;
       secret: { password: string; notify_locked: boolean; lock_after_min: number } | null }
   | { cmd: "profile_update"; id: string; name?: string; color?: string; user_agent?: string | null; ua_fixed?: boolean; notify?: boolean; notify_locked?: boolean; lock_after_min?: number; /** "" = the first letter. */ avatar?: string }
+  | { cmd: "profile_icon"; id: string | null; show: IconRule }
   | { cmd: "profile_switch"; id: string | null }
   | { cmd: "tabs_to_main"; ids: string[]; main: boolean }
   | { cmd: "profile_lock" }

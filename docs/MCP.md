@@ -502,8 +502,9 @@ variable is ignored (`apps/desktop/src/main.rs:369-373`). The repository's `.mcp
 
 ## Playwright and Puppeteer scripts
 
-Your own scripts can use Flux too. Turn on Settings > Developer > Debugging port and restart Flux. Settings then shows
-the line to copy:
+Your own scripts can use Flux too. Turn on Settings > Developer > Debugging port and restart Flux. The port opens for one run
+of Flux only; turn on "Open it at every start" to keep it (rules: [SECURITY](SECURITY.md#debugging-port-od-022)). Settings then
+shows the line to copy:
 
 ```js
 const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");

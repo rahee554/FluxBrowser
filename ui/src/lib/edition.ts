@@ -29,7 +29,7 @@ export const FEATURES: { key: keyof DeveloperSettings; label: string; note: stri
   { key: "per_tab_dns", label: "DNS server per tab", note: "Let one tab ask another DNS server. Right-click a tab to choose it." },
   { key: "load_unpacked_extensions", label: "Load unpacked extensions", note: "Install an extension from a folder on this computer." },
   { key: "agent_control", label: "AI Agent Control", note: "Let AI agents and other programs on this computer use Flux." },
-  { key: "debug_port", label: "Debugging port", note: "Let your own Playwright or Puppeteer scripts connect. It has no password. Applies after a restart." },
+  { key: "debug_port", label: "Debugging port", note: "Let your own Playwright or Puppeteer scripts connect. It has no password. Opens after a restart, for that run." },
 ];
 
 /** How the window looks (Settings > Appearance). */
@@ -41,7 +41,8 @@ export const calm = (): boolean => { const m = look().motion; return m === "less
 /** Is this button in the bars? */
 export const shows = (b: BarButton): boolean => !app.s.settings.interface?.hidden?.includes(b);
 export const BUTTONS: { key: BarButton; label: string; needs?: () => boolean }[] = [
-  { key: "forward", label: "Forward" }, { key: "reload", label: "Reload" }, { key: "star", label: "Bookmark star" }, { key: "shield", label: "Ad blocking" }, { key: "extensions", label: "Extensions" },
+  { key: "forward", label: "Forward" }, { key: "reload", label: "Reload" }, { key: "star", label: "Bookmark star" }, { key: "shield", label: "Ad blocking" }, { key: "split", label: "Split view" }, { key: "extensions", label: "Extensions" },
+  { key: "profiles", label: "Main and profiles", needs: () => app.s.sessions.some((s) => s.space) },
   { key: "sidebar", label: "Sidebar", needs: () => dev.on }, { key: "session", label: "Name of an isolated tab", needs: () => feat("isolated_accounts") },
   { key: "device", label: "Device mode", needs: () => feat("responsive_toolbar") }, { key: "dock", label: "Developer dock", needs: () => feat("dock") },
 ];

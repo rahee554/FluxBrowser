@@ -48,6 +48,23 @@ fn clean_host(h: &str) -> Option<String> {
 }
 
 impl App {
+    /// A site that is cleared is protected again.
+    pub(super) fn shield_forget_site(&mut self, site: &crate::site::Site) {
+        let s = &mut self.shield;
+        let n = s.sites_off.len() + s.sites_off_secret.len();
+        s.sites_off.retain(|h| !site.has_host(h));
+        s.sites_off_secret.retain(|h| !site.has_host(h));
+        if n == s.sites_off.len() + s.sites_off_secret.len() {
+            return;
+        }
+        let v = serde_json::to_string(&self.shield.sites_off).unwrap_or_default();
+        let _ = self.store.kv_set(SITES_KEY, &v);
+        self.shield_sync();
+        for v in self.shield.views.values() {
+            v.reset_cosmetic();
+        }
+    }
+
     /// Push settings, site toggles and per-session overrides into the shared engine state.
     pub(super) fn shield_sync(&self) {
         let st = &self.b.settings;
@@ -278,6 +295,13 @@ impl App {
             Cmd::ShieldUpdateLists {} => {
                 if self.shield.sh.is_custom() {
                     self.toast("info", "Using local test lists; nothing to download");
+                } else if !self.b.settings.shields.enabled
+                    && !self.b.sessions.iter().any(|s| s.shields == Some(true))
+                {
+                    self.toast(
+                        "info",
+                        "Ad blocking is off. Its lists are updated when you turn it on.",
+                    );
                 } else {
                     self.shield.sh.job(Job::Update);
                     self.toast("info", "Updating filter lists in the background");

@@ -130,9 +130,12 @@ pub fn save_background(from: &Path) -> Result<(), String> {
 /// Picture of the page behind an open menu or message, and its number. Memory only, gone when nothing is open.
 static BEHIND: std::sync::Mutex<(u64, Vec<u8>)> = std::sync::Mutex::new((0, vec![]));
 
+/// The same picture keeps its number, so a page that stands still is not drawn again.
 pub fn set_behind(jpeg: Vec<u8>) -> u64 {
     let mut b = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
-    *b = (b.0 + 1, jpeg);
+    if b.1 != jpeg {
+        *b = (b.0 + 1, jpeg);
+    }
     b.0
 }
 

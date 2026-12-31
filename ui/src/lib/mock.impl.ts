@@ -50,9 +50,9 @@ const st: State = {
     theme: "system", tab_mode: "normal", default_session_mode: "shared", developer_mode: DEV, startup: "restore", page_background: "theme", accent: "default", glass: true, new_tab: { search: true, clock: false, bookmarks: true, visited: true, recent: false, dim: 30 }, perf_mode: "balanced", https_upgrade: true,
     max_live_webviews: 8, suspend_after_min: 15, dot_size: 8, group_line_px: 2,
     search_url: "https://duckduckgo.com/?q={q}",
-    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, interceptor: true, api_client: true, json_view: true, agent_control: false, debug_port: false },
+    developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, interceptor: true, api_client: true, json_view: true, agent_control: false, debug_port: false, debug_port_keep: false },
     cache: { smart_clean: false, keep_minutes: 30, max_mb: 1024, trim_cachestorage: false },
-    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, ram_cap_mb: null, never_freeze: ["mail.example.com"], messengers: true },
+    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, unload_min: 60, keep_page: true, ram_cap_mb: null, never_freeze: ["mail.example.com"], messengers: true, share_process: false },
     shields: {
       enabled: true, cosmetic: true,
       lists: [
@@ -71,8 +71,8 @@ const st: State = {
   bookmarks: ["GitHub", "Inbox", "Wikipedia"].map((title, i) => ({ id: `bm${i}`, title, url: ["https://github.com/", "https://mail.example.com/", "https://wikipedia.org/"][i], created_at: now })),
   history: Array.from({ length: 40 }, (_, i) => ({ id: `h${i}`, url: `https://${["news.example.org", "docs.example.com", "wikipedia.org", "shop.example.net"][i % 4]}/page/${i}`, title: `Visited page ${i}`, at: now - i * 45 * 6e4 })),
   extensions: [
-    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], compat: "full", reasons: [], native_messaging: false },
-    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
+    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], compat: "full", reasons: [], native_messaging: false },
+    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
   ],
   metrics: { app_mem_mb: 212, browser_mem_mb: 640, total_mem_mb: 420, live_webviews: 4, cache_mb: 318, cache_freed_mb: 1240 },
   net_rules: DEV ? structuredClone(MOCK_RULES) : [],
@@ -195,6 +195,7 @@ export function mockHandle(c: Cmd): void {
       if (p.secret) Object.assign(p.secret, { ...(c.notify_locked !== undefined && { notify_locked: c.notify_locked }), ...(c.lock_after_min !== undefined && { lock_after_min: c.lock_after_min }) });
       return void answer();
     }
+    case "profile_icon": { const p = st.sessions.find((x) => x.id === c.id)?.space; if (p) p.icon = c.show; else st.settings.interface!.main_icon = c.show; break; }
     case "profile_switch": goto(st.sessions.find((s) => s.id === c.id)?.space?.workspace_id ?? "w1"); break;
     case "tabs_to_main": {
       for (const i of c.ids) { const t = find(i); if (t) { t.workspace_id = c.main ? "w1" : st.sessions.find((s) => s.id === t.session_id)?.space?.workspace_id ?? "w1"; t.group_id = null; } }

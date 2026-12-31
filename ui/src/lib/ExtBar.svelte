@@ -11,6 +11,8 @@
   // WebView2 runs no extension in a private tab.
   const priv = $derived(!!tab && !!sessionOf(app.s, tab.session_id)?.temporary);
   const off = (e: ExtInfo) => !e.enabled || priv || (!!tab && e.off_sessions.includes(tab.session_id));
+  /** Not started yet in this isolated session: a click starts it (OD-047). */
+  const waits = (e: ExtInfo) => !!tab && e.waiting.includes(tab.session_id);
   // An extension that is off has no place in the toolbar.
   const pinned = $derived(exts.filter((e) => e.pinned && !off(e)));
 
@@ -42,7 +44,7 @@
   onpointerdown={(ev) => { const t = ev.target as Element; if (openId && !t.closest?.(".ext")) closePopup(); if (list && !wrap?.contains(t)) list = false; }} onblur={() => { if (window.ipc) list = false; }} />
 {#snippet face(e: ExtInfo, size: number)}{#if e.icon}<img src={e.icon} alt="" width={size} height={size} draggable="false" />{:else}<span class="ph" style:width="{size}px" style:height="{size}px">{e.name.slice(0, 1).toUpperCase()}</span>{/if}{/snippet}
 {#each pinned as e (e.id)}
-  <button class="icon-btn ext" aria-label={e.name} title={e.name} disabled={!tab}
+  <button class="icon-btn ext" class:waits={waits(e)} aria-label={e.name} title={waits(e) ? `${e.name}: starts in this session when you click it` : e.name} disabled={!tab}
     onpointerenter={hover} onpointerleave={leave} onpointerdown={(ev) => press(e, ev)}
     onclick={(ev) => { if (!e.has_popup || !ev.detail) run(e, ev.currentTarget, true); }} oncontextmenu={(ev) => ctx(e, ev)}>{@render face(e, 16)}</button>
 {/each}
@@ -55,8 +57,8 @@
         {#if priv}<p class="muted">Extensions do not run in private tabs. Shields do.</p>{/if}
         <ul>
           {#each exts as e (e.id)}
-            <li class:off={!e.enabled} title={e.enabled ? e.name : `${e.name} is turned off. Right-click to turn it on`} oncontextmenu={(ev) => ctx(e, ev)}>
-              <button class="use" disabled={!usable(e)} onclick={() => use(e)}>{@render face(e, 20)}<span class="truncate">{e.name}</span></button>
+            <li class:off={!e.enabled} title={e.enabled ? (waits(e) ? `${e.name}: starts in this session when you click it` : e.name) : `${e.name} is turned off. Right-click to turn it on`} oncontextmenu={(ev) => ctx(e, ev)}>
+              <button class="use" disabled={!usable(e)} onclick={() => use(e)}>{@render face(e, 20)}<span class="truncate">{e.name}</span>{#if waits(e)}<span class="muted wait">Not started here</span>{/if}</button>
               <button class="icon-btn del" aria-label="Remove {e.name}" title="Remove" onclick={(ev) => { leaveRow(ev.currentTarget, btn); list = false; removeExt(e); }}><Icon name="trash" size={14} /></button>
               <button class="icon-btn" class:on={e.pinned} disabled={!e.enabled} aria-pressed={e.pinned} aria-label="Show {e.name} in the toolbar" title={e.pinned ? "Hide from the toolbar" : "Show in the toolbar"} onclick={() => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned })}><Icon name="pin" size={14} /></button>
             </li>
@@ -70,6 +72,8 @@
 
 <style>
   img { object-fit: contain; }
+  .ext.waits { opacity: 0.45; } .ext.waits:hover { opacity: 1; }
+  .wait { margin-left: auto; flex: none; font-size: 12px; }
   .ph { font-size: 11px; font-weight: 700; display: grid; place-items: center; border-radius: 4px; background: var(--surface-3); }
   .wrap { position: relative; flex: none; }
   .pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 91; width: 340px; padding: 6px; }

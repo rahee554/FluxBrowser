@@ -1,6 +1,12 @@
+<script module lang="ts">
+  // Where each Settings tab was left. The page is built anew on every visit to its tab.
+  interface Place { sec: string; q: string; top: number }
+  const places = new Map<string, Place>();
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
-  import { app } from "./store.svelte";
+  import { activeTab, app } from "./store.svelte";
   import { ui, confirmDialog, setMemChip, toast } from "./ui.svelte";
   import { copyText, radios, send } from "./ipc.svelte";
   import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch, UpdateView } from "./types";
@@ -22,14 +28,19 @@
 
   // The Settings tab. Sections on the left, one column of cards on the right. Searching shows matching rows of every section.
   const NAV: [string, string][] = [["General", "gear"], ["Appearance", "paint"], ["Profiles", "user"], ["Passwords", "key"], ["Privacy and security", "shield"], ["Performance", "activity"], ["Extensions", "puzzle"], ["Developer", "code"], ["About", "info"]];
-  let sec = $state("General");
-  let q = $state("");
+  const tab = activeTab(app.s)?.id ?? "";
+  for (const id of places.keys()) if (!app.s.tabs.some((t) => t.id === id)) places.delete(id);
+  const place: Place = places.get(tab) ?? { sec: "General", q: "", top: 0 };
+  places.set(tab, place);
+  let sec = $state(place.sec);
+  let q = $state(place.q);
+  $effect(() => { place.sec = sec; place.q = q; });
   const secs = $derived(q.trim() ? NAV.map(([n]) => n).filter((n) => n !== "Extensions") : [sec]);
   // A section can be requested before the page is shown (e.g. "Extensions" from the toolbar), and a heading in it: "Developer#Agent rules".
   $effect(() => {
     if (!ui.settingsSec) return;
     const [name, head] = ui.settingsSec.split("#");
-    sec = NAV.some(([n]) => n === name) ? name! : "General"; q = ""; ui.settingsSec = null;
+    sec = NAV.some(([n]) => n === name) ? name! : "General"; q = ""; ui.settingsSec = null; back = 0;
     if (head) setTimeout(() => [...(content?.querySelectorAll("h2") ?? [])].find((h) => h.textContent === head)?.scrollIntoView({ block: "start" }), 60);
   });
 
@@ -52,7 +63,9 @@
       hits = found;
     });
   });
-  $effect(() => { void sec; content?.scrollTo(0, 0); });
+  // A section starts at its top, except the one that is shown again.
+  let back = place.top;
+  $effect(() => { void sec; content?.scrollTo(0, back); back = 0; });
 
   const s = $derived(app.s.settings), m = $derived(app.s.metrics);
   const cache = $derived(s.cache), ms = $derived(s.memory_saver), sh = $derived(s.shields), pv = $derived(s.privacy);
@@ -62,6 +75,7 @@
     downloading: (u) => `Getting version ${u.version}: ${u.percent}%`, ready: (u) => `Version ${u.version} is ready`, error: () => "The update did not work",
   };
   const set = (x: SettingsPatch) => send({ cmd: "set_settings", settings: x });
+  const UNLOAD: [number, string][] = [[0, "Never"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"], [480, "8 hours"], [1440, "1 day"]];
   const setMs = (x: Partial<MemorySaverSettings>) => set({ memory_saver: x });
 
   // `{q}` is replaced with the typed words (browser.rs `search`).
@@ -122,7 +136,7 @@
     <input class="field" type="search" placeholder="Search settings" aria-label="Search settings" bind:value={q} />
     {#each NAV as [n, icon]}<button aria-current={!q && sec === n ? "page" : undefined} onclick={() => { sec = n; q = ""; }}><Icon name={icon} />{n}</button>{/each}
   </nav>
-  <div class="content" bind:this={content}><div class="col">
+  <div class="content" bind:this={content} onscroll={() => (place.top = content?.scrollTop ?? 0)}><div class="col">
     {#if !q}<h1>{sec}</h1>{:else if !hits}<p class="muted">No setting matches “{q}”.</p>{/if}
 
     {#if secs.includes("General")}
@@ -239,11 +253,17 @@
               <span class="three">{#each [["trim_s", "trimmed"], ["freeze_s", "paused"], ["idle_s", "put to sleep"]] as [k, l]}
                 <label>{l}<input class="field" type="number" min="5" step="5" value={ms[k as "trim_s"]} onchange={(e) => setMs({ [k]: Math.max(5, +e.currentTarget.value || 5) })} /></label>{/each}</span></div>
           {/if}
+          {#if ms.mode === "balanced" || ms.mode === "max"}
+            <label class="set" data-k="unload memory hours sleep">{@render text("Unload tabs you have not used for", "A paused tab uses no processor time but keeps its memory. Unloading gives that back. The page loads again when you open the tab, at the same place and with what you typed, except passwords. Pinned tabs, messaging sites and tabs that play sound stay.")}
+              <select class="field w" value={ms.unload_min} onchange={(e) => setMs({ unload_min: +e.currentTarget.value })}>{#each UNLOAD as [v, l] (v)}<option value={v}>{l}</option>{/each}{#if !UNLOAD.some(([v]) => v === ms.unload_min)}<option value={ms.unload_min}>{ms.unload_min} minutes</option>{/if}</select></label>
+          {/if}
           <div class="set" data-k="ram limit">{@render text("Memory limit", "Above it, the tabs you used least go to sleep first. A sleeping tab loads again when you open it.")}
             <select class="field w" aria-label="Memory limit" value={ms.ram_cap_mb == null ? "off" : String(ms.ram_cap_mb)} onchange={(e) => setMs({ ram_cap_mb: e.currentTarget.value === "off" ? null : +e.currentTarget.value })}>
               <option value="off">No limit</option>{#each CAPS as v}<option value={String(v)}>{v / 1024} GB</option>{/each}
               {#if ms.ram_cap_mb != null && !CAPS.includes(ms.ram_cap_mb)}<option value={String(ms.ram_cap_mb)}>{ms.ram_cap_mb} MB</option>{/if}</select></div>
           {@render sw("Keep messaging sites running", "WhatsApp, Snapchat, Telegram and other sites you let send notifications get messages while their tab is in the background. The tab has to stay open.", ms.messengers, (v) => setMs({ messengers: v }))}
+          {@render sw("Open pages faster", "Each tab keeps the page before the one you see, so Back and Forward open at once. Uses about 30 MB for each tab you browse in. Takes effect after you restart Flux.", ms.keep_page, (v) => setMs({ keep_page: v }))}
+          {@render sw("Share memory between tabs of one website", "Several tabs of the same site, in the same session, run together and use less memory. A busy tab can slow the others of that site down, and if one crashes they all load again. Takes effect after you restart Flux.", ms.share_process, (v) => setMs({ share_process: v }))}
           <div class="set col2">{@render text("Sites that always stay awake")}
             <form class="add" onsubmit={(e) => { e.preventDefault(); const h = nf.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0]; if (h && !ms.never_freeze.includes(h)) setMs({ never_freeze: [...ms.never_freeze, h] }); nf = ""; }}>
               <input class="field" bind:value={nf} placeholder="example.com" aria-label="Site that always stays awake" /><button class="btn" type="submit" disabled={!nf.trim()}>Add</button></form>
@@ -302,11 +322,12 @@
           </section>
         {/if}
         <section><h2>Playwright and Puppeteer scripts</h2>
-          {@render sw("Debugging port", "Lets your own scripts connect to Flux. There is no password: while the port is open, any program on this computer can read and control your pages, private tabs included, with the accounts you are signed in to. It also needs about 100 MB more memory. Applies after you restart Flux.", s.developer.debug_port, (v) => set({ developer: { debug_port: v } }))}
+          {@render sw("Debugging port", "Lets your own scripts connect to Flux. There is no password: while the port is open, any program on this computer can read and control your pages, private tabs included, with the accounts you are signed in to. It also needs about 100 MB more memory. It opens when you restart Flux and stays open until Flux closes.", s.developer.debug_port || !!app.s.debug_port, (v) => set({ developer: { debug_port: v, ...(v ? {} : { debug_port_keep: false }) } }), !!app.s.debug_port && !s.developer.debug_port)}
+          {#if s.developer.debug_port || app.s.debug_port}{@render sw("Open it at every start", "", s.developer.debug_port_keep, (v) => set({ developer: { debug_port: v || !app.s.debug_port, debug_port_keep: v } }))}{/if}
           {#if s.developer.debug_port || app.s.debug_port}
-            <div class="set">{@render text("Status", app.s.debug_port ? (s.developer.debug_port ? `Open on port ${app.s.debug_port}. Tabs in a session with its own proxy are not included.` : `Still open on port ${app.s.debug_port}. Restart Flux to close it.`) : "Not open yet. Restart Flux to open it.")}{#if s.developer.debug_port !== !!app.s.debug_port}<button class="btn primary" onclick={() => send({ cmd: "restart" })}>Restart now</button>{/if}<i class="live" class:on={!!app.s.debug_port}></i></div>
+            <div class="set">{@render text("Status", app.s.debug_port ? `Open on port ${app.s.debug_port} until Flux closes. Tabs in a session with its own proxy are not included.` : "Not open yet. Restart Flux to open it.")}{#if !app.s.debug_port}<button class="btn primary" onclick={() => send({ cmd: "restart" })}>Restart now</button>{:else if !s.developer.debug_port}<button class="btn" onclick={() => send({ cmd: "restart" })}>Close it now</button>{/if}<i class="live" class:on={!!app.s.debug_port}></i></div>
           {/if}
-          {#if s.developer.debug_port && app.s.debug_port}
+          {#if app.s.debug_port}
             <div class="set col2" data-k="playwright puppeteer cdp connect">{@render text("Connect Playwright", "Use this line in your script.")}
               <span class="add"><code class="mono code">{cdp}</code><button class="btn" onclick={() => copy("cdp", cdp)}>{copied === "cdp" ? "Copied" : "Copy"}</button></span></div>
           {/if}
@@ -387,8 +408,8 @@
   .add { display: flex; gap: 8px; align-items: center; }
   .add.top { align-items: start; }
   .code { flex: 1; min-width: 0; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-  .live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
-  .live.on { background: var(--accent); }
+  .live { width: 8px; height: 8px; border-radius: 50%; background: var(--dot-neutral); }
+  .live.on { background: var(--ok); }
   .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: 12px; color: var(--text-muted); }
   .three label { display: grid; gap: 4px; }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; }

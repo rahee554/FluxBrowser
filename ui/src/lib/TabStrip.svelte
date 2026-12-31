@@ -15,9 +15,10 @@
   import { askShot, mem, shotOf } from "./shots.svelte";
   import { withHint } from "./shortcuts";
   import { onColour } from "./theme";
-  import { visitor } from "./profiles.svelte";
+  import { carry, faces, giveTabs, takesTabs, visitor } from "./profiles.svelte";
+  import { drag, put, splitOf, tabsOf } from "./split.svelte";
 
-  type Item = { kind: "label"; g: Group; key: string; count: number } | { kind: "tab"; t: Tab; g?: Group; last?: boolean };
+  type Item = { kind: "label"; g: Group; key: string; count: number } | { kind: "tab"; t: Tab; g?: Group; last?: boolean; /** Its place in the joined tabs of a split. */ join?: "first" | "mid" | "end"; front?: boolean };
 
   const mode = $derived(app.s.settings.tab_mode);
   // Tabs of the main account (the first one) carry no mark; the others show their colour on the icon.
@@ -41,6 +42,13 @@
     }
     // Where the line under a group ends.
     out.forEach((x, i) => { if (x.kind === "tab" && x.g) { const n = out[i + 1]; x.last = !(n?.kind === "tab" && n.g?.id === x.g.id); } });
+    for (let i = 0; i < out.length; ) {
+      const x = out[i], ids = x.kind === "tab" ? tabsOf(splitOf(app.s, x.t.id)?.root ?? { tile: { tab: "" } }) : [];
+      let n = i;
+      for (let y = out[n]; y?.kind === "tab" && ids.includes(y.t.id); y = out[n]) n++;
+      for (let k = i; n - i > 1 && k < n; k++) { const y = out[k]; if (y.kind === "tab") { y.join = k === i ? "first" : k === n - 1 ? "end" : "mid"; y.front = ids.includes(app.s.active_tab_id ?? ""); } }
+      i = Math.max(n, i + 1);
+    }
     return out;
   });
 
@@ -157,8 +165,19 @@
   function grab(e: PointerEvent, t: Tab, i: number) {
     moved = false;
     if (e.button !== 0 || mv || e.ctrlKey || e.shiftKey || (e.target as Element).closest("button") || !scroller) return;
-    const el = e.currentTarget as HTMLElement, box = scroller, x0 = e.clientX;
+    const el = e.currentTarget as HTMLElement, box = scroller, x0 = e.clientX, y0 = e.clientY;
     let x = x0, raf = 0, m: Move | null = null;
+    // Held over the page for a moment, the tab goes side by side with what is there (SplitDrop.svelte).
+    let hover: ReturnType<typeof setTimeout> | undefined;
+    const over = (ev: PointerEvent) => {
+      // On the picture of a profile in the toolbar: it goes there, with the others that are selected.
+      const face = m && carry.ids.length ? document.elementsFromPoint(ev.clientX, ev.clientY).map((x) => x.closest<HTMLElement>("[data-face]")).find(Boolean)?.dataset.face : undefined;
+      carry.over = face && takesTabs(face === "main" ? undefined : app.s.sessions.find((s) => s.id === face), carry.ids) ? face : null;
+      const top = document.querySelector("main.page")?.getBoundingClientRect().top ?? Infinity;
+      if (!m || t.locked || ev.clientY < top + 10) { clearTimeout(hover); hover = undefined; drag.id = ""; drag.to = null; return; }
+      drag.x = ev.clientX; drag.y = ev.clientY;
+      hover ??= setTimeout(() => { drag.id = t.id; }, 220);
+    };
     const follow = () => {
       if (!m) return;
       if (mv !== m || m.key !== order) return stop(); // a tab opened or closed meanwhile
@@ -179,7 +198,8 @@
     const move = (ev: PointerEvent) => {
       if (!(ev.buttons & 1)) return stop(); // let go outside the tab
       x = ev.clientX;
-      if (m || Math.abs(x - x0) < 5) return;
+      over(ev);
+      if (m || (Math.abs(x - x0) < 5 && ev.clientY - y0 < 14)) return;
       leave();
       const base = box.getBoundingClientRect().left - box.scrollLeft;
       const slots = [...box.children].map((c) => { const r = c.getBoundingClientRect(); return { l: r.left - base, w: r.width }; });
@@ -191,18 +211,24 @@
       el.setPointerCapture(ev.pointerId);
       moved = true; landing = false; dx = 0; to = i; into = t.group_id;
       mv = m;
+      const ids = targetIds(t);
+      if (faces().some((f) => takesTabs(f.p, ids))) carry.ids = ids;
       raf = requestAnimationFrame(follow);
     };
     const quiet = () => {
-      cancelAnimationFrame(raf);
-      el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", stop);
+      carry.ids = []; carry.over = null;
+      cancelAnimationFrame(raf); clearTimeout(hover); drag.id = "";
+      for (const [k, f] of heard) window.removeEventListener(k, f as EventListener);
       window.removeEventListener("keydown", esc, true);
     };
     const stop = () => { quiet(); if (m && mv === m) { landing = true; dx = 0; to = m.from; setTimeout(() => { if (mv === m) mv = null; }, 230); } };
     const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape" && m) { ev.preventDefault(); ev.stopPropagation(); stop(); } };
     const up = () => {
+      const beside = drag.id === t.id ? drag.to : null, away = !!drag.id, face = carry.over, ids = carry.ids;
       quiet();
       if (!m) return;
+      if (face) { stop(); giveTabs(face, ids); return; }
+      if (away) { stop(); if (beside) put(t.id, beside); drag.to = null; return; }
       if (mv !== m || m.key !== order) { if (mv === m) mv = null; return; }
       const done = m, at = to, g = into;
       if (at === done.from && g === t.group_id) return stop();
@@ -213,7 +239,9 @@
       setTimeout(() => { if (dropped === done.id) dropped = null; }, 340);
       setTimeout(() => { if (mv === done) mv = null; }, 400);
     };
-    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", stop);
+    // On the window: a quick hand is off the tab before the pointer is captured.
+    const heard: [string, unknown][] = [["pointermove", move], ["pointerup", up], ["pointercancel", stop]];
+    for (const [k, f] of heard) window.addEventListener(k, f as EventListener);
     window.addEventListener("keydown", esc, true);
   }
 
@@ -368,6 +396,7 @@
           in:grow out:grow
           class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
           class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:dropped={dropped === t.id && !held} class:url-target={urlTab === t.id}
+          class:join={!!it.join} class:first={it.join === "first"} class:end={it.join === "end"} class:front={it.front}
           class:drop-before={drop?.id === t.id && !drop.after} class:drop-after={drop?.id === t.id && drop.after}
           style="--gc:{grp?.color ?? 'transparent'}" style:transform={offset(i)}
           role="tab" data-id={t.id} tabindex={t.id === app.s.active_tab_id ? 0 : -1} aria-selected={t.id === app.s.active_tab_id}
@@ -388,7 +417,8 @@
               {:else if ring}<span class="ic" style:color={iso?.color}><Icon name="isolated" size={15} /></span>
               {:else}<span class="ic"><Icon name={t.url === "about:settings" ? "gear" : isPrivate(t) && small ? "private" : "globe"} size={15} /></span>{/if}
               {#if !t.locked && (guest(t) || iso) && !ring}<i class="who" class:alt={iso && !small} style:background={guest(t)?.color ?? iso?.color ?? "var(--dot-neutral)"} aria-hidden="true"></i>{/if}
-              {#if dev.on && (slowed(t) || (small && (t.user_agent || dnsOf(t))))}<i class="flag" title={slowed(t) ? "Network conditions active" : "Another user agent or DNS server"}></i>
+              {#if t.news}<i class="flag news" title="New messages"></i>
+              {:else if dev.on && (slowed(t) || (small && (t.user_agent || dnsOf(t))))}<i class="flag" title={slowed(t) ? "Network conditions active" : "Another user agent or DNS server"}></i>
               {:else if dev.on && t.emulation}<i class="flag emu" title="Device emulation: {t.emulation.name}" aria-label="Device emulation active"></i>{/if}
               {#if small && (t.audible || t.muted)}<i class="tone" title={t.muted ? "Muted" : "Playing sound"}><Icon name={t.muted ? "muted" : "speaker"} size={9} /></i>{/if}
             </span>
@@ -485,6 +515,14 @@
   :global(:root[data-glass]) .tab.active:not(.selected) .in { background: light-dark(#ffffffe0, #ffffff1a); box-shadow: var(--edge), inset 0 0 0 1px light-dark(#ffffff80, #ffffff0f), 0 1px 3px light-dark(#0f101a24, #00000066); }
   .tab.selected .in { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .tab.active.selected .in { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+  /* The tabs of a split are one pill. All of them are visible, so all are lit; the one with the keyboard more. */
+  .tab.join { padding-left: 0; padding-right: 0; }
+  .tab.join.first { padding-left: 1px; } .tab.join.end { padding-right: 1px; }
+  .tab.join .in { border-radius: 0; background: color-mix(in srgb, var(--surface-3) 60%, transparent); }
+  .tab.join.first .in { border-radius: var(--radius) 0 0 var(--radius); } .tab.join.end .in { border-radius: 0 var(--radius) var(--radius) 0; }
+  .tab.join.front .in { background: light-dark(#ffffffa6, #ffffff17); }
+  .tab.join.active .in { background: var(--pill); box-shadow: inset 0 -2px 0 var(--accent), 0 1px 3px light-dark(#0f101a1f, #00000059); }
+  .tab.join:not(.end) .sep { opacity: 1; } .tab.join.end .sep { opacity: 0; }
   .fav { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
   .fav.faded > :not(i) { opacity: 0.5; }
   /* Account colour, on the corner of the icon. */
@@ -500,7 +538,7 @@
   .fav:has(> .who) { --at-who: radial-gradient(circle at calc(23px - var(--dot-size) / 2) calc(23px - var(--dot-size) / 2), transparent calc(var(--dot-size) / 2 + 1.5px), #000 calc(var(--dot-size) / 2 + 2px)); }
   .fav:has(> i) > :is(img, .ic) { mask: var(--cut-who, var(--all)) -3px -3px / 22px 22px no-repeat border-box no-clip, var(--cut-flag, var(--all)) -3px -3px / 22px 22px no-repeat border-box no-clip; mask-composite: intersect; }
   .tone { position: absolute; right: -7px; top: -6px; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; color: var(--text); background: var(--surface-3); }
-  .flag.emu { background: var(--accent); }
+  .flag.emu { background: var(--accent); } .flag.news { width: 7px; height: 7px; background: var(--danger); animation: pop 220ms var(--ease-out); }
   .sep { position: absolute; right: 0; top: 50%; height: 14px; margin-top: -8px; width: 1px; background: var(--border-strong); pointer-events: none; transition: opacity var(--dur); }
   .tab.active .sep, .tab:hover .sep, .tab:has(+ .tab:hover) .sep, .tab:has(+ .tab.active) .sep, .tab.pinned .sep, .tab.last .sep, .scroller > :last-child .sep { opacity: 0; }
   .title { flex: 1; font-size: 12.5px; color: var(--text-muted); text-overflow: clip; mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); transition: color var(--dur) var(--ease-out); }

@@ -69,6 +69,12 @@ impl App {
         true
     }
 
+    pub(super) fn ext_windows_hide(&self) {
+        for w in &self.xt.windows {
+            w.win.set_visible(false);
+        }
+    }
+
     pub fn ext_windows_open(&mut self, target: &EventLoopWindowTarget<Ev>) {
         for w in std::mem::take(&mut self.xt.wanted) {
             if !self.ext_may_run(&w.id, &w.session) {
@@ -222,9 +228,10 @@ impl App {
     pub(super) fn ext_may_run(&self, id: &str, sid: &str) -> bool {
         // Nothing of a locked profile is on the screen.
         let open = self.b.session(sid).is_some_and(|s| !s.locked());
-        open && self.xt.list.iter().any(|e| {
-            e.id == id && e.enabled && !e.removed && !e.off_sessions.iter().any(|s| s == sid)
-        })
+        let sid = self.b.account(sid);
+        let isolated = self.b.isolated(&sid);
+        let mut list = self.xt.list.iter();
+        open && list.any(|e| e.id == id && e.runs_in(&sid, isolated))
     }
 
     /// A window ends with its extension and its account, and when the account gets another connection.

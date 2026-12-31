@@ -1060,6 +1060,7 @@ impl App {
         self.guard.yes.clear();
         self.moments_end(true);
         self.points_end(true);
+        crate::compare::retain_owner(&Who::user().id);
         self.guard_show();
         self.guard_loose_ends();
         // `guard_rules` makes it again.

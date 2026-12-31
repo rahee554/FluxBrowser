@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { app, activeTab, hostOf, isolatedOf, newTab, sessionOf } from "./store.svelte";
+  import { app, activeTab, hostOf, isolatedOf, lists, newTab, sessionOf } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import { openMenu, ui } from "./ui.svelte";
   import { hint } from "./shortcuts";
@@ -9,10 +9,13 @@
   import Logo from "./Logo.svelte";
   import Customise from "./Customise.svelte";
   import { background } from "./background";
+  import type { Tab } from "./types";
   import { secretOf } from "./profiles.svelte";
 
   // Drawn by the chrome for a new tab, and when no tab is open. No page process is started for it.
-  const tab = $derived(activeTab(app.s));
+  /** `on`: in a split, the tab of this tile. */
+  let { on }: { on?: Tab } = $props();
+  const tab = $derived(on ?? activeTab(app.s));
   const priv = $derived(!!tab && !!sessionOf(app.s, tab.session_id)?.temporary);
   // The secret profile keeps nothing either, and what the main tabs visited is not shown in it.
   const sec = $derived(tab ? secretOf(sessionOf(app.s, tab.session_id)) && sessionOf(app.s, tab.session_id) : undefined);
@@ -23,20 +26,23 @@
 
   const show = $derived(app.s.settings.new_tab ?? { search: true, clock: false, bookmarks: true, visited: true, recent: false, dim: 30 });
   interface Tile { url: string; title: string; host: string; icon?: string | null }
+  // Read only when the history changes, not with each change of a tab.
+  const often = $derived.by(() => {
+    if (priv || sec || !show.visited) return [];
+    const by = new Map<string, Tile & { n: number }>();
+    for (const h of lists.history.slice(0, 1500)) {
+      const host = hostOf(h.url), t = by.get(host);
+      if (t) t.n++; else if (/^https?:/i.test(h.url)) by.set(host, { url: new URL("/", h.url).href, title: name(host), host, n: 1 });
+    }
+    return [...by.values()].sort((a, b) => b.n - a.n).slice(0, 12);
+  });
   // Bookmarks first, then the sites visited most often. One tile per site.
   const tiles = $derived.by(() => {
     if (priv || sec) return [];
     const out: Tile[] = [], seen = new Set<string>();
     const add = (t: Tile) => { if (!seen.has(t.host) && /^https?:/i.test(t.url)) { seen.add(t.host); out.push(t); } };
-    if (show.bookmarks) for (const b of (app.s.bookmarks ?? []).slice(0, show.visited ? 4 : 8)) add({ url: b.url, title: b.title || hostOf(b.url), host: hostOf(b.url), icon: b.favicon });
-    if (show.visited) {
-      const by = new Map<string, Tile & { n: number }>();
-      for (const h of (app.s.history ?? []).slice(0, 1500)) {
-        const host = hostOf(h.url), t = by.get(host);
-        if (t) t.n++; else if (/^https?:/i.test(h.url)) by.set(host, { url: new URL("/", h.url).href, title: name(host), host, n: 1 });
-      }
-      for (const t of [...by.values()].sort((a, b) => b.n - a.n).slice(0, 12)) add({ ...t, icon: app.s.tabs.find((x) => hostOf(x.url) === t.host)?.favicon });
-    }
+    if (show.bookmarks) for (const b of lists.bookmarks.slice(0, show.visited ? 4 : 8)) add({ url: b.url, title: b.title || hostOf(b.url), host: hostOf(b.url), icon: b.favicon });
+    for (const t of often) add({ ...t, icon: app.s.tabs.find((x) => hostOf(x.url) === t.host)?.favicon });
     return out.slice(0, 8);
   });
   const recent = $derived(show.recent && !priv && !sec ? app.s.recently_closed.filter((r, i, all) => /^https?:/i.test(r.url) && all.findIndex((x) => x.url === r.url) === i).slice(0, 5) : []);

@@ -75,7 +75,8 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 ## Debugging port (OD-022)
 
 `developer.debug_port`, off by default, applies at start. WebView2 then listens on 127.0.0.1:9222 (or the next free port up
-to 9231) without a password.
+to 9231) without a password. Since 0.3.0 the switch is used up after one run unless `developer.debug_port_keep` ("Open it at every
+start") is on (`app.rs:293-298`, `model.rs:575-577`).
 
 - Any program on the computer can read and control every page in the main browser process, private tabs included.
 - The interface (the only view with IPC) runs in a browser process of its own that has no port. Sessions with their own
@@ -89,7 +90,7 @@ to 9231) without a password.
 | Data | How | Who can read it |
 |---|---|---|
 | Private tabs | Nothing is written (InPrivate). | - |
-| Secret profile folder | Sealed while locked (`vault.rs`): X25519 and ChaCha20-Poly1305. The private key is wrapped with Argon2id from the PIN, then DPAPI. | The PIN holder, as this Windows user. |
+| Secret profile folder | Sealed while locked (`vault.rs`): X25519 and ChaCha20-Poly1305. The private key is wrapped with Argon2id from the PIN, then DPAPI. **Not sealed while a tab of the profile runs after the lock** ("Stay active", or a messaging tab with "Notifications while it is locked", OD-045, OD-047): `profilecmd.rs:579-590`. A kept tab in a call may go on using the camera or microphone (known limit). After a restart nothing arrives until the PIN was entered once. | The PIN holder, as this Windows user; while such a tab runs, anyone who can read the folder. |
 | Secret profile tab addresses in `flux.db` | Sealed to the same key. | As above. |
 | `flux.db` rows: tabs, history, bookmarks, closed tabs, site zoom, settings | `crypt.rs`: ChaCha20-Poly1305, key wrapped by DPAPI. | Programs of this Windows user. |
 | Saved passwords in `flux.db` | Sealed per login (`logins.rs`), with its own key wrapped by DPAPI. Also in a portable copy. | Programs of this Windows user. |
@@ -107,6 +108,14 @@ to 9231) without a password.
   starts empty and says so. An older Flux cannot read the encrypted `flux.db`.
 
 Full reasoning and the open limits: [OD-030](decisions/OD-030-encryption-at-rest.md).
+
+## Clearing one site (OD-044, 0.3.0)
+
+- `site_clear` (history, stored data and answers of one website) acts on one session only (`site.rs`, `app/sitecmd.rs`). Seen
+  in the running app on 2026-12-31 with two sessions on one site: the isolated one was signed out, the main one kept its cookie and
+  its storage. A test in the repository for this (required by OD-044) is still missing.
+- Agents are refused for it and for the history removals (`automation.rs:581`). Only the user's window can start it.
+- Stored files that WebView2 keeps per site cannot be deleted one site at a time (OD-044, Limits).
 
 ## Page tools and run_script (OD-032)
 

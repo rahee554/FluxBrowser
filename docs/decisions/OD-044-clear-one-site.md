@@ -1,13 +1,25 @@
 # OD-044: Clear or reset one site
 
-**Status:** PROPOSED (plan only). Owner asked in chat on 2026-12-31: "plan the Reset and Cleaning history per site as well".
-Nothing is built. Two questions are open (below).
+**Status:** PROPOSED. Work on it started on the owner's word in chat, 2026-12-31, quoted: "star working on the ppanned stuff for 0.3.0".
+Only the owner sets APPROVED. The
+recommended answers are used until the owner says otherwise: open tabs of the site load again; "Clear this site when I close it" comes
+later. Owner asked in chat on 2026-12-31: "plan the Reset and Cleaning history per site as well".
+
 
 ## What there is today
 
 - "Clear browsing data" works for all sites at once, by time (`clear_browsing_data` in `app.rs`).
 - Developer Mode has "reset site" for the open tab (`site_reset` in `toolcmd.rs`): it deletes the stored data of one origin and reloads.
 - History can only be cleared by time. There is no list of sites and what they keep.
+
+## Built so far (2026-12-31, not approved)
+
+- Address bar "Clear this site…" window with history, stored data and permissions of one site in one session:
+  `apps/desktop/src/site.rs`, `apps/desktop/src/app/sitecmd.rs` (`site_clear`), `ui/src/lib/AddressBar.svelte:92`, `ClearData.svelte`.
+  Live run 2026-12-31 (main session report). Status: IN_PROGRESS, REGISTRY R32-6.
+- Not built: step 2 (history menu) and step 5 (Settings "Sites" list). The two-session test required by the Rules is not in the
+  evidence yet.
+- Agents refused: `automation.rs:581`.
 
 ## Plan
 

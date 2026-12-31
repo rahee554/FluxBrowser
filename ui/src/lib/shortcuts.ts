@@ -6,6 +6,7 @@ import { dev, feat } from "./edition";
 import { goProfile, isLocked, profileMenu, secretProfile } from "./profiles.svelte";
 import { flip } from "./flip";
 import type { DeveloperSettings } from "./types";
+import { nextTile, splitKey, splitOf, stripTabs, tabsOf } from "./split.svelte";
 import { closeWithUndo, groupNow, newGroupDialog } from "./actions";
 
 export interface Shortcut { id: string; label: string; group: string; keys: string[]; /** Needs Developer Mode, or one of its features. */ dev?: true | keyof DeveloperSettings; run: () => void }
@@ -18,17 +19,21 @@ const withTab = (f: (id: string) => void) => () => { const t = act(); if (t) f(t
 function moveActive(dir: -1 | 1) {
   const vt = visibleTabs(app.s), t = act();
   if (!t) return;
-  const n = vt[vt.indexOf(t) + dir];
+  // Tabs side by side move as one, past the next tab that is not among them.
+  const x = splitOf(app.s, t.id), own = x ? tabsOf(x.root) : [];
+  let i = vt.indexOf(t) + dir;
+  while (vt[i] && own.includes(vt[i].id)) i += dir;
+  const n = vt[i];
   if (!n) return;
   const rest = app.s.tabs.filter((x) => x.id !== t.id);
   send({ cmd: "move_tab", id: t.id, index: rest.findIndex((x) => x.id === n.id) + (dir > 0 ? 1 : 0), group_id: n.group_id });
 }
 function step(dir: -1 | 1) {
-  const vt = visibleTabs(app.s), t = act();
+  const vt = stripTabs(app.s), t = act();
   if (vt.length) send({ cmd: "activate_tab", id: vt[((t ? vt.indexOf(t) : 0) + dir + vt.length) % vt.length].id });
 }
 function nth(n: number) {
-  const vt = visibleTabs(app.s), t = n === 9 ? vt[vt.length - 1] : vt[n - 1];
+  const vt = stripTabs(app.s), t = n === 9 ? vt[vt.length - 1] : vt[n - 1];
   if (t) send({ cmd: "activate_tab", id: t.id });
 }
 function findNext(dir: 1 | -1) {
@@ -73,6 +78,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "move_right", label: "Move tab right", group: "Tabs", keys: ["Ctrl+Shift+PageDown"], run: () => moveActive(1) },
   { id: "group_tabs", label: "Group or ungroup the selected tabs", group: "Tabs", keys: ["Ctrl+G"], run: () => groupNow(chosen()) },
   { id: "new_group", label: "Group the selected tabs with a name", group: "Tabs", keys: ["Ctrl+Shift+G"], run: () => { const ids = chosen(); if (ids.length) newGroupDialog(ids); } },
+  { id: "split", label: "Show two tabs side by side, or end it", group: "Tabs", keys: ["Alt+Shift+N"], run: splitKey },
+  { id: "tile_next", label: "Next page of the split", group: "Tabs", keys: ["Alt+Shift+Right"], run: () => nextTile(1) },
+  { id: "tile_prev", label: "Previous page of the split", group: "Tabs", keys: ["Alt+Shift+Left"], run: () => nextTile(-1) },
   { id: "back", label: "Back", group: "Navigation", keys: ["Alt+Left"], run: withTab((id) => send({ cmd: "back", id })) },
   { id: "forward", label: "Forward", group: "Navigation", keys: ["Alt+Right"], run: withTab((id) => send({ cmd: "forward", id })) },
   { id: "reload", label: "Reload", group: "Navigation", keys: ["Ctrl+R", "F5"], run: withTab((id) => send({ cmd: "reload", id })) },

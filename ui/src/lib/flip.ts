@@ -1,4 +1,5 @@
-import { activeTab, app, visibleTabs } from "./store.svelte";
+import { activeTab, app } from "./store.svelte";
+import { stripTabs } from "./split.svelte";
 import { send } from "./ipc.svelte";
 import { ui } from "./ui.svelte";
 import { look } from "./edition";
@@ -12,7 +13,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 export function flip(dir: 1 | -1) {
   const f = ui.flip;
   if (f) { f.at = (f.at + dir + f.ids.length) % f.ids.length; f.shown = true; return; }
-  const tabs = visibleTabs(app.s), now = activeTab(app.s);
+  const tabs = stripTabs(app.s), now = activeTab(app.s);
   if (tabs.length < 2) return;
   const order = look().tab_switch === "order" ? tabs : [...tabs].sort((a, b) => Number(b === now) - Number(a === now) || b.last_active_at - a.last_active_at);
   const from = now ? order.indexOf(now) : -1;

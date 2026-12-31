@@ -20,6 +20,8 @@ const SPARE_KEEP: Duration = Duration::from_secs(10);
 const POP_REOPEN: Duration = Duration::from_millis(400);
 /// How long an extension has to open its panel before Flux says that it needs a page.
 const PANEL_WAIT: Duration = Duration::from_millis(1500);
+/// The engine says that an extension is in before its scripts reach the pages. One that loads at once comes up without them.
+const SCRIPTS_IN: Duration = Duration::from_millis(500);
 /// A popup with a text field ready takes the keyboard this long after it reported its size.
 const POP_TYPING: Duration = Duration::from_millis(250);
 
@@ -86,6 +88,8 @@ pub struct ExtState {
     dirty: HashSet<String>,
     /// Tabs whose page may have loaded before a newly added extension: safe to load again.
     fresh: HashSet<String>,
+    /// Started because a page needs them: account, tab and names. The page loads again when they are there.
+    woke: Vec<(String, String, Vec<String>)>,
     popup: Option<Popup>,
     /// Windows of their own, and those that the event loop still has to build.
     pub(super) windows: Vec<super::extwin::ExtWin>,
@@ -139,6 +143,7 @@ impl ExtState {
             redo: HashSet::new(),
             dirty: HashSet::new(),
             fresh: HashSet::new(),
+            woke: Vec::new(),
             popup: None,
             windows: Vec::new(),
             wanted: Vec::new(),
@@ -228,6 +233,13 @@ impl App {
                 enabled: e.enabled,
                 pinned: e.pinned,
                 off_sessions: e.off_sessions.clone(),
+                isolated: e.isolated,
+                wakes: e.wakes(),
+                waiting: {
+                    let of = |s: &&Session| e.waits_in(self.b.isolated(&self.b.account(&s.id)));
+                    let it = self.b.sessions.iter().filter(of);
+                    it.map(|s| s.id.clone()).collect()
+                },
                 compat: e.compat,
                 reasons: e.reasons.clone(),
                 native_messaging: e.native_messaging,
@@ -290,16 +302,20 @@ impl App {
         if self.ext_session_of(profile).is_some_and(|s| s.temporary) {
             return self.ext_synced(profile.to_string(), vec![], false);
         }
+        let sid = self.ext_session_of(profile).map(|s| s.id.clone());
+        let sid = self.b.account(&sid.unwrap_or_default());
+        let isolated = self.b.isolated(&sid);
+        let runs = |e: &Ext| e.runs_in(&sid, isolated);
         let missing = self
             .xt
             .list
             .iter()
-            .filter(|e| !e.removed && e.applied.get(profile) != Some(&e.version));
+            .filter(|e| !e.removed && e.applied.get(profile) != Some(&e.version))
+            .filter(|e| runs(e) || e.applied.contains_key(profile));
         if known_only(missing.map(|e| e.greeted || !e.applied.is_empty())) {
             let until = std::time::Instant::now() + GREETING;
             self.xt.quiet.insert(profile.to_string(), until);
         }
-        let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let wants = self
             .xt
             .list
@@ -307,11 +323,13 @@ impl App {
             .filter(|e| !e.removed)
             // A theme installed before themes were rejected would crash WebView2 on every start.
             .filter(|e| crate::ext::manifest::read(std::path::Path::new(&e.dir)).is_ok())
+            // One that is off needs no copy there. A copy that is there already keeps its data.
+            .filter(|e| runs(e) || e.applied.contains_key(profile))
             .map(|e| wv::Want {
                 id: e.id.clone(),
                 dir: e.dir.clone().into(),
                 version: e.version.clone(),
-                enabled: e.enabled && !sid.as_ref().is_some_and(|s| e.off_sessions.contains(s)),
+                enabled: runs(e),
             })
             .collect();
         let applied = self
@@ -432,6 +450,8 @@ impl App {
         let live: HashSet<&str> = self.b.sessions.iter().map(|s| s.profile.as_str()).collect();
         for e in &mut self.xt.list {
             e.applied.retain(|p, _| live.contains(p.as_str()));
+            e.on_sessions.retain(|s| self.b.session(s).is_some());
+            e.off_sessions.retain(|s| self.b.session(s).is_some());
         }
         self.xt
             .list
@@ -467,6 +487,18 @@ impl App {
         if self.xt.dirty.remove(&profile) {
             self.ext_sync_profile(&profile);
         }
+        // With another round under way, it is that one that brings what these pages wait for.
+        let ready = !self.xt.busy.contains(&profile);
+        for i in (0..self.xt.woke.len()).rev() {
+            if ready && self.xt.woke[i].0 == profile {
+                let (_, tab, names) = self.xt.woke.remove(i);
+                let px = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(SCRIPTS_IN);
+                    let _ = px.send_event(Ev::Ext(ExtEv::Started(tab, names)));
+                });
+            }
+        }
         // Only if the user is still in that account.
         let here = self.ext_popup_home().is_some_and(|(p, ..)| p == profile);
         if let Some(l) = self.xt.later.take_if(|l| l.profile == profile)
@@ -474,6 +506,101 @@ impl App {
         {
             self.ext_open_popup(&l.id, l.right, l.top, l.focus);
         }
+    }
+
+    /// Extensions that wait in the isolated session of this tab (`ext::need`).
+    fn ext_waiting(&self, tab: &str) -> Vec<&Ext> {
+        let sid = self.b.tab(tab).map(|t| self.b.account(&t.session_id));
+        let Some(s) = sid.and_then(|s| self.b.isolated(&s)) else {
+            return vec![];
+        };
+        let l = self.xt.list.iter();
+        l.filter(|e| e.waits_in(Some(s))).collect()
+    }
+
+    /// Ask the page whether somebody signs in there, or whether it can load again without losing what was typed.
+    fn ext_ask_page(&self, tab: &str, started: Option<Vec<String>>) {
+        let Some(v) = self.views.get(tab) else { return };
+        let (px, t) = (self.proxy.clone(), tab.to_string());
+        let _ = v.evaluate_script_with_callback(ext::need::PAGE_JS, move |r| {
+            let _ = px.send_event(Ev::Ext(ExtEv::Page(t.clone(), started.clone(), r)));
+        });
+    }
+
+    /// The page of an isolated tab is there: start what it calls for.
+    pub(super) fn ext_need(&mut self, tab: &str) {
+        let Some(page) = self.b.tab(tab).and_then(|t| url::Url::parse(&t.url).ok()) else {
+            return;
+        };
+        if !matches!(page.scheme(), "http" | "https") {
+            return;
+        }
+        let waiting = self.ext_waiting(tab);
+        let logins = |e: &&Ext| {
+            e.isolated == ext::need::Isolated::Needed && e.wakes() == ext::need::Wakes::Logins
+        };
+        if waiting.iter().any(logins) {
+            self.ext_ask_page(tab, None);
+        }
+        let made = waiting.iter().filter(|e| e.made_for(&page));
+        let made = made.map(|e| e.id.clone()).collect();
+        self.ext_wake(tab, made);
+    }
+
+    /// Start these in the isolated session of this tab, for good. The page gets them by loading again.
+    fn ext_wake(&mut self, tab: &str, ids: Vec<String>) {
+        let sid = self.b.tab(tab).map(|t| self.b.account(&t.session_id));
+        let (Some(sid), Some(profile)) = (sid, self.b.profile_of(tab)) else {
+            return;
+        };
+        let mut names = vec![];
+        for e in self.xt.list.iter_mut().filter(|e| ids.contains(&e.id)) {
+            e.on_sessions.push(sid.clone());
+            names.push(e.name.clone());
+        }
+        if names.is_empty() {
+            return;
+        }
+        tracing::info!(
+            "{} extension(s) started in an isolated session",
+            names.len()
+        );
+        self.ext_save();
+        self.xt.synced.remove(&profile);
+        self.xt.woke.push((profile.clone(), tab.into(), names));
+        self.ext_sync_profile(&profile);
+        self.touch();
+    }
+
+    fn ext_page_said(&mut self, tab: &str, started: Option<Vec<String>>, said: &str) {
+        let Some(names) = started else {
+            if said.contains("login") {
+                let l = self.ext_waiting(tab).into_iter();
+                let l = l.filter(|e| {
+                    e.isolated == ext::need::Isolated::Needed
+                        && e.wakes() == ext::need::Wakes::Logins
+                });
+                let l = l.map(|e| e.id.clone()).collect();
+                self.ext_wake(tab, l);
+            }
+            return;
+        };
+        if !self.b.shows_page(tab) {
+            return;
+        }
+        let (who, typed) = (
+            names.join(" and "),
+            said.contains("typed") || platform::by_form(tab),
+        );
+        let is = if names.len() > 1 { "are" } else { "is" };
+        if typed {
+            let it = if names.len() > 1 { "them" } else { "it" };
+            let say = format!("{who} {is} on in this session now. Reload the page to use {it}.");
+            return self.toast("info", &say);
+        }
+        tracing::debug!("page loaded again for an extension");
+        self.nav(tab, "reload");
+        self.toast("info", &format!("{who} {is} on in this session now."));
     }
 
     /// The extensions could not be put into this account: the button that waits for them says so.
@@ -557,9 +684,7 @@ impl App {
         }
         match self.xt.list.iter_mut().find(|x| x.id == e.id) {
             Some(old) => {
-                e.enabled = old.enabled;
-                e.pinned = old.pinned;
-                e.off_sessions = old.off_sessions.clone();
+                e.keep_choices(old);
                 // Same version (re-install over the same folder): force profiles to reload it.
                 let keeps = !old.removed && ext::keeps_data(old, &e);
                 e.applied = old
@@ -841,6 +966,16 @@ impl App {
         }
     }
 
+    /// Its button was pressed in an isolated tab where it waits.
+    fn ext_wake_front(&mut self, id: &str) {
+        let Some(tab) = self.b.active_tab_id.clone() else {
+            return;
+        };
+        if self.ext_waiting(&tab).iter().any(|e| e.id == id) {
+            self.ext_wake(&tab, vec![id.into()]);
+        }
+    }
+
     /// `popup`: the page to show, or with `click` the one that only tells the worker something.
     fn ext_load_popup(
         &mut self,
@@ -850,6 +985,7 @@ impl App {
         (right, top): (f64, f64),
         focus: bool,
     ) {
+        self.ext_wake_front(id);
         let on = |e: &&Ext| e.id == id && e.enabled && !e.removed;
         let Some(e) = self.xt.list.iter().find(on) else {
             return;
@@ -867,7 +1003,7 @@ impl App {
             );
             return;
         };
-        if e.off_sessions.contains(&sid) {
+        if e.off_sessions.contains(&self.b.account(&sid)) {
             self.toast("info", "This extension is switched off for this account");
             return;
         }
@@ -1014,6 +1150,7 @@ impl App {
     }
 
     fn ext_open_options(&mut self, id: &str) {
+        self.ext_wake_front(id);
         let Some(e) = self.xt.list.iter().find(|e| e.id == id) else {
             return;
         };
@@ -1072,6 +1209,7 @@ impl App {
                     self.ext_sync_profile(&p);
                 } else {
                     self.ext_later_failed(&p);
+                    self.xt.woke.retain(|w| w.0 != p);
                     // Their pages have been used without it by the time a later sync works.
                     let b = &self.b;
                     self.xt
@@ -1156,6 +1294,8 @@ impl App {
             }
             ExtEv::WindowClose(n) => self.ext_window_close(n),
             ExtEv::Command(id, name, own) => self.ext_command(&id, &name, own),
+            ExtEv::Started(tab, names) => self.ext_ask_page(&tab, Some(names)),
+            ExtEv::Page(tab, started, said) => self.ext_page_said(&tab, started, &said),
             ExtEv::PanelLate(id) => {
                 let front = self.b.active_tab_id.as_deref();
                 let page = front.is_some_and(|t| self.b.shows_page(t));
@@ -1195,11 +1335,12 @@ impl App {
                 let profile = profile.map(|s| s.profile.clone());
                 if let Some(profile) = profile {
                     let sid = self.ext_session_of(&profile).map(|s| s.id.clone());
+                    let sid = sid.map(|s| self.b.account(&s));
+                    let isolated = sid.as_ref().and_then(|s| self.b.isolated(s));
                     let key = |id: &str| self.xt.page_key(id);
                     let on = |id: &str| {
-                        let on = |e: &&Ext| e.id == id && e.enabled && !e.removed;
-                        let e = self.xt.list.iter().find(on);
-                        e.is_some_and(|e| !sid.as_ref().is_some_and(|s| e.off_sessions.contains(s)))
+                        let e = self.xt.list.iter().find(|e| e.id == id);
+                        e.is_some_and(|e| e.runs_in(sid.as_deref().unwrap_or(""), isolated))
                     };
                     let own = ext::worker::own_page(&url, key);
                     let own = own.filter(|(id, _)| on(id)).map(|(_, page)| page);
@@ -1307,11 +1448,26 @@ impl App {
                 session_id,
                 enabled,
             } => {
+                let session_id = &self.b.account(session_id);
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
                     e.off_sessions.retain(|s| s != session_id);
-                    if !*enabled {
-                        e.off_sessions.push(session_id.clone());
+                    e.on_sessions.retain(|s| s != session_id);
+                    match *enabled {
+                        true if self.b.isolated(session_id).is_some() => {
+                            e.on_sessions.push(session_id.clone())
+                        }
+                        true => {}
+                        false => e.off_sessions.push(session_id.clone()),
                     }
+                    self.ext_save();
+                    self.ext_resync();
+                }
+            }
+            Cmd::ExtSetIsolated { id, mode } => {
+                if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
+                    e.isolated = *mode;
+                    // Where it runs only because it was needed once, it waits again.
+                    e.on_sessions.clear();
                     self.ext_save();
                     self.ext_resync();
                 }

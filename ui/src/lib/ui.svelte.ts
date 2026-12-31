@@ -32,6 +32,8 @@ export const ui = $state({
   findHit: { index: 0, count: 0 },
   downloads: false,
   clearData: false,
+  /** The website of this tab is about to be cleared: its address and the name of the session. */
+  clearSite: null as null | { tab: string; host: string; session?: string },
   selection: [] as string[],
   toasts: [] as Toast[],
   /** Saved site permissions, asked for when Settings shows them. */
@@ -44,6 +46,8 @@ export const ui = $state({
   /** Address of a store page that offers a theme, which cannot be installed. */
   themeUrl: "",
   zoomPop: false,
+  /** The ready layouts of the split view, below this point of the window. */
+  splitPop: null as null | { right: number; y: number; opener: HTMLElement },
   zoomSeen: 0,          // counts up when a key changed the zoom
   focusAddress: 0,      // not 0: asked for; the address bar sets it back
   tasks: false,         // task manager (lazy chunk)

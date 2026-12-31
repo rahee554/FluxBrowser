@@ -148,6 +148,55 @@ Release builds in turns on one computer, medians. All numbers: [results](../benc
 - An endless CSS animation in the bars costs about 140 ms of processor time per second. Movement there ends after a few beats
   (docs/UI_DESIGN.md).
 
+## 0.3.0 work (2026-12-31, live runs, private bytes of the process tree)
+
+Numbers from the owner's live runs reported by the main session. No benchmark file is stored for them yet.
+
+| Case | Without | With |
+|---|---|---|
+| Six Wikipedia tabs, one session, "Share memory between tabs of one website" off / on | 538 MB (589 MB second run) | 380 MB (364 MB second run) |
+| Bitwarden in six isolated sessions, extension on demand | 358 MB (it waits) | 895 MB (it runs in all six) |
+
+- Unloading after one hour (default, `model.rs:806`) was checked with a one-minute setting only.
+- Still open: the memory of each switched-off feature (R33-8), split-view memory and idle CPU (SPLIT-2), and the stress table
+  (PERF-3).
+- Rows: [REGISTRY](tasks/REGISTRY.md) R33-1, R33-4, R33-5, R33-9, R33-12.
+
+### Back and Forward from memory (`keep_page`)
+
+Five public sites, 15 Backs, medians (live runs, 2026-12-31; no benchmark file stored yet):
+
+| Case | First paint | Load | Page there |
+|---|---|---|---|
+| Visit (first time) | 636 ms | 1396 ms | - |
+| Back | - | - | 11 ms |
+
+- 11 of the 15 Backs came from memory. The Back on stackoverflow never did; the reason is not known.
+
+Memory of the whole test browser after eight pages in one tab:
+
+| Setting | Memory |
+|---|---|
+| Off | 179 MB |
+| One page kept (0.3.0 default) | 206-214 MB |
+| Two pages kept | 287-371 MB |
+| Engine default (six pages) | about 497 MB |
+
+Second visits, eight pages, medians:
+
+| Visit | First paint | Load | From the network |
+|---|---|---|---|
+| First visit | 1096 ms | 1480 ms | 454 KB |
+| Second visit | 408 ms | 834 ms | 36 KB |
+| After a restart | 564 ms | 1072 ms | 32 KB |
+
+Not measured: a second visit an hour later, 20 sites, and a comparison with 0.2.8. Steps 3 and 5 of OD-043 are not built.
+
+### Restart
+
+- "Restart now" and closing Flux: the window goes away at once (cloaked first, `platform.rs` `vanish`). Checked 3 of 3 with an
+  engine that does not answer. The engine is ended after 15 seconds (CHANGELOG 0.3.0, Fixed).
+
 ## Cost of new visuals (2026-12-25, not measured)
 
 - Live wallpapers (`LiveWallpaper.svelte`): reduced size, 30 frames a second, low-power WebGL. They stand still when Flux

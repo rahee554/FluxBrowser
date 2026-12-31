@@ -569,10 +569,18 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         }
         "permission_answer" => Err("only the user can answer a site's question".into()),
         "sign_in_with" => Err("only the user can choose the session to sign in with".into()),
+        "ext_set_isolated" => Err("only the user can choose where extensions run".into()),
         "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
             Err("only the user can allow a site something".into())
+        }
+        "split_make" | "split_add" | "split_swap" | "split_pick" | "split_take_out"
+        | "split_end" | "split_share" | "split_layout" => {
+            Err("only the user can arrange tabs side by side".into())
+        }
+        "site_clear" | "history_remove" | "history_remove_site" => {
+            Err("only the user can clear a website".into())
         }
         "update_check" | "update_install" | "restart" => {
             Err("only the user can update or restart Flux".into())

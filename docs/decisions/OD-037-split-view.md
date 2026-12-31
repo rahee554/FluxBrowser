@@ -1,7 +1,17 @@
 # OD-037: Split view and cut-outs of tabs (plan for 0.3)
 
-**Status:** PROPOSED. The owner asked for a plan on 2026-12-30. Nothing is built. Work starts when the owner has answered the questions at
-the end. Answers question Q11 of `project-discovery.md`.
+**Status:** PROPOSED. Work on it started on the owner's word in chat, 2026-12-31, quoted: "star working on the ppanned stuff for 0.3.0".
+Only the owner sets APPROVED.
+
+**Work status (2026-12-31):** built in the main tree without APPROVED: split state and places (`split.rs`), interface
+(`Splits.svelte`, `SplitDrop.svelte`, `SplitPicker.svelte`, `split.svelte.ts`), IPC in `docs/IPC.md`, agents refused
+(`automation.rs:577-579`). Tracked in [REGISTRY](../tasks/REGISTRY.md) SPLIT-1 and SPLIT-2 and SPLIT-4 (IN_PROGRESS). Not built: cut-outs
+(SPLIT-5), switcher pictures, measurements. Deviation from the plan text below: Rust sends the tree, not rectangles; the
+interface draws the same tree with the same sizes (`split.rs`). "Open link in split view" is TEST_VERIFIED only (native menu not
+driven). Reason for the work start: owner's chat 2026-12-31 "star working on the ppanned stuff for 0.3.0". That is not an approval of this record.
+
+The questions at the end were not answered one by one, so the recommended answers are used until the owner says otherwise: the cut is a
+live part of the page, at most six tiles, the bar of a tile is always visible. The plan was asked for on 2026-12-30. Answers question Q11 of `project-discovery.md`.
 
 Owner chat, 2026-12-30, quoted: "Also there should be tab switching option for the later where we can crop a specific part of the tab and
 we use multiple split views of multiple tabs at once flexibily and customizably.. plan this for 0.3 FIRST UNDERSTNAD and thne plan

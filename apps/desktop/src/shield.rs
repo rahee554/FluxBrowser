@@ -2,7 +2,10 @@
 //! filtering, URL rewrites (HTTPS upgrade, tracking-parameter stripping) and the privacy settings.
 //! This file is pure logic plus the list updater; the WebView2 hooks live in `shield/webview.rs`.
 use crate::Ev;
-use adblock::{lists::FilterSet, lists::ParseOptions, request::Request, Engine};
+use adblock::{
+    cosmetic_filter_cache::UrlSpecificResources, lists::FilterSet, lists::ParseOptions,
+    request::Request, Engine,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -308,6 +311,28 @@ pub enum Job {
     Rebuild,
 }
 
+/// The answer to one view's last question, so that the same one is not worked out again.
+pub struct Last<K, V>(Option<(K, V)>);
+
+impl<K, V> Default for Last<K, V> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, V> Last<K, V> {
+    pub fn get(&mut self, key: K, make: impl FnOnce() -> V) -> &V {
+        if self.0.as_ref().is_some_and(|(k, _)| *k != key) {
+            self.0 = None;
+        }
+        &self.0.get_or_insert_with(|| (key, make())).1
+    }
+}
+
+/// A view's last rule lookup, by (address, engine generation). The address, not only the host:
+/// `$generichide` exceptions depend on it.
+pub type PageRules = Last<(String, u64), UrlSpecificResources>;
+
 pub struct Shield {
     dir: PathBuf,
     engine: RwLock<Option<Arc<Engine>>>,
@@ -518,26 +543,43 @@ impl Shield {
             .is_ok_and(|r| eng.check_network_request(&r).should_block())
     }
 
-    /// Hide-CSS for a page URL (host-specific rules); None when cosmetic filtering is off for it.
-    pub fn cosmetic_for(&self, tab: &str, url: &str) -> Option<String> {
-        if !self.cfg.read().unwrap().cosmetic || !self.active(tab, url) {
+    /// Is cosmetic filtering on for this tab on this page?
+    pub fn cosmetic_on(&self, tab: &str, url: &str) -> bool {
+        self.cfg.read().unwrap().cosmetic && self.active(tab, url)
+    }
+
+    /// The rules of a page URL; None when cosmetic filtering is off for it. `last` is only read
+    /// while it is on, so switching off needs no reset.
+    pub fn cosmetic_for<'a>(
+        &self,
+        tab: &str,
+        url: &str,
+        last: &'a mut PageRules,
+    ) -> Option<&'a UrlSpecificResources> {
+        if !self.cosmetic_on(tab, url) {
             return None;
         }
+        // Read before the engine: a swap in between only means one lookup more next time.
+        let epoch = self.epoch.load(Ordering::Relaxed);
         let eng = self.engine.read().unwrap().clone()?;
-        Some(hide_css(
-            eng.url_cosmetic_resources(url).hide_selectors.iter(),
-        ))
+        Some(last.get((url.into(), epoch), || eng.url_cosmetic_resources(url)))
     }
 
     /// Generic class/id hide rules for the classes and ids present on a page.
-    pub fn generic_css(&self, tab: &str, url: &str, classes: &[String], ids: &[String]) -> String {
-        if !self.cfg.read().unwrap().cosmetic || !self.active(tab, url) {
+    pub fn generic_css(
+        &self,
+        tab: &str,
+        url: &str,
+        classes: &[String],
+        ids: &[String],
+        last: &mut PageRules,
+    ) -> String {
+        let Some(r) = self.cosmetic_for(tab, url, last) else {
             return String::new();
-        }
+        };
         let Some(eng) = self.engine.read().unwrap().clone() else {
             return String::new();
         };
-        let r = eng.url_cosmetic_resources(url);
         if r.generichide {
             return String::new();
         }
@@ -648,59 +690,12 @@ impl Shield {
                     let _ = proxy.send_event(Ev::Shield(ShieldEv::Lists));
                 }
             }
-            let lists = self.enabled_lists();
-            let ids: Vec<String> = lists.iter().map(|l| l.id.to_string()).collect();
-            let mut changed = ids != built;
-            let mut errs = vec![];
-            let due: Vec<_> = lists
-                .iter()
-                .filter(|l| {
-                    let age = std::fs::metadata(self.path(l.id))
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok());
-                    force || age.is_none_or(|a| a > REFRESH)
-                })
-                .collect();
-            // Downloads run in parallel: one slow server must not hold up the others.
-            let results: Vec<_> = std::thread::scope(|sc| {
-                let hs: Vec<_> = due
-                    .iter()
-                    .map(|l| {
-                        sc.spawn(|| fetch(l.url).and_then(|t| write_atomic(&self.path(l.id), &t)))
-                    })
-                    .collect();
-                hs.into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err("download thread panicked".into()))
-                    })
-                    .collect()
-            });
-            for (l, r) in due.iter().zip(results) {
-                match r {
-                    Ok(()) => {
-                        changed = true;
-                        self.set_status(l.id, |s| s.error = None);
-                    }
-                    Err(e) => {
-                        tracing::warn!("shield list {} update failed: {e}", l.id);
-                        errs.push(l.name);
-                        self.set_status(l.id, |s| s.error = Some(e));
-                    }
-                }
-            }
-            // While nothing wants it, changed lists are still built into the cache (`set_engine` keeps none).
-            let missing = self.wanted.load(Ordering::Relaxed) && !self.has_engine();
-            if ids.is_empty() {
-                built.clear();
-            } else if changed || missing {
-                if let Err(e) = self.rebuild(&ids) {
-                    tracing::warn!("shield engine build: {e}");
-                } else {
-                    built = ids;
-                }
-            }
+            let Some(errs) = self.refresh(force, &mut built) else {
+                // Nothing wants the lists: sleep until `want` sends a job.
+                let _ = proxy.send_event(Ev::Shield(ShieldEv::Lists));
+                wait = Duration::MAX;
+                continue;
+            };
             let _ = proxy.send_event(Ev::Shield(ShieldEv::Lists));
             if errs.is_empty() {
                 failing = false;
@@ -719,6 +714,70 @@ impl Shield {
                 wait = RETRY;
             }
         }
+    }
+
+    /// Download the lists that are due and build the engine from them. `None`: nothing wants them, so nothing
+    /// is downloaded or built. Else the names of the lists that could not be updated.
+    fn refresh(&self, force: bool, built: &mut Vec<String>) -> Option<Vec<&'static str>> {
+        if !self.wanted.load(Ordering::Relaxed) {
+            return None;
+        }
+        let lists = self.enabled_lists();
+        let ids: Vec<String> = lists.iter().map(|l| l.id.to_string()).collect();
+        let mut changed = ids != *built;
+        let mut errs = vec![];
+        let due: Vec<_> = lists
+            .iter()
+            .filter(|l| {
+                let age = std::fs::metadata(self.path(l.id))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok());
+                force || age.is_none_or(|a| a > REFRESH)
+            })
+            .collect();
+        // Downloads run in parallel: one slow server must not hold up the others.
+        let results: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = due
+                .iter()
+                .map(|l| sc.spawn(|| fetch(l.url).and_then(|t| write_atomic(&self.path(l.id), &t))))
+                .collect();
+            hs.into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("download thread panicked".into()))
+                })
+                .collect()
+        });
+        for (l, r) in due.iter().zip(results) {
+            match r {
+                Ok(()) => {
+                    changed = true;
+                    self.set_status(l.id, |s| s.error = None);
+                }
+                Err(e) => {
+                    tracing::warn!("shield list {} update failed: {e}", l.id);
+                    errs.push(l.name);
+                    self.set_status(l.id, |s| s.error = Some(e));
+                }
+            }
+        }
+        // Switched off during the downloads: no build, and the next round builds what came in.
+        if !self.wanted.load(Ordering::Relaxed) {
+            built.clear();
+            return Some(errs);
+        }
+        let missing = !self.has_engine();
+        if ids.is_empty() {
+            built.clear();
+        } else if changed || missing {
+            if let Err(e) = self.rebuild(&ids) {
+                tracing::warn!("shield engine build: {e}");
+            } else {
+                *built = ids;
+            }
+        }
+        Some(errs)
     }
 
     /// Build from the cached list files, save the serialized engine, swap it in.
@@ -1034,6 +1093,22 @@ pub fn request_type(ctx: &str, is_top: bool) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn same_question_is_looked_up_once() {
+        let mut last: Last<(String, u64), u32> = Last::default();
+        let mut n = 0;
+        let mut ask = |url: &str, epoch| {
+            *last.get((url.into(), epoch), || {
+                n += 1;
+                n
+            })
+        };
+        assert_eq!(ask("https://a.test/", 1), 1);
+        assert_eq!(ask("https://a.test/", 1), 1);
+        assert_eq!(ask("https://a.test/", 2), 2); // new engine
+        assert_eq!(ask("https://a.test/x", 2), 3); // new address
+    }
+
     const LIST: &str = "[Adblock Plus 2.0]\n! Title: t\n||ads.example^\n/ads/*\n/track/*\n||tp.example^$third-party\n@@||ads.example/ok^\n##.ad-banner\nexample.org##.only-here\n";
 
     #[test]
@@ -1165,6 +1240,16 @@ mod tests {
         assert!(hit());
         s.want(false);
         assert!(!s.has_engine() && !s.wait_engine());
+    }
+
+    #[test]
+    fn switched_off_downloads_and_builds_nothing() {
+        let s = Shield::new(std::env::temp_dir().join("flux-shield-unit-idle"));
+        s.cfg.write().unwrap().lists = vec!["easylist".into()];
+        s.want(false);
+        let mut built = vec![];
+        assert!(s.refresh(true, &mut built).is_none());
+        assert!(!s.has_engine() && built.is_empty() && !s.dir.exists());
     }
 
     #[test]

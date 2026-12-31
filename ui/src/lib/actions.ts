@@ -6,6 +6,7 @@ import { hint } from "./shortcuts";
 import { here, isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
 import { uaName } from "./uas";
+import { splitItems } from "./split.svelte";
 import { DNS_SERVERS, dnsName, okServer } from "./dns";
 
 let batch = { n: 0, at: 0, id: 0 };
@@ -240,6 +241,7 @@ export function tabMenu(t: Tab): MenuItem[] {
     { label: (muted ? "Unmute" : "Mute") + sfx, hint: many ? undefined : hint("mute"), icon: muted ? "speaker" : "muted", run: () => send({ cmd: "mute_tabs", ids, muted: !muted }) },
     ...(many ? [] : [{ label: "Rename…", icon: "edit", run: () => renameTabDialog(t) }]),
     ...(picked.some((x) => x.favicon) ? [{ label: "Icon background" + sfx, icon: "paint", sub: plateItems(picked, ids) }] : []),
+    ...splitItems(t, ids),
     { label: "Add to group", icon: "layers", sub: groupItems(ids, true).slice(0, -1) },
     ...(g ? [{ label: "Remove from group" + sfx, run: () => { send({ cmd: "assign_group", ids, group_id: null }); ui.selection = []; } }, { ...ungroupItem(g), label: `Ungroup “${g.name}”`, icon: undefined }] : []),
     { sep: true },

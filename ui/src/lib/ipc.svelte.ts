@@ -44,7 +44,7 @@ export function dropUnder(): void {
 export async function onBehind(rev: number): Promise<void> {
   const src = rev ? `/behind/${rev}` : "";
   const was = ++turn;
-  if (src) { const i = new Image(); i.src = src; await i.decode().catch(() => {}); }
+  if (src && src !== under.src) { const i = new Image(); i.src = src; await i.decode().catch(() => {}); }
   if (was !== turn) return;
   asked = false;
   clearTimeout(timer);

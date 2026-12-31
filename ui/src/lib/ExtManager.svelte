@@ -5,7 +5,7 @@
   import { send } from "./ipc.svelte";
   import { dev, feat } from "./edition";
   import { COMPAT } from "./extcompat";
-  import type { ExtInfo } from "./types";
+  import type { ExtInfo, ExtIsolated } from "./types";
   import { isLocked } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
 
@@ -15,6 +15,8 @@
   const accounts = $derived(app.s.sessions.filter((s) => !s.temporary && !isLocked(s)));
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
+  /** What starts it in an isolated session by itself. */
+  const WAKES = { everywhere: "It works on every page, so it runs in every isolated session. Each one starts its own copy, which uses memory.", logins: "Starts in a session when one of its pages asks you to sign in, or when you click its button.", sites: "Starts in a session when you open a site it is made for, or when you click its button.", click: "Starts in a session after you click its button there." };
   // This is already the page to manage them.
   const more = (e: ExtInfo) => extItems(e).filter((i) => i.label !== "Manage extensions");
 </script>
@@ -43,14 +45,18 @@
           <button class="swt" role="switch" aria-checked={e.enabled} aria-label="{e.name} on" onclick={() => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled })}><i></i></button>
         </div>
         {#if e.description}<p class="muted">{e.description}</p>{/if}
-        {#if e.compat !== "full" || dev.on}
+        {#if e.compat !== "full" || dev.on || feat("isolated_accounts")}
           <button class="det" aria-expanded={open === e.id} onclick={() => (open = open === e.id ? null : e.id)}>
             {#if e.compat !== "full"}<span class={e.compat}><Icon name="warn" size={14} /></span>{/if}{COMPAT[e.compat]}<Icon name={open === e.id ? "up" : "down"} size={14} /></button>
           {#if open === e.id}
             {#if e.reasons.length}<ul class="why">{#each e.reasons as r}<li>{r}</li>{/each}</ul>{/if}
+            {#if feat("isolated_accounts") && e.enabled}
+              <label class="iso"><span>In isolated tabs<span class="muted">{e.isolated === "needed" ? WAKES[e.wakes] : e.isolated === "always" ? "Runs in every isolated session. Each one starts its own copy, which uses memory." : "Starts in a session after you click its button there."}</span></span>
+                <select class="field" value={e.isolated} onchange={(ev) => send({ cmd: "ext_set_isolated", id: e.id, mode: ev.currentTarget.value as ExtIsolated })}><option value="needed">When it is needed</option><option value="always">Always</option><option value="click">When I click it</option></select></label>
+            {/if}
             {#if feat("isolated_accounts") && accounts.length > 1}
               <fieldset disabled={!e.enabled}><legend>Sessions it works in</legend>
-                {#each accounts as s (s.id)}<label><input type="checkbox" checked={!e.off_sessions.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}</label>{/each}
+                {#each accounts as s (s.id)}<label><input type="checkbox" checked={!e.off_sessions.includes(s.id) && !e.waiting.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">not started yet</span>{/if}</label>{/each}
               </fieldset>
             {/if}
           {/if}
@@ -72,6 +78,7 @@
   .nm { flex: 1; min-width: 0; display: grid; } .meta { font-size: 12px; }
   .ph { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; background: var(--surface-3); font-weight: 600; }
   p { margin: 10px 0 0; line-height: 1.45; }
+  .iso { display: flex; align-items: center; gap: 12px; margin-top: 10px; } .iso > span { flex: 1; display: grid; gap: 2px; } .iso .muted { font-size: 12px; line-height: 1.4; } .iso select { width: 180px; flex: none; }
   .det { display: flex; align-items: center; gap: 6px; height: 26px; margin-top: 8px; font-size: 12px; color: var(--text-muted); border-radius: var(--radius-sm); }
   .det:hover { color: var(--text); }
   .det span { display: grid; } .partial { color: var(--warn); } .limited { color: var(--danger); }

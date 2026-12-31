@@ -43,6 +43,7 @@ const PLAIN_KV: &[&str] = &[
     "login_key",
     "active_workspace_id",
     "active_tab_id",
+    "splits",
     "window",
     "secret_auth",
     "secret_fails",
@@ -415,6 +416,7 @@ impl Store {
             v.map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
         };
         let settings = ser(serde_json::to_string(&s.settings))?;
+        let splits = serde_json::to_string(&s.splits).unwrap_or_default();
         let zoom = ser(serde_json::to_string(&s.site_zoom))?;
         // Tabs: persisted columns only (live fields such as state/thumb change constantly).
         let tab_rows: Vec<_> = tabs
@@ -467,7 +469,7 @@ impl Store {
             (
                 "meta",
                 digest(&format!(
-                    "{settings}|{zoom}|{}|{:?}",
+                    "{settings}|{zoom}|{}|{:?}|{splits}",
                     s.active_workspace_id, s.active_tab_id
                 )),
             ),
@@ -613,6 +615,7 @@ impl Store {
             )?;
             let kv = "INSERT OR REPLACE INTO app_state VALUES(?,?)";
             tx.execute(kv, params!["active_workspace_id", s.active_workspace_id])?;
+            tx.execute(kv, params!["splits", splits])?;
             match &s.active_tab_id {
                 Some(id) => tx.execute(kv, params!["active_tab_id", id])?,
                 None => tx.execute("DELETE FROM app_state WHERE key='active_tab_id'", [])?,
@@ -721,6 +724,7 @@ impl Store {
                     thumb: None,
                     audible: false,
                     muted: false,
+                    news: false,
                     error: None,
                     locked: false,
                     can_go_back: false,
@@ -834,6 +838,10 @@ impl Store {
             tabs,
             sessions,
             active_tab_id: self.kv_get("active_tab_id")?,
+            splits: self
+                .kv_get("splits")?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default(),
             recently_closed,
             bookmarks,
             history,

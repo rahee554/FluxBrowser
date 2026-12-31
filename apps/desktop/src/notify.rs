@@ -32,6 +32,31 @@ pub enum Show {
     Off,
 }
 
+/// How many unread messages a title announces, and the rest of it: "(3) WhatsApp".
+fn count(title: &str) -> (u32, &str) {
+    let inner = title
+        .strip_prefix('(')
+        .and_then(|t| t.split_once(')'))
+        .and_then(|(n, rest)| Some((n.trim_end_matches('+').parse().ok()?, rest.trim_start())));
+    inner.unwrap_or((0, title))
+}
+
+/// What a new title of a messaging site says: Some(true) = more unread messages than before, Some(false) = none are
+/// left (read on the phone). Sites that blink with "Ann wrote to you" change the rest of the title, which says nothing.
+pub fn title_says(before: &mut (u32, String), title: &str) -> Option<bool> {
+    let (n, rest) = count(title);
+    if n == 0 && rest != before.1 {
+        return None;
+    }
+    let was = std::mem::replace(before, (n, rest.to_string())).0;
+    (n != was && (n == 0 || n > was)).then_some(n > 0)
+}
+
+/// Whether the rule of this session lets anything be told about it.
+pub fn may_tell(session: &str) -> bool {
+    RULES.with_borrow(|r| r.get(session) != Some(&Show::Off))
+}
+
 /// The rule for a session as it is now.
 pub fn rule(s: &crate::model::Session) -> Show {
     let Some(p) = &s.space else { return Show::Full };
@@ -188,6 +213,7 @@ pub fn hook(
             // SAFETY: `args` is the live COM object of the running event on the UI thread.
             return unsafe { args.SetHandled(true) };
         }
+        let _ = proxy.send_event(Ev::News(tab.clone()));
         if portable {
             return Ok(()); // WebView2's own popup
         }
@@ -370,6 +396,22 @@ mod tests {
         assert_eq!(is(true, true, true, false), Show::Discreet);
         assert_eq!(is(false, true, true, false), Show::Off);
         assert_eq!(is(true, true, true, true), Show::Off);
+    }
+
+    #[test]
+    fn unread_messages_in_a_title() {
+        let mut b = (0, String::new());
+        let mut is = |t| super::title_says(&mut b, t);
+        assert_eq!(is("WhatsApp"), None);
+        assert_eq!(is("(2) WhatsApp"), Some(true));
+        assert_eq!(is("(2) WhatsApp"), None);
+        assert_eq!(is("Ann wrote to you"), None, "it blinks");
+        assert_eq!(is("(2) WhatsApp"), None);
+        assert_eq!(is("(99+) WhatsApp"), Some(true));
+        assert_eq!(is("(1) WhatsApp"), None, "some were read");
+        assert_eq!(is("WhatsApp"), Some(false));
+        assert_eq!(is("(1) WhatsApp"), Some(true));
+        assert_eq!(super::count("(draft) Notes"), (0, "(draft) Notes"));
     }
 
     #[test]

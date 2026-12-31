@@ -3,6 +3,57 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-31
+
+Pages side by side, message dots for every profile, less memory for tabs you do not use, and Back at once.
+
+### New
+- Split view: up to six pages side by side. Drag a tab onto the side of a page to put it beside it, or onto its middle to show it in
+  that place. Twelve ready layouts are behind a button in the toolbar. "Show side by side" is in the tab menu, "Open link in split view"
+  in the menu of a link. Alt+Shift+N shows two tabs side by side, and ends it again. Alt+Shift+Left and Right move between the pages. The split comes back after a restart.
+  Private tabs and tabs of the secret profile are never put in a split with other tabs. Pin, group and move work on the whole split.
+  Cutting out part of a page is not in this version.
+- Clear one site: "Clear this site…" in the address bar clears the history, the stored data and the permissions of one website, in one
+  session only. Your other sessions keep their sign-ins.
+- The address bar lists the isolated sessions of a website, and opens them.
+- Tabs you have not used for an hour are unloaded by default. Their page loads again at the same place when you open the tab. Pinned
+  tabs, tabs that play sound and messaging sites stay. You can choose another time, or never, in Settings, Performance: "Unload tabs
+  you have not used for".
+- Extensions in isolated sessions start only when they are needed. A password manager starts on a sign-in page, an extension for one
+  site with that site, and the others when you press their button. An update keeps what you chose for each extension.
+- Message dots: a red dot on a profile picture means something new waits in one of its tabs, and a tab with news has a dot too.
+  Messaging sites that show a count in the title, such as "(3) WhatsApp", get the dot as well. The dot goes when you open the tab.
+  Main and every profile now sit side by side in the toolbar.
+- Choose for each profile when its picture is in the toolbar: always, only with new messages, or never. Right-click the picture, or open
+  Settings, Profiles, "Pictures in the toolbar". While you are in a profile, its own picture is always there.
+- Move tabs to Main: drag one tab, or several selected with Ctrl or Shift+click, onto the Main picture. Drag them back onto their
+  profile to send them home. The right-click item "Bring to the main tabs" still works.
+- Back and Forward open at once on most sites, because each tab keeps one earlier page in memory. It uses about 30 MB for each tab you
+  browse in. Switch: Settings, Performance, "Open pages faster". It is on by default, and a change takes effect after a restart.
+- The debugging port opens for one run only. Turn on "Open it at every start" in Settings, Developer Mode to keep it.
+- Secret profile: while it is locked, everything stops, except tabs set to "Stay active" and, if you turn on "Notifications while it is
+  locked", tabs that bring messages. Those keep running in the background, and after the PIN the messaging tabs load by themselves,
+  so they can go on behind the next lock. Their media is paused while locked, and picture-in-picture closes. While such a tab runs,
+  the files of the profile are not encrypted. A kept tab in a call may go on using the camera or microphone. After a restart
+  nothing arrives until you enter the PIN once.
+- "Share memory between tabs of one website" in Settings, Performance: several tabs of one site use less memory together. It is off by
+  default and takes effect after a restart.
+
+### Changed
+- Less disk writing and less redrawing while you browse. The blocker keeps the rules of each page.
+- Turning a feature off frees the memory it used. Network records and console lines go, and recording stops. Page tools drop their
+  pictures and wishes. Agent control drops its comparison pictures. Shields off: no downloads and no building of lists.
+  Locking the secret profile clears the records and pictures of its tabs.
+
+### Fixed
+- "Restart now" and closing Flux no longer show "not responding" on a busy computer. The window goes away at once, the pages close out of
+  sight, and an engine that does not answer is ended after 15 seconds. Your tabs are saved before that.
+- Settings opens again where you left it: the same section, search and place on the page, after a visit to another tab.
+- An extension update in isolated tabs no longer resets where it was started or what you chose. A page it reloads keeps what was
+  typed there; if the page answered a sent form, a message asks you to reload it yourself.
+
 ## [0.2.9] - 2026-12-31
 
 Messaging sites get messages in the background, and Flux asks which account to sign in with.

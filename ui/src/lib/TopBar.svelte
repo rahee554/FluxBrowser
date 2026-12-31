@@ -13,6 +13,7 @@
   import { dev, feat, pinned, shows, DT_SIDES, TOOLS } from "./edition";
   import ProfileButton from "./ProfileButton.svelte";
   import { here, hereColour, profileMenu } from "./profiles.svelte";
+  import { pickLayout, splitOf } from "./split.svelte";
   import Icon from "./Icon.svelte";
 
   const tab = $derived(activeTab(app.s));
@@ -37,6 +38,7 @@
       { label: "Extensions", icon: "puzzle", run: () => openSettings("Extensions") },
       go("clear_data", "Clear browsing data…", "eraser"),
       { sep: true },
+      go("split", "Split view", "split", { run: () => { const at = document.querySelector<HTMLElement>("#main-menu"); if (at) pickLayout(at); }, disabled: !tab || tab.locked }),
       { label: "Zoom", icon: "zoom", disabled: !web, sub: [go("zoom_in", "Zoom in", "plus"), go("zoom_out", "Zoom out", "minus"), go("zoom_reset", "Actual size")] },
       go("find", "Find in page", "search", { disabled: !web }),
       go("print", "Print…", "print", { disabled: !web }),
@@ -89,6 +91,8 @@
   <AddressBar />
   {#if shows("shield")}<ShieldButton />{/if}
   {#if shows("extensions")}<ExtBar />{/if}
+  {#if shows("split")}{@const on = !!splitOf(app.s, tab?.id)}
+    <button class="icon-btn pin" class:on aria-label="Split view" title={withHint("Split view: several pages at once", "split")} aria-haspopup="dialog" aria-expanded={!!ui.splitPop} disabled={!tab || tab.locked} onclick={(e) => pickLayout(e.currentTarget)}><Icon name="split" /></button>{/if}
   <DownloadsButton />
   {#if ui.memChip && app.s.metrics.total_mem_mb != null}
     <button class="chip" aria-label="Memory in use: {Math.round(app.s.metrics.total_mem_mb)} MB. Open the task manager" title={withHint("Memory in use. Open the task manager", "task_manager")} onclick={() => (ui.tasks = true)}>{Math.round(app.s.metrics.total_mem_mb)} MB</button>

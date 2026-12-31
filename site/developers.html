@@ -92,7 +92,7 @@
 </div></section>
 
 <section class="wrap doc" id="playwright" aria-labelledby="h-pw"><h2 id="h-pw">Debugging port for Playwright and Puppeteer</h2><div>
-<p>Turn on <em>Debugging port</em> and restart Flux. Settings then shows the line to copy:</p>
+<p>Turn on <em>Debugging port</em> and restart Flux. It is open for that one run, unless you also turn on <em>Open it at every start</em>. Settings then shows the line to copy:</p>
 <pre tabindex="0"><code>const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
 const page = browser.contexts()[0].pages()[0];</code></pre>
 <div class="note"><p><strong>The port has no password.</strong> While it is open, any program on this computer can read and control your pages. Turn it on only when you need it.</p></div>

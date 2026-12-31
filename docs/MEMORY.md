@@ -9,7 +9,7 @@ where the site restores it). Builds on the memory saver in docs/EDITIONS.md.
 | `active` | visible | — | — |
 | `background` | hidden | everything | instant |
 | `trimmed` | `MemoryUsageTargetLevel=Low` (ICoreWebView2_19) | everything (JS keeps running) | instant |
-| `frozen` | `TrySuspend` (ICoreWebView2_3): JS/timers/network paused | everything in memory | ~instant (`Resume`) |
+| `frozen` | `TrySuspend` (ICoreWebView2_3): JS/timers/network paused. Any script that Flux runs in a paused page wakes it, and `IsSuspended` still says true: never ask a paused page anything (measured 2026-12-31) | everything in memory | ~instant (`Resume`) |
 | `idle` (hibernated) | snapshot form fields + scroll (+ `history.state`) via script, screenshot thumbnail, then destroy webview | url, history entry, scroll, form values, session cookies/storage | reload + restore snapshot |
 | `discarded` | destroy webview (legacy suspend) | url + session data only | reload |
 
@@ -18,6 +18,9 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
 `frozen` at most (never `idle`) unless snapshot succeeded.
 
 ## Policies (Settings → Performance → Memory saver)
+- **Shared processes** (`share_process`, off by default, needs a restart): `--process-per-site`. Six Wikipedia tabs of one session on 2026-12-31:
+  538 and 589 MB apart, 380 and 364 MB shared (private, in memory; 7 against 2 page processes). The gentler
+  `ProcessPerSiteUpToMainFrameThreshold` had no effect (558 against 560 MB). Sessions never share: each is a profile.
 - Off / Balanced (trim 15 s, freeze 2 min) / Max (trim 10 s, freeze 60 s) / Custom (own times, idle included).
   Balanced and Max never idle a tab by time, so pages are kept (`model.rs` `timers`, `idle_timer`).
 - Per tab (tab menu): **Stay active**, sleep after 5 / 15 / 30 min, 1 h, 3 h, or as set in Settings (`tab_sleep`,
@@ -29,6 +32,51 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
   such tabs are kept in `app_state` key `notifies`, none of private or secret ones). The user's own memory limit still pauses them, after
   all others. A page only answers `Notification.permission`; the answer can do nothing but keep its tab running.
 - Per-site "never freeze" list; per-tab "keep awake" toggle (context menu).
+
+## Unloading and on-demand parts (0.3.0, OD-047)
+- **Unload by time**: `unload_min` (Settings, Performance: "Unload tabs you have not used for", default 60 min, 0 = never).
+  It is the idle timer of Balanced and Max (`model.rs` `idle_timer`); Custom keeps its own times. A pinned tab, a tab that
+  plays sound and a messaging tab are kept by the rule in the Settings text (`Settings.svelte:257`); the code path that skips them
+  was not checked in this pass. Return: the page loads again at its place. Evidence: `model.rs:785-834`, live run with one minute
+  (2026-12-31).
+- **Extensions in isolated sessions** (`ext/need.rs`): each session runs its own copies, so they start only when needed.
+  `Wakes`: `Everywhere` (blockers, themes), `Logins` (password managers, detected by id in `MANAGERS`), `Sites` (one site),
+  `Click` (its button). The setting `Isolated` is `Needed` (default), `Always` or `Click`. Live with Bitwarden: 895 MB in six
+  isolated sessions with it, 358 MB while it waits (2026-12-31).
+- **Shared processes** above is the same rule: memory only while it helps, and off by default.
+
+## Behind the secret profile's lock
+- Locking stops every tab of the profile except: tabs with "Stay active" (`keep_awake`, `profilecmd.rs:579-590`), and, with
+  "Notifications while it is locked", tabs that bring messages. Lock by itself after the chosen time.
+- Cost: a tab that stays running keeps the profile's files unencrypted while it runs (ENC-1 says otherwise; see
+  docs/decisions/README.md, Doc conflicts). Details: [SECURITY](SECURITY.md#encryption-at-rest-od-030).
+- After the PIN, the messaging tabs of the profile load by themselves, about 10 s after the start at the earliest. So they can
+  go on behind the next lock. With "Notifications while it is locked" they are kept running even if "Keep messaging sites
+  running" is off.
+- When the profile locks, media in the tabs that stay is paused and picture-in-picture closes. Memory pressure leaves these tabs
+  alone. A crash behind the lock is not announced.
+- Known limit: a kept tab in a call may go on using the camera or microphone. After a restart nothing arrives until the PIN was
+  entered once, because the files are encrypted.
+- Evidence: `app/profilecmd.rs:572-590`, `browser.rs:1890-1907` (`lock_secret_but`), `app/perfcmd.rs:279` (`rest_behind_lock`).
+
+## Back and Forward from memory (0.3.0, OD-043 step 2)
+- Setting `keep_page` ("Open pages faster", Settings, Performance; default on). It is read at start and passed to WebView2 as a
+  browser argument (`main.rs:569`, `webviews.rs:213`), so it takes effect after a restart.
+- One page is kept per tab. Back and Forward then come from memory. The more pages a tab keeps, the more memory it takes; the
+  engine default keeps six, which Flux does not use.
+- A site cleared with "Clear this site" does not come back from memory (`sitecmd.rs` `drop_cleared`).
+- Numbers: [PERFORMANCE](PERFORMANCE.md#030-work-2026-12-31-live-runs-private-bytes-of-the-process-tree).
+
+## Off means off (0.3.0, OD-047 item 7)
+A switched-off feature lets go of what it kept:
+- Agent control off: agents' compare pictures are dropped.
+- Shields off everywhere: no downloads and no building of lists.
+- Network panels off: recorded requests and console lines are dropped, and recording stops.
+- Page tools off: wishes and pictures are dropped.
+- The lock clears the network records, compare pictures and wishes of its tabs.
+- Not done: the late `User-Agent` request handler stays registered.
+- Tests: `shield.rs` `switched_off_downloads_and_builds_nothing`, `no_list_or_switched_off_holds_no_engine`. Memory numbers
+  per feature are not recorded (REGISTRY R33-8).
 
 ## Task manager (both editions; Shift+Esc)
 Table, refreshed every 2 s, sortable:

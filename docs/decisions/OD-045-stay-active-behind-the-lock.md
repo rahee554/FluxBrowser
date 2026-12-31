@@ -1,7 +1,12 @@
 # OD-045: "Stay active" tabs of the secret profile while it is locked
 
-**Status:** PROPOSED. Security boundary (OD-028), so nothing changes before the owner says yes.
+**Status:** Answered by the owner in chat, 2026-12-31, quoted: "whenit is locked i guess stop everything.. but a adapt the running scripts that brings
+messages and that can be active". Built with OD-047. The cost below was in the question; the answer did not name it, so Flux says it on screen.
 Owner chat, 2026-12-31: "we cliked stay active in the tab settings and lock the profile and came back unlock it and it still reloads why"
+
+**Built (2026-12-31)** with OD-047: the lock keeps "Stay active" tabs (`app/profilecmd.rs:579-590`). Their media is paused and
+picture-in-picture closes. The proposal below describes the decision as it was asked; the cost it names applies as written.
+Status: [REGISTRY](../tasks/REGISTRY.md) R32-8, R33-7.
 
 ## Why it reloads
 

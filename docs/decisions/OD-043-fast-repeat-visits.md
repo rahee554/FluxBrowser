@@ -1,6 +1,9 @@
 # OD-043: Sites that open at once the second time (plan for 0.3)
 
-**Status:** PROPOSED. The owner asked for a plan on 2026-12-31. Nothing here is built, except step 0, which is part of OD-041.
+**Status:** PROPOSED. Work on it started on the owner's word in chat, 2026-12-31, quoted: "star working on the ppanned stuff for 0.3.0".
+Only the owner sets APPROVED.
+**Except step 4 (load ahead), which waits for the answer to question 1:** it sends requests to pages the user may never open. Disk: 1 GB, as
+recommended. Step 0 is part of OD-041.
 
 Owner chat, 2026-12-31, quoted: "plan site caching site static stuff caching for the 0.3.0 release so a site loaded 2nd time wil load
 faster then ever.,. with very fast response.. auto load and optimize and auto cache auto validation and stuff"
@@ -36,6 +39,22 @@ The second visit to a website feels instant, without any setting, and never show
 
 Steps 3 and 4 send requests before the user presses Enter, so a site could learn of a visit that never happened. They stay off in private and
 secret tabs.
+
+## Where the steps stand (2026-12-31)
+
+Status stays PROPOSED until the owner decides. Rows: [REGISTRY](../tasks/REGISTRY.md) R33-1 (open), R33-12 (step 2 and the switch).
+
+| Step | State | Evidence |
+|---|---|---|
+| 0 | Done (OD-041) | R32-4, `stored_files_are_kept_unless_the_user_chose_otherwise` |
+| 1 | Measured in part: first and second visit, after a restart, on eight pages; Back on five sites. Not measured: an hour later, 20 sites, 0.2.8 | [PERFORMANCE](../PERFORMANCE.md#030-work-2026-12-31-live-runs-private-bytes-of-the-process-tree) "Back and Forward from memory" |
+| 2 | Done: Back and Forward from memory; 11 of 15 Backs came from memory on five sites; stackoverflow never (reason not known) | R33-12 |
+| 3 | Not built. It would save one name lookup per visit at most, and it sends something before Enter | - |
+| 4 | Waits for the owner's answer to question 1 | - |
+| 5 | Not built. It would hold back a page that is ready | - |
+| 6 | Done: the switch "Open pages faster" (`memory_saver.keep_page`, default on) | `model.rs:816`, `Settings.svelte:265` |
+
+A site cleared with "Clear this site" does not come back from memory (`drop_cleared`).
 
 ## Aim, to be confirmed by step 1
 

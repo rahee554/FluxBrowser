@@ -38,7 +38,7 @@
 <h1>Built for speed. <span>Engineered for automation.</span></h1>
 <div class="intro">
 <p class="lead">Flux is a fast, small web browser for Windows. Use it as a calm everyday browser. When you build websites, or want an AI agent to do a job in one, turn on Developer Mode.</p>
-<div class="actions" data-release><a class="btn" href="download.html">Get Flux&nbsp;<span data-version>0.2.9</span></a><a class="btn alt" href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Follow on GitHub</a></div>
+<div class="actions" data-release><a class="btn" href="download.html">Get Flux&nbsp;<span data-version>0.3.0</span></a><a class="btn alt" href="https://github.com/rahee554/FluxBrowser"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>Follow on GitHub</a></div>
 <p class="meta">For 64-bit Windows 10 and 11.</p>
 </div>
 </div>
@@ -53,6 +53,7 @@
 <div class="index">
 <div><h3>Tabs</h3><dl>
 <dt>Look and switch</dt><dd>Hold <kbd>Ctrl</kbd> and press <kbd>Tab</kbd> to see your tabs as pictures. Let go on the one you want.</dd>
+<dt>Split view</dt><dd>Up to six pages side by side. Drag a tab onto the side of a page, or choose a ready layout.</dd>
 <dt>Groups</dt><dd>Select tabs and press <kbd>Ctrl</kbd> <kbd>G</kbd> to group or ungroup them.</dd>
 <dt>Picture on hover</dt><dd>Point at a tab to see a picture of the page and the memory it uses.</dd>
 <dt>Sleep timer</dt><dd>Say for each tab how long it may wait before it sleeps.</dd>
@@ -68,7 +69,7 @@
 </dl></div>
 <div><h3>Protection</h3><dl>
 <dt>Shields</dt><dd>Ads and trackers are blocked from the first list download on.</dd>
-<dt>Secret profile</dt><dd>Behind a PIN or password. While it is locked, its folder is encrypted and its tabs show nothing.</dd>
+<dt>Secret profile</dt><dd>Behind a PIN or password. While it is locked, its tabs show nothing and its folder is encrypted, unless you let a tab keep running for its messages.</dd>
 <dt>Site permissions</dt><dd>Flux asks in its own prompt before a site uses your camera, microphone or location.</dd>
 <dt>Your own DNS</dt><dd>Look up site names at Cloudflare, Google, Quad9, AdGuard or your own server, encrypted.</dd>
 <dt>Notifications</dt><dd>Sites you allow can send Windows notifications.</dd>
@@ -86,7 +87,7 @@
 <section class="wrap split" aria-labelledby="h-tabs">
 <div><h2 id="h-tabs">Many tabs, less weight</h2>
 <p>Flux uses the WebView2 engine that Windows already has. It does not bring a second copy of Chromium.</p>
-<p>Tabs you leave alone use less memory and are then paused or put to sleep. A tab that sleeps loads again when you open it.</p>
+<p>Tabs you leave alone use less memory and are then paused or put to sleep. A tab that sleeps loads again when you open it. After an hour without use a tab is unloaded. You can choose another time, or never.</p>
 <p><strong>How to use it:</strong> right-click a tab for <em>Put to sleep</em> or <em>Sleep timer</em>. Under Settings, Performance, choose how hard the memory saver works, set a memory limit and list sites that always stay awake. <kbd>Shift</kbd> <kbd>Esc</kbd> shows what each tab costs.</p></div>
 <div><a class="zoom" href="img/settings.webp"><img class="shot" src="img/settings.webp" alt="Performance settings showing memory in use, a balance between Eco and Performance, and the memory saver" width="1920" height="1200" loading="lazy" decoding="async"></a></div>
 </section>

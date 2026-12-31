@@ -6,7 +6,7 @@ use crate::{
     browser::{is_chrome_page, Browser},
     ipc::{self, Hole},
     model::{valid_proxy, DeveloperSettings, Session},
-    platform, Ev,
+    platform, split, Ev,
 };
 use std::{
     collections::HashMap,
@@ -124,6 +124,12 @@ pub struct Views {
     pub layout: Layout,
     /// Legacy `overlay` command: hides the active page view.
     pub overlay: bool,
+    /// The tab in front, the split it is in, and which of the visible tabs are drawn by the chrome.
+    front: Option<String>,
+    split: Option<split::Split>,
+    no_page: Vec<String>,
+    /// The tab whose page was given the keyboard last.
+    keys: Option<String>,
     /// The folder of the secret profile is being decrypted: no page of it is made before it is there.
     pub opening: bool,
     /// Pages stay hidden until the interface has said where they go: no bare page in an empty window at the start.
@@ -200,6 +206,13 @@ pub fn allowed_nav(url: &str) -> bool {
     }
 }
 
+/// `MemorySaverSettings::share_process`, set once before any view exists. Tabs of different sessions never share a
+/// process: each session is a profile of its own.
+pub static SHARE_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `MemorySaverSettings::keep_page`, likewise.
+pub static KEEP_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// WebView2 browser args. Same string for every view of one environment (WebView2 requires it).
 /// `<-loopback>` makes 127.0.0.1/localhost go through the proxy too (Chromium bypasses it by default).
 /// `port`: only ever given for page views of the default environment (`page_args`).
@@ -221,6 +234,14 @@ fn browser_args(proxy: Option<&str>, cache_mb: u32, port: Option<u16>) -> String
     if !extra.is_empty() {
         a.push(' ');
         a.push_str(extra);
+    }
+    if SHARE_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+        a.push_str(" --process-per-site");
+    }
+    // WebView2 leaves this cache off. One page per tab: the engine's six cost 300 MB in a tab that is used much
+    // (measured, docs/PERFORMANCE.md). Another `--enable-features` anywhere would replace this one.
+    if KEEP_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+        a.push_str(" --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/1");
     }
     // Callers validate first (fail closed); an invalid value is never turned into args.
     if let Some(p) = proxy.filter(|p| valid_proxy(p).is_ok()) {
@@ -359,6 +380,10 @@ impl Views {
                 bottom: 0.0,
             },
             overlay: false,
+            front: None,
+            split: None,
+            no_page: vec![],
+            keys: None,
             opening: false,
             held: true,
             holes: vec![],
@@ -439,22 +464,96 @@ impl Views {
         self.page_layout().page_rect(self.size.0, self.size.1)
     }
 
-    /// `holes` in physical px relative to the page's top-left corner.
-    fn page_holes(&self) -> Vec<[i32; 5]> {
-        if self.page_full {
+    /// Where each visible page is. Side by side each has the place of its tile, below the bar.
+    fn places(&self) -> Vec<(String, Layout)> {
+        let l = self.page_layout();
+        let Some(front) = &self.front else {
             return vec![];
-        }
-        px_holes(&self.holes, &self.layout, self.scale)
+        };
+        let Some(split) = self.split.as_ref().filter(|_| !self.page_full) else {
+            return vec![(front.clone(), l)];
+        };
+        let (w, h) = self.size;
+        let area = split::Rect {
+            x: l.left,
+            y: l.top,
+            w: (w - l.left - l.right).max(1.0),
+            h: (h - l.top - l.bottom).max(1.0),
+        };
+        let tiles = split.places(area).into_iter().map(|t| {
+            let r = t.rect;
+            let l = Layout {
+                top: r.y + split::BAR,
+                left: r.x,
+                right: w - r.x - r.w,
+                bottom: h - r.y - r.h,
+            };
+            (t.tab, l)
+        });
+        tiles.collect()
     }
 
-    /// Apply new cutouts to the visible page.
+    /// Shows, hides and places pages. What is right already is left alone: each new size paints a page again.
+    fn place(&mut self) {
+        let places: HashMap<String, Layout> = self.places().into_iter().collect();
+        let away = self.overlay || self.held;
+        for (id, e) in &mut self.map {
+            let at = places
+                .get(id)
+                .filter(|_| !away && !self.no_page.contains(id));
+            let Some(l) = at else {
+                if e.visible {
+                    let _ = e.view.set_visible(false);
+                    e.visible = false;
+                }
+                continue;
+            };
+            let key = Some((*l, self.size));
+            if e.at != key || !e.visible {
+                let _ = e.view.set_bounds(l.page_rect(self.size.0, self.size.1));
+                e.at = key;
+            }
+            // Before showing: a menu that is open during a tab switch must not be covered for a frame.
+            let holes = match self.page_full {
+                true => vec![],
+                false => px_holes(&self.holes, l, self.scale),
+            };
+            if e.holes != holes {
+                platform::cut_holes(&e.view, &holes);
+                e.holes = holes;
+            }
+            let new = !e.visible;
+            if new {
+                let _ = e.view.set_visible(true);
+                e.visible = true;
+            }
+            // Keys go to the focused window, also when it is closed to input.
+            let front = self.front.as_ref() == Some(id);
+            if front && (new || self.keys.as_ref() != Some(id)) && !e.locked {
+                let _ = e.view.focus();
+            }
+        }
+        self.keys.clone_from(&self.front);
+    }
+
+    /// Whether this point of the window (physical px) is on the page of this tab.
+    pub fn is_over(&self, tab: &str, at: Option<(f64, f64)>) -> bool {
+        let at = at.map(|(x, y)| (x / self.scale, y / self.scale));
+        self.map.get(tab).filter(|e| e.visible).is_some_and(|e| {
+            matches!((at, e.at), (Some((x, y)), Some((l, (w, h))))
+                if x >= l.left && x < w - l.right && y >= l.top && y < h - l.bottom)
+        })
+    }
+
+    /// The page of this tab has the keyboard already.
+    pub fn has_keys(&mut self, tab: &str) {
+        self.keys = Some(tab.into());
+    }
+
+    /// Apply new cutouts to the visible pages.
     pub fn set_holes(&mut self, holes: Vec<Hole>) {
         self.holes = holes;
-        let px = self.page_holes();
-        for e in self.map.values_mut().filter(|e| e.visible && e.holes != px) {
-            platform::cut_holes(&e.view, &px);
-            e.holes.clone_from(&px);
-        }
+        self.place();
         self.place_docks(None);
     }
 
@@ -877,32 +976,21 @@ impl Views {
                 }
             }
         }
+        self.front.clone_from(&b.active_tab_id);
+        let on = b.on_screen();
+        self.split = b
+            .active_tab_id
+            .as_deref()
+            .and_then(|t| b.split_of(t))
+            .filter(|_| on.len() > 1)
+            .cloned();
         // A tab on the start page or Settings may own a view (Back leads to its page): it stays hidden.
-        let active = b.active_tab_id.as_deref().filter(|id| b.shows_page(id));
-        let rect = self.page_rect();
-        let overlay = self.overlay || self.held;
-        let key = Some((self.page_layout(), self.size));
-        let holes = self.page_holes();
-        for (id, e) in self.map.iter_mut() {
-            let show = Some(id.as_str()) == active && !overlay;
-            if show && (e.at != key || !e.visible) {
-                let _ = e.view.set_bounds(rect);
-                e.at = key;
-            }
-            // Before showing: a menu that is open during a tab switch must not be covered for a frame.
-            if show && e.holes != holes {
-                platform::cut_holes(&e.view, &holes);
-                e.holes.clone_from(&holes);
-            }
-            if show != e.visible {
-                let _ = e.view.set_visible(show);
-                // Keys go to the focused window, also when it is closed to input.
-                if show && !e.locked {
-                    let _ = e.view.focus();
-                }
-                e.visible = show;
-            }
-        }
+        self.no_page = on
+            .into_iter()
+            .filter(|t| !b.shows_page(t))
+            .map(String::from)
+            .collect();
+        self.place();
         self.place_docks(Some(b.active_tab_id.as_deref()));
         created
     }
@@ -927,19 +1015,7 @@ impl Views {
     }
 
     pub fn relayout(&mut self) {
-        let rect = self.page_rect();
-        let key = Some((self.page_layout(), self.size));
-        let holes = self.page_holes();
-        for e in self.map.values_mut().filter(|e| e.visible) {
-            if e.at != key {
-                let _ = e.view.set_bounds(rect);
-                e.at = key;
-            }
-            if e.holes != holes {
-                platform::cut_holes(&e.view, &holes);
-                e.holes.clone_from(&holes);
-            }
-        }
+        self.place();
         self.place_docks(None);
     }
 

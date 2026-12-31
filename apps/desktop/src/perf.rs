@@ -67,7 +67,11 @@ pub struct Perf {
     pub manual: HashSet<String>,
     /// Tabs whose site may show notifications.
     pub notifies: HashSet<String>,
-    /// Messaging tabs were loaded after the start.
+    /// Unread messages by the title of a messaging tab, and the rest of that title.
+    pub unread: HashMap<String, (u32, String)>,
+    /// A permission changed: the open pages are asked again at this many ticks to come, as they hear of it a little later.
+    pub ask_again: u8,
+    /// Messaging tabs were loaded after the start, or after the PIN.
     pub woke: bool,
     pub born: Instant,
     /// Snapshots waiting for their page to finish loading: tab -> (snapshot json, deadline).
@@ -115,6 +119,8 @@ impl Perf {
             pending: HashMap::new(),
             manual: HashSet::new(),
             notifies: HashSet::new(),
+            unread: HashMap::new(),
+            ask_again: 0,
             woke: false,
             born: Instant::now(),
             restore: HashMap::new(),

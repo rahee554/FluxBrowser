@@ -62,6 +62,11 @@ pub fn retain(live: impl Fn(&str) -> bool) {
     before().retain(|s| live(&s.tab));
 }
 
+/// Agent control was switched off: the first pictures of agents go, those of `user` stay.
+pub fn retain_owner(user: &str) {
+    before().retain(|s| s.owner == user);
+}
+
 fn b64(s: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD
@@ -1020,6 +1025,19 @@ mod tests {
             page,
             errors: errors.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn pictures_of_agents_go_and_those_of_the_user_stay() {
+        for (owner, tab) in [("user-kept", "o1"), ("agent", "o2")] {
+            let mut s = seen(pic(8, 8), json!({}), &[]);
+            (s.owner, s.tab) = (owner.into(), tab.into());
+            before().push(s);
+        }
+        retain_owner("user-kept");
+        let left: Vec<String> = before().iter().map(|s| s.tab.clone()).collect();
+        assert_eq!(left, ["o1"]);
+        before().clear();
     }
 
     #[test]

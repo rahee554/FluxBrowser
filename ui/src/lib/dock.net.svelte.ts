@@ -1,8 +1,9 @@
 // Rust -> UI cookie messages for the developer dock (docs/NETWORK.md).
 import type { Cookie, HeldItem, NetDetail, NetEntry, Msg, NetPreset, NetRule, PastItem } from "./types";
 import { dock } from "./dock.svelte";
-import { onToolMsg } from "./tools.svelte";
-import { onAnswer } from "./api.svelte";
+import { onToolMsg, tools } from "./tools.svelte";
+import { api, onAnswer } from "./api.svelte";
+import { feat } from "./edition";
 export { dock, persistDock, toggleDock, type DockTab, type DockPos } from "./dock.svelte";
 
 // The fields are replaced as a whole, so each one is state (a raw object would not notice it).
@@ -28,6 +29,16 @@ export const icpt = new (class { tabs = $state.raw<Record<string, Watch>>({}); d
 /** A rule to finish in the rules panel: made from a request, or a ready-made one. */
 export const draft = new (class { rule = $state.raw<Pick<NetRule, "pattern" | "action"> | null>(null); })();
 export function makeRule(rule: Pick<NetRule, "pattern" | "action">) { draft.rule = rule; dock.tab = "rules"; }
+
+/** A tool that was switched off keeps nothing in memory. */
+export function dropOff() {
+  if (!feat("network_console_panels")) { net.seen = {}; net.detail = null; }
+  if (!feat("cookie_tools")) net.cookies = {};
+  if (!feat("interceptor")) { icpt.tabs = {}; icpt.detail = null; icpt.resent = null; }
+  if (!feat("page_tools")) Object.assign(tools, { result: null, check: null, servers: null, compare: null, speed: null, moment: null, points: null, asks: null, picking: null, picked: null });
+  if (!feat("agent_control")) tools.agents = null;
+  if (!feat("api_client")) { api.answer = null; api.past = []; }
+}
 
 /** Forget what waited in tabs that are gone. */
 export function dropWatch(ids: Set<string>) {
