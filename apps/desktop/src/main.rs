@@ -17,6 +17,7 @@ mod ext;
 mod fetch;
 mod habits;
 mod ipc;
+mod links;
 mod logins;
 mod model;
 mod net;
@@ -234,6 +235,14 @@ impl Ask {
 
 /// Events handed from webview callbacks (UI thread, but outside the loop) back into the loop.
 pub enum Ev {
+    /// What is due by the clock. Sent, not done where the clock is read: see the event loop below.
+    Clock {
+        tick: bool,
+    },
+    /// A page could not be made where it was asked for (`Views::may_build`): now it can.
+    Build,
+    /// A web address that another program wants opened (links.rs).
+    OpenLink(String),
     Ipc(String),
     Title(String, String),
     Load(String, bool, String),
@@ -513,7 +522,12 @@ fn main() {
     };
     // Before anything writes to the data root (the log included).
     let quiet = headless_asked();
-    let guarded = match single::acquire(&root, quiet) {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let link = links::asked(&args);
+    let guarded = match single::acquire(&root, quiet, link.as_deref()) {
         single::Start::AlreadyRunning => return,
         single::Start::Run { guarded } => guarded,
     };
@@ -532,7 +546,7 @@ fn main() {
     }
     notify::set_app_id();
     assets::set_background_file(root.join("background"));
-    if let Err(e) = run(root) {
+    if let Err(e) = run(root, link) {
         tracing::error!("fatal: {e}");
         std::process::exit(1);
     }
@@ -540,6 +554,13 @@ fn main() {
 
 /// `flux.exe --headless`: no window on screen, for agents (docs/MCP.md).
 fn headless_asked() -> bool {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if links::is_link_start(&args) {
+        return false;
+    }
     std::env::args_os().skip(1).any(|a| a == "--headless")
         || std::env::var("FLUX_HEADLESS").as_deref() == Ok("1")
 }
@@ -556,7 +577,7 @@ fn share_process(b: &browser::Browser) -> bool {
     yes
 }
 
-fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn run(root: std::path::PathBuf, link: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = root.join("WebView2");
     std::fs::create_dir_all(&data_dir)?;
     let (mut store, browser, recovered) = open_store(&root).inspect_err(|m| error_box(m))?;
@@ -648,6 +669,8 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     mark("window shown");
     let hwnd = win.hwnd();
+    // Before it can be found.
+    links::listen(hwnd, el.create_proxy());
     single::mark_window(&root, hwnd);
     platform::install_edge_resize(win.hwnd());
     if let Some(h) = rect.filter(|r| !r.maximized && !headless).map(|r| r.h) {
@@ -688,6 +711,12 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
     let tick = Duration::from_secs(5);
     let mut next = Instant::now() + tick;
+    if let Some(u) = link {
+        app.open_link(&u);
+    }
+    app.views_wait();
+    let clock = el.create_proxy();
+    let mut asked = false;
     let mut app = Some(app);
     el.run(move |event, target, flow| {
         let Some(a) = app.as_mut() else {
@@ -774,14 +803,20 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } => a.moved(),
             Event::UserEvent(ev) => {
-                a.event(ev);
+                asked &= !matches!(ev, Ev::Clock { .. });
+                a.event_may_build(ev);
                 a.ext_windows_open(target);
             }
+            // This can come in the middle of a message that another thread sent to the window and waits for. When that is the
+            // engine, a page made in here is never finished, and Flux waited for it forever. So only ask here.
             Event::NewEvents(_) => {
-                a.flush_if_due();
-                if Instant::now() >= next {
-                    next = Instant::now() + tick;
-                    a.tick();
+                let now = Instant::now();
+                let tick_due = now >= next;
+                if !asked && (tick_due || a.flush_due().is_some_and(|d| now >= d)) {
+                    if tick_due {
+                        next = now + tick;
+                    }
+                    asked = clock.send_event(Ev::Clock { tick: tick_due }).is_ok();
                 }
             }
             _ => {}

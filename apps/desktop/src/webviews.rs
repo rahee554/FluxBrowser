@@ -122,6 +122,11 @@ pub struct Views {
     map: HashMap<String, Entry>,
     proxy: EventLoopProxy<Ev>,
     pub layout: Layout,
+    /// Off while a message of Windows is handled: the engine may have sent it and wait for it, and
+    /// then a page made inside it is never finished (main.rs).
+    pub may_build: bool,
+    /// Empty tabs that an extension opened: it can only work in a tab that has a page (the chrome draws the others).
+    pub real: std::collections::HashSet<String>,
     /// Legacy `overlay` command: hides the active page view.
     pub overlay: bool,
     /// The tab in front, the split it is in, and which of the visible tabs are drawn by the chrome.
@@ -393,6 +398,8 @@ impl Views {
             docks: vec![],
             dock_area: None,
             panels: vec![],
+            may_build: true,
+            real: Default::default(),
             panel_on: None,
             panel_area: None,
             dock_tab: None,
@@ -723,6 +730,7 @@ impl Views {
             })
             .with_new_window_req_handler(move |u, f| {
                 let size = crate::Ask::of(&f);
+                let u = crate::ext::worker::new_tab(u);
                 let _ = p4.send_event(Ev::NewWindow(t3.clone(), u, size));
                 NewWindowResponse::Deny
             })
@@ -800,6 +808,7 @@ impl Views {
             })
             .with_new_window_req_handler(move |u, f| {
                 let size = crate::Ask::of(&f);
+                let u = crate::ext::worker::new_tab(u);
                 let _ = p2.send_event(Ev::Ext(OpenTab(n, u, size)));
                 NewWindowResponse::Deny
             }))
@@ -917,14 +926,21 @@ impl Views {
             b.tab(id)
                 .is_some_and(|t| t.state.is_live() && t.url != crate::browser::SETTINGS)
         });
+        self.real
+            .retain(|id| b.tab(id).is_some_and(|t| is_chrome_page(&t.url)));
         for t in b.tabs.iter().filter(|t| t.state.is_live()) {
             // Settings and new-tab pages are drawn by the chrome: they never get a native webview.
-            if self.map.contains_key(&t.id) || is_chrome_page(&t.url) {
+            let drawn = is_chrome_page(&t.url) && !self.real.contains(&t.id);
+            if self.map.contains_key(&t.id) || drawn {
                 continue;
             }
             // The last word on the lock: whatever a tab's state says, no page is made behind it.
             if b.tab_locked(&t.id) {
                 continue;
+            }
+            if !self.may_build {
+                let _ = self.proxy.send_event(Ev::Build);
+                break;
             }
             let Some(profile) = b.profile_of(&t.id) else {
                 continue;

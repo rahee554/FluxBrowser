@@ -1,7 +1,7 @@
 ; Flux Browser per-user installer. Build: scripts/build-release.ps1 (passes /DAppVersion and /DStageDir).
 ; Flux runs it silently to update itself (apps/desktop/src/update.rs) with /WAITPID=<process> and /RELAUNCH=1.
 #ifndef AppVersion
-  #define AppVersion "0.3.2"
+  #define AppVersion "0.3.3"
 #endif
 #define AppTitle "Flux Browser"
 ; Never change AppGuid: upgrades find the installed copy by it.
@@ -14,6 +14,9 @@
 #define Repo "https://github.com/rahee554/FluxBrowser"
 ; The same id the program gives its windows (apps/desktop/src/notify.rs), so a pinned icon and the window are one.
 #define Aumid "Flux.Browser"
+; The name of our links for Windows (apps/desktop/src/links.rs). Never change it: the choice of the user is kept under it.
+#define ProgId "FluxHTML"
+#define Client "Software\Clients\StartMenuInternet\" + AppTitle
 #ifndef StageDir
   #define StageDir "..\dist\stage"
 #endif
@@ -49,6 +52,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=yes
+; Windows reads again which programs open what.
+ChangesAssociations=yes
 RestartApplications=no
 SetupMutex=FluxBrowserSetup
 
@@ -65,6 +70,24 @@ Name: "{userdesktop}\{#AppTitle}"; Filename: "{app}\{#Exe}"; AppUserModelID: "{#
 [Registry]
 ; Written by the program for its notifications.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Aumid}"; Flags: dontcreatekey uninsdeletekey
+; Flux is a browser: Windows offers it for web addresses, and only the user can make it the default one.
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueData: "Flux Web Address"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppTitle}"
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\Application"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\{#Exe}"" --open-link ""%1"""
+Root: HKCU; Subkey: "{#Client}"; ValueType: string; ValueData: "{#AppTitle}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#Client}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "{#Client}\shell\open\command"; ValueType: string; ValueData: """{app}\{#Exe}"""
+Root: HKCU; Subkey: "{#Client}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppTitle}"
+Root: HKCU; Subkey: "{#Client}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast, small browser for Windows."
+Root: HKCU; Subkey: "{#Client}\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "{#Client}\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "{#AppTitle}"
+Root: HKCU; Subkey: "{#Client}\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "{#ProgId}"
+Root: HKCU; Subkey: "{#Client}\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "{#ProgId}"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppTitle}"; ValueData: "{#Client}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Launch {#AppTitle}"; Flags: nowait postinstall skipifsilent

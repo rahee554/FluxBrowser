@@ -33,8 +33,10 @@ const r=(await q({...o,lastFocusedWindow:true})).filter(page);if(r.length)return
 return(await q(o)).filter(page).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0)).slice(0,1)};
 set(T,'query',(o,f)=>cb(find(o||{}),f));
 const raw=T.create.bind(T),mk=async(o,go=raw,is=page)=>{const had=new Set((await q({})).map(t=>t.id)),r=await go(o);if(r)return r;
-for(let i=0;i<40;i++){const t=(await q({})).find(t=>!had.has(t.id)&&is(t)&&t.url!=='about:blank');if(t)return t;await new Promise(k=>setTimeout(k,75))}};
-const open=(o,go)=>{let to;o={...o};if(o.url)try{const u=new URL(o.url,home).href;to=u.split('#')[0];if(u.startsWith(home))o.url=u+'@KEY@';else if(/^https?:/.test(u))o.url=u+'@WEB@'}catch{}return mk(o,go,go&&(t=>(t.pendingUrl||t.url||'').split('#')[0]===to))};
+const there=t=>{const u=t.url||t.pendingUrl;return t.url===undefined||!!u&&u!=='about:blank'};
+for(let i=0;i<100;i++){const t=(await q({})).find(t=>!had.has(t.id)&&is(t)&&there(t));if(t)return t;await new Promise(k=>setTimeout(k,75))}};
+const fresh=/^(chrome|edge):\/\/(newtab|new-tab-page)\/?$/,asks=(o,u)=>(o.active===false?u+'@BEHIND@':u)+'@KEY@@WEB@';
+const open=(o,go)=>{let to;o={...o};try{const u=new URL(o.url||'about:blank',home).href;to=u.split('#')[0];if(u.startsWith(home))o.url=u+'@KEY@';else if(/^https?:/.test(u))o.url=asks(o,u);else if(u==='about:blank'||fresh.test(u))o.url=asks(o,'about:blank')}catch{}return mk(o,go,go&&(t=>(t.pendingUrl||t.url||'').split('#')[0]===to))};
 set(T,'create',(o,f)=>cb(open(o||{}),f));
 set(T,'duplicate',(id,f)=>cb(T.get(id).then(t=>t.url?open({url:t.url}):undefined),f));
 const opt=(man.options_ui&&man.options_ui.page)||man.options_page;
@@ -49,9 +51,13 @@ of=i=>W.get(i,{populate:true}).then(w=>w.tabs||[]),up=W.update.bind(W);
 set(W,'remove',(i,f)=>cb(of(i).then(t=>T.remove(t.map(t=>t.id))),f));
 set(W,'update',(i,o,f)=>cb(of(i).then(([t])=>{if(t&&(t.url||'').startsWith(home))raw({url:t.url+'@KEY@'+ask(o)+','+(o.focused?1:0)}).catch(()=>{});return up(i,o)}),f));
 const mw=W.create.bind(W),mine=u=>{try{return new URL(u,home).href.startsWith(home)}catch{return false}};
-set(W,'create',(o,f)=>{const u=[].concat((o&&o.url)||[]);if(!u.length||!u.every(mine))return cb(mw(o),f);
-const pop=o.type==='popup'||o.type==='panel',go=pop?x=>raw({url:x.url+ask(o)+(o.focused===false?',2':'')}):undefined;
-return cb(Promise.all(u.map(x=>open({url:x},go))).then(async t=>{if(!t[0])throw Error('Could not open the window.');const w=await W.get(t[0].windowId,{populate:true});return pop?{...w,type:'popup'}:w}),f)})}
+const shown=async(t,pop)=>{if(!t)throw Error('Could not open the window.');const w=await W.get(t.windowId,{populate:true});return pop?{...w,type:'popup'}:w};
+const theirs=async(o,u,pop)=>{if(pop)return shown(await mk(u.length===1&&/^https?:/.test(u[0])?{...o,url:u[0]+'@WEB@'}:o,mw),pop);
+if(!u.length&&o.tabId!=null)return shown(await T.get(o.tabId));
+let one;for(const x of u.length?u:['about:blank']){const t=await open({url:x,active:!one&&o.focused!==false});one=one||t}return shown(one)};
+set(W,'create',(o,f)=>{o=o||{};const u=[].concat(o.url||[]),pop=o.type==='popup'||o.type==='panel';if(o.incognito)return cb(mw(o),f);if(!u.length||!u.every(mine))return cb(theirs(o,u,pop),f);
+const go=pop?x=>raw({url:x.url+ask(o)+(o.focused===false?',2':'')}):undefined;
+return cb(Promise.all(u.map(x=>open({url:x},go))).then(t=>shown(t[0],pop)),f)})}
 const none={id:-1,index:0,windowId:-1,active:true,highlighted:true,pinned:false,incognito:false,url:'chrome://newtab/',title:''};
 const run=(L,...a)=>{for(const f of L)try{f(...a)}catch(x){console.error(x)}};
 const told=(what,f)=>self.addEventListener('message',e=>{const[k,n,bare]=Array.isArray(e.data)?e.data:[];if(k!==what||!e.source||e.source.url.split('#')[0]!==home+'manifest.json')return;
@@ -76,9 +82,44 @@ pub fn from_worker(url: &str) -> (&str, bool) {
     }
 }
 
+/// Ends the address when the tab is to wait behind the one in front (`active: false`), which WebView2 does not hand on.
+/// In a tab it counts only with the key that follows it: a website could write it too (`App::ext_agent`).
+pub const BEHIND: &str = "#flux-behind";
+
+/// The address without that mark, and whether it had one.
+pub fn split_behind(url: &str) -> (&str, bool) {
+    url.strip_suffix(BEHIND).map_or((url, false), |u| (u, true))
+}
+
+/// The address of a website or an empty tab without the key that a worker puts at its end, and that key.
+pub fn split_web_key(url: &str) -> (&str, Option<&str>) {
+    match split_key(url).filter(|_| !url.starts_with("chrome-extension://")) {
+        Some((u, key)) => (u, Some(key)),
+        None => (url, None),
+    }
+}
+
+/// The new-tab page by the names an extension knows it under is our start page: an empty tab.
+pub fn new_tab(url: String) -> String {
+    let u = url.trim_end_matches('/');
+    let known = ["chrome", "edge"].iter().any(|s| {
+        u.strip_prefix(s)
+            .is_some_and(|r| r == "://newtab" || r == "://new-tab-page")
+    });
+    if known {
+        // No website can ask for it, so it is an extension.
+        format!("{}{WEB}", crate::browser::BLANK)
+    } else {
+        url
+    }
+}
+
 fn shim_js(suffix: &str) -> String {
-    format!("{}{}{JS}", super::base::FRAME_JS, super::base::BASE_JS)
+    use super::base::{BASE_JS, FRAME_JS, START_JS};
+    format!("{FRAME_JS}{START_JS}{BASE_JS}{JS}")
         .replace("@KEY@", suffix)
+        .replace("@BEHIND@", BEHIND)
+        .replace("@START@", crate::newtab::TITLE)
         .replace("@WEB@", WEB)
         .replace("@ASK@", ASK)
 }
@@ -367,6 +408,38 @@ mod tests {
         // A website keeps its own address.
         let web = "https://site.example/#flux-window=1,1";
         assert!(split_ask(web).0 == web && split_ask(web).1.is_none());
+    }
+
+    #[test]
+    fn a_new_tab_has_many_names_and_can_wait_behind() {
+        for u in [
+            "chrome://newtab",
+            "chrome://newtab/",
+            "edge://newtab/",
+            "chrome://new-tab-page/",
+        ] {
+            assert_eq!(new_tab(u.into()), "about:blank#flux-worker");
+        }
+        for u in [
+            "chrome://settings/",
+            "chrome://newtab.evil/",
+            "https://a.b/chrome://newtab",
+            "file:///c:/x",
+        ] {
+            assert_eq!(new_tab(u.into()), u);
+        }
+        let (u, worker) = from_worker("about:blank#flux-behind#flux-worker");
+        assert!(worker && split_behind(u) == ("about:blank", true));
+        assert_eq!(split_behind("https://a.b/#x"), ("https://a.b/#x", false));
+        let (u, _) = from_worker("https://a.b/#x#flux-behind#flux=k1#flux-worker");
+        let (u, key) = split_web_key(u);
+        assert_eq!(
+            (split_behind(u), key),
+            (("https://a.b/#x", true), Some("k1"))
+        );
+        // The key of a page of an extension is looked at elsewhere (`own_page`).
+        let own = "chrome-extension://x/p.html#flux=k1";
+        assert_eq!(split_web_key(own), (own, None));
     }
 
     #[test]

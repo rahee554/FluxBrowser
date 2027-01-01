@@ -444,7 +444,8 @@ impl App {
             capturing: self.capturing(id),
             downloading: self.perf.downloads.get(id).is_some_and(|n| *n > 0),
         });
-        r.or_else(|| self.net.agent.recent(id).then_some("an agent uses it"))
+        let used = self.net.agent.recent(id) || self.ext_works(id);
+        r.or_else(|| used.then_some("an agent uses it"))
     }
 
     /// What decides with `--process-per-site` which tabs run in one process.

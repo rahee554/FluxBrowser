@@ -269,6 +269,7 @@ export function extItems(e: ExtInfo): MenuItem[] {
     { label: "Show in toolbar", checked: e.pinned, run: () => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned }) },
     { label: "Works on", icon: "globe", sub: siteItems(e) },
     ...copyItem(e),
+    { label: "Reload", icon: "reload", disabled: !e.enabled, run: () => send({ cmd: "ext_reload", id: e.id }) },
     { label: "Turned on", checked: e.enabled, run: () => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled }) },
     ...(e.source === "store" ? [{ label: "View in Chrome Web Store", icon: "globe", run: () => newTab(`https://chromewebstore.google.com/detail/${e.id}`) }] : []),
     { label: "Manage extensions", icon: "puzzle", run: () => openSettings("Extensions") },

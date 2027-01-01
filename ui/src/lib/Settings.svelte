@@ -11,7 +11,7 @@
   import { copyText, radios, send } from "./ipc.svelte";
   import type { InterfaceSettings, DevtoolsSide, MemorySaverSettings, PrivacySettings, SettingsPatch, UpdateView } from "./types";
   import { proxyError } from "./netopts";
-  import { BUTTONS, TOOLS, usable, look, shows, dev, feat, FEATURES, DT_SIDES, windowsCalm } from "./edition";
+  import { BUTTONS, RARE, TOOLS, usable, look, shows, dev, feat, FEATURES, DT_SIDES, windowsCalm } from "./edition";
   import { toggleButton } from "./actions";
   import { withHint } from "./shortcuts";
   import Icon from "./Icon.svelte";
@@ -104,7 +104,7 @@
   };
   const CAPS = [1024, 2048, 4096, 8192];
   const l = $derived(look());
-  const sameLook = $derived(l.corners === "soft" && l.density === "normal" && l.tab_width === 240 && l.motion === "full" && l.tab_preview && !l.hidden.length);
+  const sameLook = $derived(l.corners === "soft" && l.density === "normal" && l.tab_width === 240 && l.motion === "full" && l.tab_preview && [...l.hidden].sort().join() === RARE.join());
   const win = (p: Partial<InterfaceSettings>) => set({ interface: p });
   const SPOTS: [InterfaceSettings["toast_place"], string][] = [["top_left", "Top left"], ["top", "Top"], ["top_right", "Top right"], ["bottom_left", "Bottom left"], ["bottom", "Bottom"], ["bottom_right", "Bottom right"]];
   // Little windows in the real colours (app.css).
@@ -142,6 +142,8 @@
     {#if secs.includes("General")}
       <section>
         {@render seg("When Flux starts", "Tabs reopen without loading until you click them.", [["restore", "Reopen my tabs"], ["new_tab", "New tab"]], s.startup ?? "restore", (v) => set({ startup: v as "restore" | "new_tab" }))}
+        <div class="set" data-k="default browser windows links other programs">{@render text("Default browser", app.s.default_browser === "yes" ? "Links in other programs open in Flux." : app.s.default_browser === "no" ? "Links in other programs open in another browser. Windows asks you to choose: pick Flux for HTTP and HTTPS." : "Only the installed Flux can be the default browser, not a portable copy.")}
+          {#if app.s.default_browser === "yes"}<span class="muted">Flux is the default</span>{:else if app.s.default_browser === "no"}<button class="btn" onclick={() => send({ cmd: "default_browser" })}>Choose in Windows</button>{/if}</div>
       </section>
       <section><h2>Tabs</h2>
         {@render sw("Isolated tabs", "An isolated tab has its own cookies and sign-ins, for a second account on a website, and is named after it. Hold Ctrl and click the New tab button to open one. Every other new tab is a normal one.", feat("isolated_accounts"), (v) => set({ isolated_tabs: v, ...(!v && dev.on ? { developer: { isolated_accounts: false } } : {}) }))}
@@ -193,7 +195,7 @@
         {@render sw("Show memory use in the toolbar", "", ui.memChip, setMemChip)}
         <div class="set block pad" data-k="hide show customise toolbar star forward reload">{@render text("Buttons", "What you hide here stays in the main menu or on its shortcut.")}
           <div class="btns">{#each BUTTONS.filter((b) => b.needs?.() ?? true) as b (b.key)}<button aria-pressed={shows(b.key)} onclick={() => toggleButton(b.key)}><Icon name={shows(b.key) ? "check" : "plus"} size={13} />{b.label}</button>{/each}</div></div>
-        <div class="set">{@render text("Back to the original look", "")}<button class="btn" disabled={sameLook} onclick={() => win({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, hidden: [] })}>Reset</button></div>
+        <div class="set">{@render text("Back to the original look", "")}<button class="btn" disabled={sameLook} onclick={() => win({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, hidden: RARE })}>Reset</button></div>
         {#if feat("isolated_accounts")}
           <label class="set">{@render text("Session dot size")}<span class="rng"><input type="range" min="6" max="12" value={s.dot_size} onchange={(e) => set({ dot_size: +e.currentTarget.value })} />{s.dot_size} px</span></label>
           <label class="set">{@render text("Group line")}<span class="rng"><input type="range" min="1" max="4" value={s.group_line_px} onchange={(e) => set({ group_line_px: +e.currentTarget.value })} />{s.group_line_px} px</span></label>

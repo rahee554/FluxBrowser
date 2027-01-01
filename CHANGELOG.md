@@ -5,6 +5,27 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2027-01-01
+
+Claude in Chrome works in Flux, Flux can be your default browser, and a freeze after the start is gone.
+
+### New
+- Flux can be your default browser: Settings, General, "Default browser" opens the place in Windows where you choose it. Links in other programs
+  then open in a normal tab. For the installed Flux, not the portable one.
+- Reload an extension without restarting Flux: right-click its icon, or the button in Settings, Extensions. It keeps its settings and sign-in. A password manager
+  may ask for its master password again.
+
+### Changed
+- Messages appear at the bottom right. Settings, Appearance, Messages has the other places.
+- The toolbar has fewer buttons: Split view, Device mode and Developer dock are hidden at first. Switch them on in Settings, Appearance, Buttons. They stay in the
+  main menu and on their shortcuts.
+
+### Fixed
+- Claude in Chrome can work in Flux: it gets the window and tabs it asks for, and can click and take pictures in tabs behind the one you look at.
+  Before, it ended with "Blocked popup with unsupported address". Other extensions that open an empty tab or window work too.
+- Flux could stop answering a few seconds after the start, for example after an update: the window was there, but no click did anything.
+- Settings, Appearance: the two colours for a background of your own and their buttons stood on top of each other. They are in one row again.
+
 ## [0.3.2] - 2027-01-01
 
 Links open beside their page, Flux steps aside for games, and tabs take less memory where it does not slow you down.

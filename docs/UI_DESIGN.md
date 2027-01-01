@@ -197,7 +197,7 @@ This file describes the design, not the status of each item.
 Behaviour: [SESSION_MANAGEMENT](SESSION_MANAGEMENT.md#profiles-od-028). Status: [FEATURE_INVENTORY](audit/FEATURE_INVENTORY.md) section 2.9.
 
 - **Glass messages** (`Toasts.svelte`): blurred background under `:root[data-glass]`. Place from `Settings.interface.toast_place`
-  (six places); time on screen from `toast_stay` (short, normal, long).
+  (six places, bottom right by default); time on screen from `toast_stay` (short, normal, long).
 - **Avatars** (`Avatar.svelte`, also on the unlock window and the page of a locked tab): a disc in the profile colour with a picture from the list in that file, or the first letter
   of the name. Without a name it shows a user figure. A secret profile adds a padlock on the corner (`lock`).
 - **Main colour:** `Settings.interface.main_color`, blue `#4f7fe0` by default (`model.rs` `MAIN_COLOR`; it was orange before 0.2.5, `edition.ts` has the same value). With `Settings.accent`

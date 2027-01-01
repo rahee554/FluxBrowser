@@ -47,7 +47,7 @@
   <div class="grid sm" role="radiogroup" aria-label="Colour" use:radios>
     {@render sw("theme", "Plain")}{#each GRADIENTS as [v, l]}{@render sw(`grad:${v}`, l)}{/each}{#each COLOURS as c}{@render sw(c, c)}{/each}
   </div>
-  <div class="row own">
+  <div class="row mix">
     <input type="color" aria-label="First colour" bind:value={a} onchange={() => setBg(`grad:${a},${b}`)} /><input type="color" aria-label="Second colour" bind:value={b} onchange={() => setBg(`grad:${a},${b}`)} />
     <span class="pv" style:background="linear-gradient(150deg, {a}, {b})"></span>
     <button class="btn" title="Use both colours" onclick={() => setBg(`grad:${a},${b}`)}>Gradient</button><button class="btn" title="Use the first colour only" onclick={() => setBg(a)}>Solid</button>
@@ -69,9 +69,9 @@
   .cz { display: grid; gap: 8px; }
   h3 { margin: 12px 0 2px; font-size: 12.5px; font-weight: 600; } h3:first-child { margin-top: 0; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; }
-  .grid.sm { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+  .grid.sm { grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 8px; }
   .t { position: relative; aspect-ratio: 16 / 10; width: 100%; border-radius: 10px; border: 1px solid var(--border-strong); overflow: hidden; }
-  .sm .t { aspect-ratio: 1; border-radius: 12px; }
+  .sm .t { aspect-ratio: 1; border-radius: 10px; }
   .t:hover { border-color: var(--text-muted); }
   .t[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
   .t:focus-visible { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
@@ -83,14 +83,16 @@
   .mine { width: 74px; }
   .dim input { flex: 1; }
   .pv { width: 40px; height: 28px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); }
-  input[type="color"] { width: 32px; height: 28px; padding: 2px; border-radius: var(--radius-sm); border: 1px solid var(--border-input); background: var(--raised); }
+  .mix { margin-top: 4px; }
+  .mix input { width: 32px; height: 28px; padding: 0; overflow: hidden; border-radius: var(--radius-sm); border: 1px solid var(--border-input); background: none; }
+  input::-webkit-color-swatch-wrapper { padding: 0; } input::-webkit-color-swatch { border: 0; border-radius: 0; }
   .show { justify-content: space-between; }
   .acc { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 2px; }
   .acc button, .any { width: 24px; height: 24px; border-radius: 50%; border: 1px solid #0000002e; }
   .acc button[aria-checked="true"], .any.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
   .acc button:focus-visible, .any:focus-within { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
   /* The one that changes with the profile has a figure in it. */
-  .own { display: grid; place-items: center; color: #fff; }
+  .acc .own { display: grid; place-items: center; color: #fff; }
   .any { overflow: hidden; background: conic-gradient(#e5654f, #e8a23a, #5bb26a, #2fa8a0, #5b8def, #8b6cf0, #e0699a, #e5654f); }
   .any input { width: 100%; height: 100%; opacity: 0; }
   .panel .grid:not(.sm) { grid-template-columns: repeat(3, 1fr); }

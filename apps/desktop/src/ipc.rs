@@ -652,6 +652,10 @@ pub enum Cmd {
         id: String,
         session_id: String,
     },
+    /// Off and on again, wherever it runs now.
+    ExtReload {
+        id: String,
+    },
     ExtPin {
         id: String,
         pinned: bool,
@@ -661,6 +665,8 @@ pub enum Cmd {
     },
     /// Look for a new version of Flux now.
     UpdateCheck {},
+    /// Open the page of Flux in the settings of Windows, to make it the default browser.
+    DefaultBrowser {},
     /// Restart into the downloaded version.
     UpdateInstall {},
     /// Close Flux and start it again (for settings that are read at start). Tabs come back.

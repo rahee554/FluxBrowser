@@ -47,8 +47,8 @@ fn instance_name(root: &Path) -> String {
 }
 
 /// Call on the main thread (a mutex is owned by a thread) before anything touches the data root.
-/// `quiet`: leave the window of the other instance where it is.
-pub fn acquire(root: &Path, quiet: bool) -> Start {
+/// `quiet`: leave the window of the other instance where it is. `link`: what it is to open.
+pub fn acquire(root: &Path, quiet: bool, link: Option<&str>) -> Start {
     let _ = std::fs::create_dir_all(root); // so it canonicalizes; a failure surfaces later
     let name = HSTRING::from(instance_name(root));
     // SAFETY: `name` is a NUL-terminated string that outlives the call; no security attributes. The
@@ -73,6 +73,15 @@ pub fn acquire(root: &Path, quiet: bool) -> Start {
             }
         }
         if let Some(w) = find_window(&name) {
+            // Not taken and gone: it was closing. Then a new one has to open it.
+            if let Some(u) = link
+                && !crate::links::hand_over(w, u)
+            {
+                if find_window(&name) != Some(w) {
+                    continue;
+                }
+                crate::error_box("Flux is open but does not answer, so the link may not open.");
+            }
             if !quiet {
                 activate(w);
             }

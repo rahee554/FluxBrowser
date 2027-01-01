@@ -19,6 +19,30 @@ const up=W.update.bind(W),get=W.get.bind(W);try{Object.defineProperty(W,'update'
 if(typeof f==='function'){p.then(f,()=>f());return}return p},configurable:true,writable:true})}catch{}})();
 "#;
 
+/// The start page of Flux is `about:blank` for the engine, like the empty views Flux keeps ready; its title tells them apart.
+/// Extensions get the address it has in Chrome.
+pub const START_JS: &str = r#"(()=>{const c=self.chrome,T=c&&c.tabs,W=c&&c.windows;if(!T||self.location.protocol!=='chrome-extension:')return;
+const N='chrome://newtab/',tab=t=>t&&t.url==='about:blank'&&t.title==='@START@'?{...t,url:N}:t;
+const any=r=>Array.isArray(r)?r.map(any):r&&r.tabs?{...r,tabs:r.tabs.map(tab)}:tab(r);
+for(const[o,ks]of[[T,['query','get','getCurrent','update']],[W,['get','getAll','getCurrent','getLastFocused']]])for(const k of ks){const g=o&&o[k]&&o[k].bind(o);if(!g)continue;
+try{Object.defineProperty(o,k,{value:(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0,p=g(...a).then(any);if(f){p.then(f,()=>f());return}return p},configurable:true,writable:true})}catch{}}})();
+"#;
+
+/// Flux opens the tab or window that a page of an extension asks for, so the engine answers with none: this finds it, as
+/// `worker.rs` does for the worker. Not for a window of its own pages, whose size the engine hands on.
+const OPEN_JS: &str = r#"(()=>{const c=self.chrome,T=c&&c.tabs,W=c&&c.windows;if(!T||self.location.protocol!=='chrome-extension:'||window!==top)return;
+const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}},cb=(p,f)=>{if(typeof f==='function'){p.then(f,()=>f());return}return p};
+const raw=T.create.bind(T),mw=W&&W.create&&W.create.bind(W),fresh=/^(chrome|edge):\/\/(newtab|new-tab-page)\/?$/;
+const mk=async(o,go)=>{const had=new Set((await T.query({})).map(t=>t.id)),r=await go(o);if(r)return r.tabs?r.tabs[0]:r;
+const there=t=>{const u=t.url||t.pendingUrl;return t.url===undefined||!!u&&u!=='about:blank'};
+for(let i=0;i<100;i++){const t=(await T.query({})).find(t=>!had.has(t.id)&&there(t));if(t)return t;await new Promise(k=>setTimeout(k,75))}};
+const open=o=>{o={...o};if(!o.url||fresh.test(o.url))o.url='about:blank';if(o.active===false&&/^(https?:|about:blank$)/.test(o.url))o.url+='@BEHIND@';return mk(o,raw)};
+set(T,'create',(o,f)=>cb(open(o||{}),f));
+if(mw)set(W,'create',(o,f)=>cb((async()=>{o=o||{};const u=[].concat(o.url||[]),pop=o.type==='popup'||o.type==='panel';if(o.incognito)return mw(o);let one;
+if(pop)one=await mk(o,mw);else if(!u.length&&o.tabId!=null)one=await T.get(o.tabId);else for(const x of u.length?u:['about:blank']){const t=await open({url:x,active:!one&&o.focused!==false});one=one||t}
+if(!one)throw Error('Could not open the window.');const w=await W.get(one.windowId,{populate:true});return{...w,type:pop?'popup':'normal'}})(),f))})();
+"#;
+
 pub const BASE_JS: &str = r#"(()=>{const g=self,c=g.chrome,T=c&&c.tabs,R=c&&c.runtime;if(!T||!R||!R.getManifest||g.location.protocol!=='chrome-extension:'||(g.window&&g!==g.top))return;
 const perm=R.getManifest().permissions||[],gr=perm.includes('tabGroups'),SP=perm.includes('sidePanel')&&c.sidePanel,L=g.navigator.locks;if((!gr&&!SP)||!L)return;
 const set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
@@ -75,7 +99,9 @@ T.getCurrent().then(t=>t&&navigator.locks.request('flux-panel '+t.id,()=>new Pro
 
 /// `BASE_JS` for a page: what opens in its name is known by the page itself and needs no key.
 pub fn page_js() -> String {
-    format!("{FRAME_JS}{BASE_JS}")
+    format!("{FRAME_JS}{START_JS}{BASE_JS}{OPEN_JS}")
         .replace("@KEY@", "")
+        .replace("@BEHIND@", super::worker::BEHIND)
+        .replace("@START@", crate::newtab::TITLE)
         .replace("@ASK@", super::worker::ASK)
 }

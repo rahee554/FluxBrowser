@@ -293,8 +293,10 @@ impl App {
         own: bool,
         size: Option<crate::Ask>,
     ) {
+        let (url, _) = crate::ext::worker::split_web_key(url);
+        let (url, behind) = crate::ext::worker::split_behind(url);
         let web = url.starts_with("http");
-        if !allowed_nav(url) || !(web || own) {
+        if !allowed_nav(url) || !(web || own || url == crate::browser::BLANK) {
             return;
         }
         if let Some(what) = size.and_then(|s| s.panel) {
@@ -310,9 +312,18 @@ impl App {
             return;
         }
         let mode = Some(SessionMode::Existing);
-        let r = self
-            .b
-            .new_tab(web.then_some(url), mode, Some(sid), None, now_ms());
+        let to = web.then_some(url);
+        let r = if behind {
+            self.b.open_behind(to, mode, Some(sid), None, now_ms())
+        } else {
+            self.b.new_tab(to, mode, Some(sid), None, now_ms())
+        };
+        if let (crate::browser::BLANK, Ok(tab)) = (url, &r) {
+            self.views.real.insert(tab.clone());
+        }
+        if let (false, Ok(tab)) = (own, &r) {
+            self.ext_made(tab);
+        }
         if let (true, Ok(tab)) = (own, &r) {
             self.b.set_url(tab, url);
         }

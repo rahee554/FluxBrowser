@@ -44,6 +44,9 @@ footer { color: var(--faint); font-size: 12px; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } } }
 "#;
 
+/// Its title, by which the wrapper of an extension knows it (ext/base.rs).
+pub const TITLE: &str = "New tab";
+
 /// Marker in the start page HTML (`<meta name="flux-start">`).
 const MARKER: &str = "flux-start";
 
@@ -79,7 +82,7 @@ pub fn page(theme: &str) -> String {
     };
     format!(
         "<!DOCTYPE html><html lang=\"en\"{attr}><head><meta charset=\"utf-8\"><meta name=\"{MARKER}\" content=\"1\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>New tab</title>\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{TITLE}</title>\
 <style>{CSS}</style></head><body><main>\
 <div class=\"brand\"><div class=\"mark\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><circle cx=\"12\" cy=\"12\" r=\"9\" opacity=\".45\"/></svg></div>\
 <h1>Flux Browser</h1><p class=\"lead\">Type an address or search in the address bar above.</p></div>\

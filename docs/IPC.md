@@ -41,6 +41,7 @@ type Cmd =
   | { cmd: "window_size"; width: number; height: number } // logical px, 400-7680 x 300-4320 (AI Agent Control)
   | { cmd: "restart" }          // close and start again, for settings that apply at the start; not over automation
   | { cmd: "update_check" }     // look for a new version of Flux now; not over automation
+  | { cmd: "default_browser" }  // opens the page of Flux in the settings of Windows (OD-051); not over automation
   | { cmd: "update_install" }   // state "ready" only: closes, updates, starts again; not over automation
   | { cmd: "close_tabs"; ids: string[] }
   | { cmd: "reopen_closed" }
@@ -208,7 +209,7 @@ interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "co
   motion: "full" | "always" | "less"; // full = as Windows says
   tab_preview: boolean; // picture card on tab hover
   private_picture: TabPicture; // of private tabs and tabs of the secret profile without a choice of their own; default "hide"
-  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session" | "split" | "profiles")[]; // "profiles": Main and each profile side by side, red dot for new messages; hidden = only the profile in front (model.rs HIDEABLE)
+  hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session" | "split" | "profiles")[]; // "profiles": Main and each profile side by side, red dot for new messages; hidden = only the profile in front (model.rs HIDEABLE). Default since 0.3.3: device, dock and split, added once for older settings
   pinned: PinnedTool[]; } // developer tools with a button in the main bar; none by default. Settings key is `interface.pinned` (model.rs PINNABLE)
 type TabPicture = "show" | "blur" | "hide"; // "hide": no picture is made (`tab_shot` is not answered); "blur": only a tiny one is kept
 type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
@@ -242,6 +243,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   ua_firefox?: number;     // present Firefox version, for the user agents one can choose (docs/NETWORK.md, User agent precedence)
   update: { current: string; copy: "installed" | "portable" | "source"; // "source" is never updated
     state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error"; version: string | null; percent: number; error: string | null };
+  default_browser: "yes" | "no" | null; // Flux opens the links of other programs; null = this copy is not registered (links.rs)
   metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number;
     cache_mb?: number | null; cache_freed_mb?: number | null } }
 ```
@@ -382,7 +384,7 @@ type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null };
 ```
 
 `Settings.interface` has `main_color` (`#rrggbb`), `main_avatar` and `main_icon` (`IconRule`, set by `profile_icon` only) for the main tabs, `toast_place` (`top_left`, `top`,
-`top_right`, `bottom_left`, `bottom`, `bottom_right`), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `order`, `recent`, `off`; default `order` since 0.3.1, and a stored `recent` from before becomes `order` once, `v` marks that). `Settings.accent == "default"`
+`top_right`, `bottom_left`, `bottom`, `bottom_right`; default `bottom_right` since 0.3.3, and a stored `top_right` from before becomes that once), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `order`, `recent`, `off`; default `order` since 0.3.1, and a stored `recent` from before becomes `order` once, `v` marks that). `Settings.accent == "default"`
 means the colour of the profile in front.
 
 ## Page tools (switch `developer.page_tools`; refused for locked tabs)
@@ -552,6 +554,7 @@ type ExtCmd =
   | { cmd: "ext_set_isolated"; id: string; mode: "needed" | "always" | "click" } // also makes it wait again where it was only started on demand. Refused over the automation API (automation.rs): only the user chooses where extensions run
   | { cmd: "ext_set_sites"; id: string; sites: string[] }     // the only websites it works on, subdomains included; [] = all. Addresses are cut down to their host, at most 100. Refused over automation
   | { cmd: "ext_copy_data"; id: string; session_id: string } // what it saved in Main (`storage.local` and `storage.sync`) replaces what it saved in this session; turned on there if it was off, then started again. Needs the setting `ext_share`. Refused for Main, private sessions and a locked profile; refused over automation. Result: a toast
+  | { cmd: "ext_reload"; id: string }                        // off and on again in every account where it runs now. What it saved stays, what it keeps in memory goes. Result: a toast
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }                                    // check the Web Store now

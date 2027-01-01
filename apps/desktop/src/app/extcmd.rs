@@ -76,6 +76,16 @@ struct Later {
     focus: bool,
 }
 
+/// How far a reload of an extension is in one account.
+#[derive(Clone, Copy, PartialEq)]
+enum Again {
+    Asked,
+    /// Being turned off.
+    Off,
+    /// Being turned on again.
+    On,
+}
+
 pub struct ExtState {
     pub(super) list: Vec<Ext>,
     pending: Option<Prepared>,
@@ -88,6 +98,8 @@ pub struct ExtState {
     /// Account and extension: installed again while the account was being synced, so what that sync reports is old.
     redo: HashSet<(String, String)>,
     dirty: HashSet<String>,
+    /// Account and extension: on its way through a reload.
+    again: HashMap<(String, String), Again>,
     /// Tabs whose page may have loaded before a newly added extension: safe to load again.
     fresh: HashSet<String>,
     /// To be started because a page needs them: account, tab and ids. The page loads again when they are there.
@@ -118,7 +130,15 @@ pub struct ExtState {
     pub(super) pressed: Option<(String, std::time::Instant)>,
     pub(super) panel_shut: HashMap<String, std::time::Instant>,
     next_check: i64,
+    /// Tabs opened by an extension that works in pages through the debugger, and when they were last used.
+    /// The second time is when the tab was made or looked at.
+    works: HashMap<String, (std::time::Instant, std::time::Instant)>,
 }
+
+/// So long after its last page, or after the user looked at it, such a tab is drawn although nobody sees it.
+const WORKS_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// A page that loads itself again and again does not stay longer than this without a look.
+const WORKS_MOST: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
 
 /// The page of `tab` loads again when these are there: once, however many it waits for.
 fn wait_for(
@@ -167,12 +187,14 @@ impl ExtState {
             busy: HashSet::new(),
             redo: HashSet::new(),
             dirty: HashSet::new(),
+            again: HashMap::new(),
             fresh: HashSet::new(),
             woke: Vec::new(),
             told: HashSet::new(),
             started: HashMap::new(),
             popup: None,
             windows: Vec::new(),
+            works: HashMap::new(),
             wanted: Vec::new(),
             spare: None,
             click: None,
@@ -326,6 +348,12 @@ impl App {
         let view = self.views.for_profile(profile);
         let copy = self.xt.copy.as_ref().and_then(|c| c.view_of(profile));
         let Some(view) = view.or(spare.map(|s| &s.view)).or(copy) else {
+            // Its last page closed in the middle of a reload: the next one turns the extension on again.
+            let n = self.xt.again.len();
+            self.xt.again.retain(|(p, _), _| p != profile);
+            if n != self.xt.again.len() {
+                self.xt.synced.remove(profile);
+            }
             return;
         };
         // The engine runs no extension in a private profile, so none is put there.
@@ -335,7 +363,12 @@ impl App {
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let sid = self.b.account(&sid.unwrap_or_default());
         let isolated = self.b.isolated(&sid);
-        let runs = |e: &Ext| e.runs_in(&sid, isolated);
+        // A reload is two rounds: off in the first, on in the second.
+        let off = |e: &Ext| {
+            let key = (profile.to_string(), e.id.clone());
+            matches!(self.xt.again.get(&key), Some(Again::Asked | Again::Off))
+        };
+        let runs = |e: &Ext| e.runs_in(&sid, isolated) && !off(e);
         let missing = self
             .xt
             .list
@@ -380,9 +413,15 @@ impl App {
             Ok(()) => {
                 self.xt.busy.insert(profile.to_string());
                 self.xt.redo.retain(|(p, _)| p != profile);
+                for ((p, _), a) in &mut self.xt.again {
+                    if p == profile && *a == Again::Asked {
+                        *a = Again::Off;
+                    }
+                }
             }
             Err(e) => {
                 tracing::warn!("extension sync for {profile} failed: {e}");
+                self.ext_reload_failed(profile);
                 self.ext_later_failed(profile);
             }
         }
@@ -488,6 +527,7 @@ impl App {
         tracing::info!("ext synced {profile}: {installed:?} added={added}");
         self.xt.busy.remove(&profile);
         self.xt.synced.insert(profile.clone());
+        self.ext_reload_next(&profile);
         for e in &mut self.xt.list {
             if self.xt.redo.remove(&(profile.clone(), e.id.clone())) {
                 continue;
@@ -796,6 +836,87 @@ impl App {
     }
 
     /// The extensions could not be put into this account: the button that waits for them says so.
+    /// Off and on again in every account where it runs now. Its saved data stays.
+    fn ext_reload(&mut self, id: &str) {
+        let Some(e) = self.xt.list.iter().find(|e| e.id == id && !e.removed) else {
+            return;
+        };
+        let name = e.name.clone();
+        let mut at: Vec<String> = vec![];
+        for t in self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.views.get(&t.id).is_some())
+        {
+            let Some(p) = self.b.profile_of(&t.id) else {
+                continue;
+            };
+            let sid = self.b.account(&t.session_id);
+            let runs = e.applied.contains_key(&p) && e.runs_in(&sid, self.b.isolated(&sid));
+            if runs && !at.contains(&p) {
+                at.push(p);
+            }
+        }
+        if at.is_empty() {
+            let say = format!("{name} does not run now. It starts with the next website you open.");
+            return self.toast("info", &say);
+        }
+        // Their pages end with it.
+        self.ext_close_popup();
+        self.views.panels.retain(|p| p.ext_id != id);
+        self.xt.windows.retain(|w| w.ext_id != id);
+        for p in at {
+            self.xt
+                .again
+                .entry((p.clone(), id.to_string()))
+                .or_insert(Again::Asked);
+            self.ext_sync_profile(&p);
+        }
+    }
+
+    /// A round for this account is over.
+    fn ext_reload_next(&mut self, profile: &str) {
+        let mut done: Vec<String> = vec![];
+        for ((p, id), a) in &mut self.xt.again {
+            if p != profile {
+                continue;
+            }
+            match a {
+                Again::Asked => {} // that round began before; the next one is queued
+                Again::Off => {
+                    *a = Again::On;
+                    self.xt.dirty.insert(profile.to_string());
+                }
+                Again::On => done.push(id.clone()),
+            }
+        }
+        for id in done {
+            self.xt.again.remove(&(profile.to_string(), id.clone()));
+            // One message, also for several accounts.
+            if self.xt.again.keys().any(|(_, i)| *i == id) {
+                continue;
+            }
+            let runs = |e: &&Ext| e.id == id && e.enabled && !e.removed;
+            let on = self.xt.list.iter().find(runs);
+            if let Some(name) = on.map(|e| &e.name) {
+                tracing::info!("extension {id} started again");
+                let say = format!("{name} started again. Reload open pages where it should work.");
+                self.toast("info", &say);
+            }
+        }
+    }
+
+    fn ext_reload_failed(&mut self, profile: &str) {
+        let n = self.xt.again.len();
+        self.xt.again.retain(|(p, _), _| p != profile);
+        if n != self.xt.again.len() {
+            // It may be off by now.
+            self.xt.synced.remove(profile);
+            self.toast("error", "The extension could not be reloaded. Try again.");
+        }
+    }
+
     fn ext_later_failed(&mut self, profile: &str) {
         if self.xt.later.take_if(|l| l.profile == profile).is_some() {
             self.toast("error", "The extension could not be started. Try again.");
@@ -977,7 +1098,65 @@ impl App {
     }
 
     /// Keep the Web Store's own install button from hanging (see `ext::STORE_JS`).
-    pub(super) fn ext_page_loaded(&self, tab: &str, url: &str) {
+    /// `key` is that of an extension that runs in the account of `tab`.
+    pub(super) fn ext_agent(&self, key: &str, tab: &str) -> bool {
+        let sid = self.b.tab(tab).map(|t| t.session_id.as_str());
+        let of = |e: &&ext::Ext| !key.is_empty() && e.page_key == key;
+        let ext = self.xt.list.iter().find(of);
+        ext.zip(sid)
+            .is_some_and(|(e, sid)| self.ext_may_run(&e.id, sid))
+    }
+
+    /// A tab that an extension opened. Claude clicks and takes pictures in tabs behind the one in front, and the engine does
+    /// neither in a page that is not drawn.
+    pub(super) fn ext_made(&mut self, tab: &str) {
+        let Some(sid) = self.b.tab(tab).map(|t| t.session_id.clone()) else {
+            return;
+        };
+        let of = |e: &&ext::Ext| e.permissions.iter().any(|p| p == "debugger");
+        let ids: Vec<&str> = self
+            .xt
+            .list
+            .iter()
+            .filter(of)
+            .map(|e| e.id.as_str())
+            .collect();
+        if ids.iter().any(|id| self.ext_may_run(id, &sid)) {
+            let now = std::time::Instant::now();
+            self.xt.works.insert(tab.into(), (now, now));
+        }
+    }
+
+    pub(super) fn ext_works(&self, tab: &str) -> bool {
+        let at = self.xt.works.get(tab);
+        at.is_some_and(|(used, seen)| used.elapsed() < WORKS_FOR && seen.elapsed() < WORKS_MOST)
+            && !self.b.tab_locked(tab)
+    }
+
+    /// Draws those out of sight, and lets go of the ones nobody has used for a while.
+    pub(super) fn ext_works_draw(&mut self) {
+        if self.xt.works.is_empty() {
+            return;
+        }
+        for id in self.xt.works.keys().cloned().collect::<Vec<_>>() {
+            if self.b.tab(&id).is_none() {
+                self.xt.works.remove(&id);
+            } else if self.b.is_on_screen(&id) {
+                let now = std::time::Instant::now();
+                self.xt.works.insert(id, (now, now));
+            } else if self.ext_works(&id) {
+                self.show_offscreen(&id);
+            } else {
+                self.xt.works.remove(&id);
+                self.hide_offscreen(&id);
+            }
+        }
+    }
+
+    pub(super) fn ext_page_loaded(&mut self, tab: &str, url: &str) {
+        if let Some(t) = self.xt.works.get_mut(tab) {
+            t.0 = std::time::Instant::now();
+        }
         if ext::is_store_page(url)
             && let Some(v) = self.views.get(tab)
         {
@@ -1027,6 +1206,7 @@ impl App {
 
     /// Daily Web Store update check for store-installed extensions (from `tick`).
     pub(super) fn ext_tick(&mut self) {
+        self.ext_works_draw();
         self.ext_sites();
         let now = now_ms();
         if self.xt.next_check == 0 {
@@ -1422,6 +1602,7 @@ impl App {
             ExtEv::Synced(p, s) => self.ext_synced(p, s),
             ExtEv::SyncFailed(p) => {
                 self.xt.busy.remove(&p);
+                self.ext_reload_failed(&p);
                 // Retry only if a change was queued meanwhile; else the next new view syncs it.
                 if self.xt.dirty.remove(&p) {
                     self.ext_sync_profile(&p);
@@ -1573,7 +1754,9 @@ impl App {
                     };
                     let own = ext::worker::own_page(&url, key);
                     let own = own.filter(|(id, _)| on(id)).map(|(_, page)| page);
-                    let web = url.starts_with("http") && allowed_nav(&url);
+                    let bare = ext::worker::split_web_key(&url).0;
+                    let blank = ext::worker::split_behind(bare).0 == crate::browser::BLANK;
+                    let web = blank || url.starts_with("http") && allowed_nav(&url);
                     if self.ext_quiet(&profile)
                         || !(web || own.is_some())
                         || !self.may_open(&profile)
@@ -1717,6 +1900,7 @@ impl App {
             }
             Cmd::ExtSetSites { id, sites } => self.ext_set_sites(id, sites),
             Cmd::ExtCopyData { id, session_id } => self.ext_copy(id, session_id),
+            Cmd::ExtReload { id } => self.ext_reload(id),
             Cmd::ExtPin { id, pinned } => {
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
                     e.pinned = *pinned;

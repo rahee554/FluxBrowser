@@ -591,6 +591,7 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "site_clear" | "history_remove" | "history_remove_site" => {
             Err("only the user can clear a website".into())
         }
+        "default_browser" => Err("only the user can choose the default browser".into()),
         "update_check" | "update_install" | "restart" => {
             Err("only the user can update or restart Flux".into())
         }

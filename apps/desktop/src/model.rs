@@ -975,6 +975,9 @@ pub const HIDEABLE: &[&str] = &[
     "profiles",
 ];
 
+/// Those that are hidden until the user asks for them: Settings, Appearance, Buttons (edition.ts `RARE`).
+const RARE: &[&str] = &["device", "dock", "split"];
+
 /// Developer tools that can have a button of their own in the bars. None has one until the user asks for it.
 pub const PINNABLE: &[&str] = &[
     "isolated_tab",
@@ -1025,7 +1028,8 @@ pub struct InterfaceSettings {
     pub hidden: Vec<String>,
     /// Some of `PINNABLE`, in the order in which they stand.
     pub pinned: Vec<String>,
-    /// 1: made or looked at since Ctrl+Tab goes in the order of the strip (0.3.1).
+    /// 1: made or looked at since Ctrl+Tab goes in the order of the strip (0.3.1). 2: since messages stand at the bottom
+    /// right and `RARE` is hidden (0.3.3).
     #[serde(default)]
     pub v: u8,
 }
@@ -1039,15 +1043,15 @@ impl Default for InterfaceSettings {
             motion: "full".into(),
             tab_preview: true,
             private_picture: TabPicture::Hide,
-            toast_place: "top_right".into(),
+            toast_place: "bottom_right".into(),
             toast_stay: "normal".into(),
             tab_switch: "order".into(),
             main_color: MAIN_COLOR.into(),
             main_avatar: None,
             main_icon: None,
-            hidden: vec![],
+            hidden: RARE.iter().map(|b| b.to_string()).collect(),
             pinned: vec![],
-            v: 1,
+            v: 2,
         }
     }
 }
@@ -1077,7 +1081,16 @@ impl InterfaceSettings {
         if self.v == 0 && self.tab_switch == "recent" {
             self.tab_switch = "order".into();
         }
-        self.v = 1;
+        if self.v < 2 {
+            // The old place was the default, and is stored also for who never chose it.
+            if self.toast_place == "top_right" {
+                self.toast_place = "bottom_right".into();
+            }
+            self.hidden.extend(RARE.iter().map(|b| b.to_string()));
+            self.hidden.sort();
+            self.hidden.dedup();
+        }
+        self.v = 2;
     }
 
     fn apply(&mut self, p: InterfacePatch) -> Result<(), String> {
@@ -1898,6 +1911,9 @@ pub struct State {
     /// The version, and a newer one on its way (update.rs).
     #[serde(skip_deserializing)]
     pub update: Option<crate::update::View>,
+    /// Flux opens the links of other programs (`links::default_browser`): "yes", "no"; none = this copy cannot.
+    #[serde(skip_deserializing)]
+    pub default_browser: Option<&'static str>,
     /// Tabs whose DevTools are docked beside the page.
     #[serde(default)]
     pub devtools: Vec<String>,
@@ -1962,6 +1978,23 @@ mod cache_tests {
         assert_eq!(old.mode, SaverMode::Off);
         assert_eq!(old.timers(), None);
         assert!(serde_json::from_str::<SettingsPatch>(r#"{"cache":{"x":1}}"#).is_err());
+    }
+
+    #[test]
+    fn the_new_look_of_the_bars_comes_once() {
+        let read = |s: &str| {
+            let mut i: InterfaceSettings = serde_json::from_str(s).unwrap();
+            i.migrate();
+            i
+        };
+        let i = read(r#"{"toast_place":"top_right","hidden":["star","split"],"v":1}"#);
+        assert_eq!(i.toast_place, "bottom_right");
+        assert_eq!(i.hidden, ["device", "dock", "split", "star"]);
+        assert_eq!(read(r#"{"toast_place":"top","v":1}"#).toast_place, "top");
+        // What the user chooses afterwards stays.
+        let i = read(r#"{"toast_place":"top_right","hidden":[],"v":2}"#);
+        assert!(i.toast_place == "top_right" && i.hidden.is_empty());
+        assert_eq!(read("{}"), InterfaceSettings::default());
     }
 
     #[test]

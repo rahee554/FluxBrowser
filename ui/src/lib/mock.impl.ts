@@ -406,7 +406,7 @@ export function mockHandle(c: Cmd): void {
     case "remove_bookmark": st.bookmarks = st.bookmarks!.filter((b) => b.id !== c.id); break;
     case "ext_set_enabled": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.enabled = c.enabled; break; }
     case "ext_set_sites": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.sites = c.sites; break; }
-    case "ext_copy_data": console.debug("[mock ipc]", c); return;
+    case "ext_reload": case "ext_copy_data": console.debug("[mock ipc]", c); return;
     case "ext_pin": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.pinned = c.pinned; break; }
     case "ext_remove": st.extensions = st.extensions!.filter((e) => e.id !== c.id); break;
   }

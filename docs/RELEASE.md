@@ -42,6 +42,7 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 ## Installer behaviour
 
 - Per-user, no admin: installs to `%LOCALAPPDATA%\Programs\Flux Browser`; Start menu shortcut, desktop shortcut if ticked; 64-bit Windows 10 1809 or later; icon `assets/brand/app-icon.ico`.
+- Registers Flux with Windows as a browser for `http` and `https`, for this user only (OD-051). It does not make Flux the default: the user does, in Windows. Uninstall takes the registration away.
 - WebView2 runtime check (registry, machine and user). If missing, it asks, then downloads Microsoft's Evergreen bootstrapper and installs it for this user. A silent setup does not ask.
 - Uninstall removes the program. User data (`%LOCALAPPDATA%\FluxBrowser`: tabs, sessions, cookies) is kept unless the user answers Yes to the prompt; a silent uninstall always keeps it.
 - Silent/custom dir: `FluxBrowserSetup-<ver>.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=C:\path`; uninstall with `unins000.exe /VERYSILENT`.
@@ -58,6 +59,16 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 ## Smoke test used for 0.1.0
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
+
+## Checks for 0.3.3 (2027-01-01)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and the real-app suites except `e2e_shield_real`.
+- Two security reviews of the tabs that extensions open and of links from other programs. The findings of the first were fixed; of the second, two low ones are accepted (registry, R33-28).
+- The registration with a trial installer under other names: Windows offered it for `http` and `https`, the default browser did not change, uninstalling left nothing.
+- A code review of the extension reload and the new defaults; its two findings were fixed, one with a test.
+- Live, in a test copy, in light and dark: the "Default browser" setting, the colours of the new tab page, the buttons, the place of messages, the Reload button of an extension. In the installed 0.3.2: Claude in Chrome 1.0.127 connects, and fails with the fault that this version fixes.
+- Not done: the real Claude in Chrome with the fix (the test does the same steps), Flux chosen as the default in Windows, the freeze itself made to happen again (the stack of the
+  frozen Flux showed the cause), installing on a clean computer.
 
 ## Checks for 0.3.2 (2027-01-01)
 

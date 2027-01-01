@@ -498,3 +498,137 @@ impl Api {
         self.live() as i64 - before as i64
     }
 }
+
+/// The window gets messages of other programs all the time, and Flux used to read its clock in the middle of them. With one of
+/// the engine itself, the page that the clock asked for was never finished (0.3.2, after an update). The engine cannot be
+/// made to send one here; this floods the window from outside while the clock loads a page.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn a_page_made_by_the_clock_never_stops_the_browser() {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::*,
+    };
+    let dir = std::env::temp_dir().join(format!("flux-e2e-clock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = || {
+        let _ = std::fs::remove_file(dir.join("automation.json"));
+        let flux = Command::new(env!("CARGO_BIN_EXE_flux"))
+            .env("FLUX_AUTOMATION", "1")
+            .env("FLUX_DATA_DIR", &dir)
+            // The page of the messenger need not come, only its tab.
+            .env(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--host-resolver-rules=\"MAP * 127.0.0.1\"",
+            )
+            .spawn()
+            .unwrap();
+        (Guard(vec![flux]), Api::connect(&dir))
+    };
+    let window = |pid: u32| {
+        let mut w = HWND::default();
+        loop {
+            // SAFETY: only looks for the next window with this title and reads whose it is.
+            unsafe {
+                let title = windows::core::w!("Flux Browser");
+                w = FindWindowExW(None, Some(w), None, title).expect("the window of Flux");
+                let mut of = 0;
+                GetWindowThreadProcessId(w, Some(&mut of));
+                if of == pid {
+                    return w;
+                }
+            }
+        }
+    };
+    let (mut g, mut api) = start();
+    let chat = api.call(json!({"cmd":"new_tab","url":"https://web.whatsapp.com/","mode":"shared"}));
+    let chat = chat["active_tab_id"].as_str().unwrap().to_string();
+    api.call(json!({"cmd":"new_tab"}));
+    sleep(Duration::from_secs(1));
+    // SAFETY: asks our own child's window to close.
+    unsafe { PostMessageW(Some(window(g.0[0].id())), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while g.0[0].try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "Flux did not close");
+        sleep(Duration::from_millis(100));
+    }
+
+    let (g, mut api) = start();
+    assert_eq!(
+        api.tab(&chat)["state"],
+        "unloaded",
+        "loads only after a while"
+    );
+    let w = window(g.0[0].id());
+    // Past the time at which tabs with messages are loaded (perf::WAKE_AFTER) and the next look at the clock.
+    let end = Instant::now() + Duration::from_secs(16);
+    while Instant::now() < end {
+        for (m, on) in [(WM_SETFOCUS, 0), (WM_NCACTIVATE, 0), (WM_NCACTIVATE, 1)] {
+            // SAFETY: a message without pointers to our own child's window; gives up after a moment.
+            unsafe { SendMessageTimeoutW(w, m, WPARAM(on), LPARAM(0), SMTO_NORMAL, 500, None) };
+        }
+    }
+    api.w
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    let state = api.tab(&chat)["state"].clone();
+    assert!(state != "unloaded" && !state.is_null(), "{state}");
+    let log = std::fs::read_to_string(dir.join("logs/flux.log")).unwrap_or_default();
+    assert!(log.matches(&format!("webview created tab={chat}")).count() >= 2);
+}
+
+/// A link of another program (`--open-link`) opens in the Flux that runs, as a normal tab, and nothing else comes in that way.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn links_of_other_programs_open_in_the_browser_that_runs() {
+    let dir = std::env::temp_dir().join(format!("flux-e2e-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let flux = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_flux"))
+            .args(args)
+            .env("FLUX_AUTOMATION", "1")
+            .env("FLUX_DATA_DIR", &dir)
+            .spawn()
+            .unwrap()
+    };
+    // The first start is for a link already. What follows the address is not read, or this would have no window.
+    let first = "http://127.0.0.1:8791/first?a=1&b=%20x#y";
+    let _g = Guard(vec![flux(&["--open-link", first, "--headless"])]);
+    let mut api = Api::connect(&dir);
+    let urls = |api: &mut Api| -> Vec<String> {
+        let s = api.state();
+        let tabs = s["tabs"].as_array().unwrap().iter();
+        tabs.map(|t| t["url"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(urls(&mut api).contains(&first.to_string()));
+    let ask = |args: &[&str]| {
+        let t = Instant::now();
+        assert!(flux(args).wait().unwrap().success());
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        sleep(Duration::from_millis(500));
+    };
+    let n = urls(&mut api).len();
+    // From an isolated tab in front, too, it is a normal tab.
+    api.call(json!({"cmd":"new_tab","mode":"isolated"}));
+    let second = "http://127.0.0.1:8791/second";
+    ask(&["--open-link", second]);
+    let s = api.state();
+    let tabs = s["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), n + 2);
+    let front = tabs.iter().find(|t| t["id"] == s["active_tab_id"]).unwrap();
+    assert_eq!(front["url"], second);
+    let other = tabs.iter().find(|t| t["url"] == first).unwrap();
+    assert_eq!(front["session_id"], other["session_id"]);
+    for bad in [
+        "file:///C:/Windows/win.ini",
+        "javascript:alert(1)",
+        "about:settings",
+        "flux://ui/",
+    ] {
+        ask(&["--open-link", bad]);
+    }
+    assert_eq!(urls(&mut api).len(), n + 2, "{:?}", urls(&mut api));
+}

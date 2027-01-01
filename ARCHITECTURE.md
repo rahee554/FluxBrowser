@@ -21,7 +21,7 @@ parts of the tab, group, and workspace features. Wire contract:
 | Encryption at rest | `apps/desktop/src/crypt.rs`, `apps/desktop/src/vault.rs` | Seals `flux.db` values (`crypt.rs`) and the secret profile while locked (`vault.rs`). See [SECURITY](docs/SECURITY.md#encryption-at-rest-od-030). |
 | Saved passwords | `apps/desktop/src/logins.rs`, `apps/desktop/src/app/logincmd.rs` | Logins sealed in `flux.db`; matching, fill on click, CSV. See [PRIVACY](docs/PRIVACY.md#saved-passwords-od-031). |
 | Script helper | `apps/desktop/src/app/scriptcmd.rs`, `crates/flux-mcp/src/run.rs` | Hidden helper view that runs `run_script` steps; it cannot reach the network or Flux. See [SECURITY](docs/SECURITY.md#page-tools-and-run_script-od-032). |
-| Single instance | `apps/desktop/src/single.rs` | One process per data root. A `Local\` mutex; a second launch brings the first window forward and exits. |
+| Single instance | `apps/desktop/src/single.rs` | One process per data root. A `Local\` mutex; a second launch brings the first window forward, hands it the link it was started for (`links.rs`) and exits. |
 | Fetch | `apps/desktop/src/fetch.rs` | Flux's own HTTPS requests (extension packages, filter lists). Uses the global proxy. HTTPS only. A SOCKS proxy is refused, never skipped. |
 | Downloads | `apps/desktop/src/downloads.rs` | Download names, progress and actions for the downloads button. Kept in memory for this run only; nothing is written to disk. |
 | Notifications | `apps/desktop/src/notify.rs` | Page web notifications shown as Windows toasts. Reports shown, clicked and closed back to the core. Content is not logged. |

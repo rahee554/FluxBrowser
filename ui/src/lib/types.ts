@@ -225,6 +225,8 @@ export interface State {
   recently_closed: { url: string; title: string; session_id: string; picture?: TabPicture }[];
   settings: Settings;
   update?: UpdateView | null;
+  /** Flux opens the links of other programs. null: this copy is not registered with Windows as a browser. */
+  default_browser?: "yes" | "no" | null;
   glass_on?: boolean; // the look is on and Windows draws it
   ua_firefox?: number;     // present version of Firefox, for the user agents one can choose
   background_rev?: number; // the user's picture is /background/<rev>; 0 = none
@@ -251,7 +253,7 @@ export type Cmd =
   | { cmd: "new_tab"; url?: string; mode?: SessionMode; session_id?: string; group_id?: string; background?: boolean }
   | { cmd: "agent_pause"; id: string; paused: boolean }
   | { cmd: "window_size"; width: number; height: number }
-  | { cmd: "update_check" } | { cmd: "update_install" } | { cmd: "restart" }
+  | { cmd: "update_check" } | { cmd: "update_install" } | { cmd: "default_browser" } | { cmd: "restart" }
   | { cmd: "close_tabs"; ids: string[] }
   | { cmd: "reopen_closed" }
   | { cmd: "activate_tab"; id: string }
@@ -341,6 +343,7 @@ export type Cmd =
   | { cmd: "ext_set_isolated"; id: string; mode: ExtIsolated }
   | { cmd: "ext_set_sites"; id: string; sites: string[] }
   | { cmd: "ext_copy_data"; id: string; session_id: string }
+  | { cmd: "ext_reload"; id: string }
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }

@@ -33,13 +33,15 @@ export const FEATURES: { key: keyof DeveloperSettings; label: string; note: stri
 ];
 
 /** How the window looks (Settings > Appearance). */
-export const look = (): InterfaceSettings => ({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, private_picture: "hide", toast_place: "top_right", toast_stay: "normal", tab_switch: "order", main_color: "#4f7fe0", main_avatar: null, hidden: [], pinned: [], ...app.s.settings.interface });
+export const look = (): InterfaceSettings => ({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, private_picture: "hide", toast_place: "bottom_right", toast_stay: "normal", tab_switch: "order", main_color: "#4f7fe0", main_avatar: null, hidden: RARE, pinned: [], ...app.s.settings.interface });
 /** Windows is set to show no animations (Settings of Windows > Accessibility > Visual effects). */
 export const windowsCalm = new MediaQuery("prefers-reduced-motion: reduce", false);
 /** No animations now: switched off here, or in Windows unless Flux is told to show them all the same. */
 export const calm = (): boolean => { const m = look().motion; return m === "less" || (m !== "always" && windowsCalm.current); };
 /** Is this button in the bars? */
-export const shows = (b: BarButton): boolean => !app.s.settings.interface?.hidden?.includes(b);
+export const shows = (b: BarButton): boolean => !look().hidden.includes(b);
+/** Hidden until the user asks for them (model.rs `RARE`). */
+export const RARE: BarButton[] = ["device", "dock", "split"];
 export const BUTTONS: { key: BarButton; label: string; needs?: () => boolean }[] = [
   { key: "forward", label: "Forward" }, { key: "reload", label: "Reload" }, { key: "star", label: "Bookmark star" }, { key: "shield", label: "Ad blocking" }, { key: "split", label: "Split view" }, { key: "extensions", label: "Extensions" },
   { key: "profiles", label: "Main and profiles", needs: () => app.s.sessions.some((s) => s.space) },

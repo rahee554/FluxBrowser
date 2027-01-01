@@ -40,7 +40,7 @@
 </form>
 
 {#if exts.length && targets.length}
-  <div class="share"><span>Copy from Main<span class="muted">Lets an extension take its sign-in and settings from Main into another profile or session, so you set it up once. You choose each copy yourself, under "Where it works" of the extension.</span></span>
+  <div class="share"><span>Copy from Main<span class="muted">Lets an extension take its sign-in and settings from Main into another profile or session, so you set it up once. This switch copies nothing yet: go to the other profile, right-click the extension and choose “Copy sign-in and settings from Main…”.</span></span>
     <button class="swt" role="switch" aria-checked={share} aria-label="Copy from Main" onclick={() => send({ cmd: "set_settings", settings: { ext_share: !share } })}><i></i></button></div>
 {/if}
 
@@ -53,6 +53,7 @@
         <div class="top">
           {#if e.icon}<img src={e.icon} class:dim={!e.enabled} alt="" width="32" height="32" />{:else}<span class="ph">{e.name.slice(0, 1).toUpperCase()}</span>{/if}
           <div class="nm"><b class="truncate">{e.name}</b><span class="muted meta">{e.version}, {SRC[e.source]}</span></div>
+          <button class="icon-btn" aria-label="Reload {e.name}" title="Reload" disabled={!e.enabled} onclick={() => send({ cmd: "ext_reload", id: e.id })}><Icon name="reload" /></button>
           <button class="icon-btn" aria-label="More for {e.name}" title="More" aria-haspopup="menu" onclick={(ev) => menuAt(ev.currentTarget, more(e))}><Icon name="more" /></button>
           <button class="swt" role="switch" aria-checked={e.enabled} aria-label="{e.name} on" onclick={() => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled })}><i></i></button>
         </div>

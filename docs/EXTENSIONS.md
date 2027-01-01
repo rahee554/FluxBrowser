@@ -105,6 +105,8 @@ extension system every Flux view is one tab in its own window of type `popup`.
 | `action.onClicked` for an extension without a popup (MV3 installs) | Worker wrapper. Picture-in-Picture click verified live 2026-12-25. |
 | DevTools panels | Developer Mode. |
 | `tabs.create`, `tabs.update`, `tabs.remove` from a worker (MV3 installs) | Verified live 2026-12-25 with a test extension: real tab id returned, update and remove act on Flux's tab. |
+| Empty tabs and normal windows: `windows.create`, `tabs.create` with `chrome://newtab`, `about:blank` or nothing, `active: false` | From a worker or an extension page (MV3 installs). A window is a tab of Flux. Such an empty tab has a page of its own (`Views::real`); others are drawn by the interface and no extension sees them. Extensions read it as `chrome://newtab/`. |
+| `debugger`: clicks, keys, pictures | Also in tabs behind the one in front, when the extension opened them: they are drawn out of sight until 30 minutes after their last page or last look (`App::ext_works`), and are not paused meanwhile. |
 | Extension pages opened by a worker, a popup or an extension page (welcome, options) | MV3 installs; see How it works. Unpacked and older installs: from a popup or an extension page only. |
 | MV2 | |
 
@@ -117,6 +119,7 @@ extension system every Flux view is one tab in its own window of type `popup`.
 | Tab groups; `windows.*` as normal windows | Every native window is a `popup`. For MV3 installs with the worker wrapper, `windows.*` reports `normal`; tab groups work only inside the extension that makes them and are not shown in the tab bar (OD-038). |
 | Omnibox keywords, new-tab override | No Flux UI is wired to them. |
 | `tabs.duplicate` from an extension page or popup (stray window) | Only the worker wrapper replaces it. |
+| `chrome://settings`, `chrome://extensions` and addresses of programs (`claude://`) | Flux does not open them for an extension. |
 | Bookmarks and history APIs | They work on the WebView2 profile's data, not Flux's. |
 
 Unverified: native-messaging round trip, anything behind a sign-in.
@@ -173,6 +176,12 @@ subdomains too.
 - In isolated sessions "When it is needed" means: when one of its websites is open. "When I click it" still waits for the click.
 - Agents cannot change the websites. On a private tab or in the secret profile the menu does not offer the website in front, because the
   choice is stored outside of them.
+
+## Reload
+
+`ext_reload` (`App::ext_reload`, `app/extcmd.rs`) turns an extension off and on again in every account where it runs, in two rounds of the usual sync. What it
+saved stays; what it keeps in memory (`storage.session`) goes, so a password manager is locked afterwards. Its popup, windows and side panels close. Open pages get
+its scripts again when they are reloaded. In the menu of its icon and in Settings, Extensions.
 
 ## Copy from Main (OD-049)
 

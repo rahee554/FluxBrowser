@@ -35,6 +35,8 @@ Status: most rules below are enforced in code and covered by tests. Items marked
 - **Side panels** of extensions (OD-038) follow the rules of their windows: own pages only, no IPC, asked for with the secret key or from a
   frame of the same extension. None beside a private tab or behind a lock. Without a press of the user a panel gets no keyboard and
   covers no other one. Agents cannot place a panel and do not learn of one beside a tab of the secret profile.
+- **Tabs that an extension opens** (behind the one in front, or drawn out of sight for 30 minutes, 4 hours at most without a look) need
+  the secret key at the end of the address in a tab. A website that writes the marks itself gets a usual tab. Flux takes key and marks off before the address is used.
 - **Shortcuts** of extensions never take the keys for editing text (also Ctrl with Insert, Delete, Home, End and the arrows), and only work where the extension runs.
   See [EXTENSIONS.md](EXTENSIONS.md).
 - **Favicons** are filtered before they reach the UI.
@@ -84,6 +86,13 @@ start") is on (`app.rs:293-298`, `model.rs:575-577`).
 - `--remote-allow-origins` is never set, so a web page cannot open a control connection (checked live). The port's plain
   list of open pages has no such check; an extension that may read every site can probably read it.
 - Agents cannot change the switch. `FLUX_DEBUG_PORT=1` works only in a separate agent profile and is never saved.
+
+## Links from other programs (OD-051)
+
+Any program of the user can start `flux.exe --open-link <address>` or send the running window the same in a `WM_COPYDATA` message (`links.rs`).
+Only `http` and `https` addresses of at most 32,000 characters count, without the interface's own host. They open as a tab of Main, never in a
+profile, a private tab or behind the lock. Nothing that follows the address on the command line is read, so an address cannot bring `--mcp` or
+`--headless` along. No address is logged. The address type of Flux (`FluxHTML`) is not a protocol of its own, so a website cannot start it by name.
 
 ## Encryption at rest (OD-030)
 

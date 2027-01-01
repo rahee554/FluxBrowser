@@ -352,6 +352,7 @@ impl Browser {
             agent: None,
             debug_port: None,
             update: None,
+            default_browser: None,
             devtools: vec![],
             ua_firefox: 0,
         }

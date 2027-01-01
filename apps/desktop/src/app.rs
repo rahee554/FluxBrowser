@@ -162,6 +162,7 @@ pub struct App {
     /// Set by window "close"/CloseRequested; the event loop then runs `shutdown` and exits.
     pub quit: bool,
     pub update: crate::update::Updater,
+    default_browser: Option<&'static str>,
     /// The profile belongs to a test or an agent (`agent_profile`).
     for_agents: bool,
     focused: bool,
@@ -304,6 +305,7 @@ impl App {
         let root_dir = data_dir.parent().map(std::path::Path::to_path_buf);
         let root = root_dir.as_deref().unwrap_or(&data_dir);
         let update = crate::update::Updater::new(root);
+        let default_browser = crate::links::default_browser();
         let for_agents = crate::agent_profile(root);
         let start_net = (b.settings.proxy.is_some(), b.settings.dns_server.is_some());
         let mut views = Views::new(
@@ -359,6 +361,7 @@ impl App {
             startup_toast: None,
             quit: false,
             update,
+            default_browser,
             for_agents,
             focused: true,
             last_max,
@@ -568,6 +571,7 @@ impl App {
         });
         st.debug_port = self.views.debug_port;
         st.update = Some(self.update.view.clone());
+        st.default_browser = self.default_browser;
         let own = self.b.settings.devtools_side == "window";
         st.devtools = self
             .views
@@ -610,7 +614,7 @@ impl App {
             .min()
     }
 
-    pub fn flush_if_due(&mut self) {
+    fn flush_if_due(&mut self) {
         if self.logins.due().is_some_and(|d| Instant::now() >= d) {
             self.login_due();
         }
@@ -764,6 +768,7 @@ impl App {
             self.save_pending();
         }
         self.perf_restore_active();
+        self.ext_works_draw();
         self.store_refresh();
         self.login_sync();
         if let Some(t0) = shown {
@@ -793,6 +798,7 @@ impl App {
         let _ = self.chrome.set_bounds(self.views.full_rect());
         self.views.relayout();
         self.agents_resized();
+        self.ext_works_draw();
         self.ext_close_popup();
         self.window_dirty = true;
         let maxed = self.win.is_maximized();
@@ -819,6 +825,8 @@ impl App {
             self.focused = focused;
             crate::procs::set_focused(focused);
             if focused {
+                // The user may come back from the settings of Windows.
+                self.default_browser = crate::links::default_browser();
                 self.aside_check();
             }
             self.seen();
@@ -870,6 +878,18 @@ impl App {
     pub fn user_opened(&mut self) {
         self.go_on_screen();
         self.headless = None;
+    }
+
+    /// A link of another program: always a normal tab of Main, whatever is in front (OD-051).
+    pub fn open_link(&mut self, url: &str) {
+        let Some(url) = crate::links::web(url) else {
+            return;
+        };
+        self.user_opened();
+        let main = Some(SessionMode::Main);
+        let r = self.b.new_tab(Some(&url), main, None, None, now_ms());
+        self.report(r);
+        self.finish();
     }
 
     /// The end of a headless run, for as long as the agent likes.
@@ -928,7 +948,7 @@ impl App {
     }
 
     /// Periodic (~5s): suspension policy, metrics, window rect flush.
-    pub fn tick(&mut self) {
+    fn tick(&mut self) {
         if !self.ui_ready {
             self.unready = self.unready.saturating_add(1);
             // The chrome's one-shot Ready can be lost. Not `reload`: before the first page is there that loads
@@ -1129,7 +1149,16 @@ impl App {
 
     /// The page view shows `url` now.
     fn arrive(&mut self, tab: &str, url: &str) {
+        let drawn = |b: &Browser| {
+            b.tab(tab)
+                .is_some_and(|t| crate::browser::is_chrome_page(&t.url))
+        };
+        let was = drawn(&self.b);
         self.b.arrived(tab, url);
+        if was != drawn(&self.b) {
+            // From the start page to a website by itself, or back: its page has to be shown or hidden.
+            self.full_due = true;
+        }
         // Without isolated tabs nothing can be chosen, and an agent at work is not asked.
         let ask = self.b.settings.effective().isolated_accounts && !self.net.agent.recent(tab);
         if ask && self.signins.arrived(&self.b, tab, url) {
@@ -1220,8 +1249,27 @@ impl App {
 
     // ---------- events ----------
 
-    pub fn event(&mut self, ev: Ev) {
+    /// From here on pages are made only while an event of our own is handled: those are posted, never sent.
+    pub fn views_wait(&mut self) {
+        self.views.may_build = false;
+    }
+
+    pub fn event_may_build(&mut self, ev: Ev) {
+        self.views.may_build = true;
+        self.event(ev);
+        self.views.may_build = false;
+    }
+
+    fn event(&mut self, ev: Ev) {
         match ev {
+            Ev::Clock { tick } => {
+                self.flush_if_due();
+                if tick {
+                    self.tick();
+                }
+            }
+            Ev::Build => self.finish(),
+            Ev::OpenLink(u) => self.open_link(&u),
             Ev::Ipc(body) => match ipc::parse(&body) {
                 Ok(cmd) => {
                     if let Cmd::Navigate { id, .. }
@@ -1457,6 +1505,9 @@ impl App {
                 let (url, ask) = crate::ext::worker::split_ask(&url);
                 let size = ask.or(size);
                 let (clean, worker) = crate::ext::worker::from_worker(url);
+                let (clean, key) = crate::ext::worker::split_web_key(clean);
+                let key = key.map(String::from);
+                let (clean, behind) = crate::ext::worker::split_behind(clean);
                 let url = clean.to_string();
                 if self.b.tab(&t).is_none() || self.b.tab_locked(&t) {
                     return;
@@ -1488,12 +1539,21 @@ impl App {
                 } else if allowed_nav(&url) {
                     // Popups open as a new tab in the SAME session. We can't know whether a user gesture
                     // caused it, so only a popup from the active tab takes focus; others stay in background.
-                    let background = self.b.active_tab_id.as_deref() != Some(&t);
+                    // Only the key says that an extension asks: a website could write the other marks.
+                    let agent = key.is_some_and(|k| self.ext_agent(&k, &t));
+                    let background =
+                        (behind && agent) || self.b.active_tab_id.as_deref() != Some(&t);
                     let had: std::collections::HashSet<String> =
                         self.b.tabs.iter().map(|t| t.id.clone()).collect();
                     self.open_from(&t, &url, background, size.is_some());
                     let new = self.b.tabs.iter().find(|t| !had.contains(&t.id));
                     if let Some(new) = new.map(|t| t.id.clone()) {
+                        if worker && url == crate::browser::BLANK {
+                            self.views.real.insert(new.clone());
+                        }
+                        if agent {
+                            self.ext_made(&new);
+                        }
                         self.guard_popup(&t, &new);
                         // The page with an e-mail link is not where a sign-in at the mail website began.
                         let mail = self.b.settings.mail_links.split("{url}").next();
@@ -2323,6 +2383,7 @@ impl App {
                 self.update.check(self.proxy.clone());
                 self.touch();
             }
+            Cmd::DefaultBrowser {} => crate::links::open_settings(),
             Cmd::UpdateInstall {} if self.update.view.state == "ready" => {
                 (self.update.relaunch, self.quit) = (true, true);
             }
@@ -2882,6 +2943,7 @@ impl App {
             | Cmd::ExtSetIsolated { .. }
             | Cmd::ExtSetSites { .. }
             | Cmd::ExtCopyData { .. }
+            | Cmd::ExtReload { .. }
             | Cmd::ExtPin { .. }
             | Cmd::ExtRemove { .. }
             | Cmd::ExtUpdate {}

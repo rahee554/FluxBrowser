@@ -7,6 +7,7 @@
 //! `update_keeps_data_and_windows_are_windows`: two versions of a made-up package, and a window of its own.
 //! `data_of_main_goes_where_the_user_sends_it`: "Copy from Main" (OD-049).
 //! `a_side_panel_stays_beside_its_tab`: a made-up package with a side panel and tab groups.
+//! `an_agent_extension_gets_its_tabs`: what Claude in Chrome does, with a made-up package.
 //! `store_ubo_lite_and_dark_reader` needs internet (Chrome Web Store); it only reports what works.
 use serde_json::{json, Value};
 use std::{
@@ -565,6 +566,40 @@ fn data_of_main_goes_where_the_user_sends_it() {
     let log = std::fs::read_to_string(dir.join("logs/flux.log")).unwrap_or_default();
     assert!(log.contains("copied from Main"), "where is the log?");
     assert!(!log.contains(&main), "data in the log");
+
+    // "Reload" starts it again wherever it runs, and it keeps what it saved.
+    let other = who(&heard("first")[2]);
+    let before = heard("again").len();
+    as_user(&json!({"cmd":"ext_reload","id":id}));
+    wait_for("all three started again", 20, || {
+        heard("again").len() == before + 3
+    });
+    let mut names: Vec<String> = heard("again")[before..].iter().map(|l| who(l)).collect();
+    names.sort();
+    let mut all = vec![main.clone(), main.clone(), other];
+    all.sort();
+    assert_eq!(names, all);
+    sleep(Duration::from_secs(2));
+    assert_eq!(heard("again").len(), before + 3, "once each");
+    assert_eq!(heard("first").len(), 3, "nothing was lost");
+
+    // The last page of Main closes in the middle of it: the extension is not left off there.
+    let tabs = api.state()["tabs"].as_array().unwrap().clone();
+    let home = |t: &&Value| {
+        t["session_id"] != others[0].as_str()
+            && t["session_id"] != others[1].as_str()
+            && t["id"] != private.as_str()
+    };
+    let ids: Vec<Value> = tabs.iter().filter(home).map(|t| t["id"].clone()).collect();
+    let at = tabs.iter().find(home).unwrap()["session_id"].clone();
+    let starts = || heard("again").iter().filter(|l| who(l) == main).count();
+    let before = starts();
+    api.call(json!({"cmd":"ext_reload","id":id}));
+    api.call(json!({"cmd":"close_tabs","ids":ids}));
+    sleep(Duration::from_secs(3));
+    api.call(json!({"cmd":"new_tab","url":url,"mode":"existing","session_id":at}));
+    // One of them is the session that has the data of Main.
+    wait_for("Main has it again", 20, || starts() >= before + 2);
 }
 
 /// The button of an extension with a side panel opens it beside the tab in front, and only there; the button closes it
@@ -643,6 +678,111 @@ const m=await chrome.runtime.sendMessage('x'),p=chrome.runtime.connect({name:'ow
     wait_for("it ends with its extension", 10, || {
         api.state()["ext_panel"].is_null()
     });
+}
+
+/// What Claude in Chrome does to begin its work: a window with the new-tab page, a group of its tab, a second tab behind
+/// it, then pages in them that it looks at and clicks in through the debugger. Asked by the worker, then by a side panel.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn an_agent_extension_gets_its_tabs() {
+    let beacons = beacon_server();
+    let (_g, mut api, dir) = start("agent");
+    api.call(json!({"cmd":"new_tab","url":format!("{FIX}/index.html"),"mode":"shared"}));
+    let said = |what: &str| {
+        let all = beacons.lock().unwrap();
+        let l = all.iter().find(|l| l.contains(what));
+        l.map(|l| l.split(' ').nth(1).unwrap_or("").to_string())
+    };
+    let manifest = json!({"manifest_version":3,"name":"Flux Agent Test","version":"1.0",
+        "permissions":["sidePanel","tabs","tabGroups","storage","debugger","scripting"],
+        "host_permissions":["http://127.0.0.1/*"],"action":{},"background":{"service_worker":"sw.js"}}).to_string();
+    let work = r#"const say=q=>fetch('http://127.0.0.1:8799/?'+q).catch(()=>{}),nap=n=>new Promise(k=>setTimeout(k,n));
+const loaded=async i=>{for(let n=0;n<60;n++){const t=await chrome.tabs.get(i);if(t.status==='complete'&&/^http/.test(t.url||''))return t;await nap(100)}return{}};
+self.work=async who=>{let at='window';try{
+const w=await chrome.windows.create({url:'chrome://newtab',focused:true,type:'normal'}),one=w.tabs[0];
+await say(who+'-window='+w.type+'&url='+encodeURIComponent(one.url));
+at='group';const g=await chrome.tabs.group({tabIds:one.id});await chrome.tabGroups.update(g,{title:'Claude',color:'orange'});
+at='tab';const two=await chrome.tabs.create({windowId:w.id,url:'about:blank',active:false});await chrome.tabs.group({tabIds:two.id,groupId:g});
+await say(who+'-tabs='+(two.id!==one.id)+(await chrome.tabs.query({groupId:g})).length);
+at='go';await chrome.tabs.update(one.id,{url:'__FIX__/index.html?agent=1'});await chrome.tabs.update(two.id,{url:'__FIX__/index.html?agent=2'});
+const a=await loaded(one.id),b=await loaded(two.id);await say(who+'-pages='+(a.url||'').slice(-7)+(b.url||'').slice(-7));
+await nap(800);for(const[name,t]of[['front',one],['behind',two]]){at=name+' script';
+const[r]=await chrome.scripting.executeScript({target:{tabId:t.id},func:()=>{for(const k of['mousedown','click'])addEventListener(k,e=>document.documentElement.dataset.hit=(document.documentElement.dataset.hit||'')+k+e.isTrusted,true);return document.readyState}});
+at=name+' debugger';const d={tabId:t.id},send=(m,p)=>chrome.debugger.sendCommand(d,m,p||{});await chrome.debugger.attach(d,'1.3');
+at=name+' click';for(const type of['mousePressed','mouseReleased'])await Promise.race([send('Input.dispatchMouseEvent',{type,x:30,y:30,button:'left',clickCount:1}),nap(4000)]);
+at=name+' seen';await nap(300);const v=await send('Runtime.evaluate',{expression:'document.visibilityState+" "+(document.documentElement.dataset.hit||"nothing")'});
+at=name+' shot';const s=await Promise.race([send('Page.captureScreenshot',{format:'jpeg',quality:40}),nap(5000)]);await chrome.debugger.detach(d);
+await say(who+'-'+name+'='+r.result+'&'+encodeURIComponent(v.result.value)+'&shot='+!!(s&&s.data.length>500))}
+await say(who+'-end');
+}catch(e){await say(who+'-failed='+at+encodeURIComponent(': '+(e&&e.message||e)))}};"#.replace("__FIX__", FIX);
+    let sw = format!(
+        "{work}\n{}",
+        r#"chrome.action.onClicked.addListener(async t=>{
+if(!self.did){self.did=1;return work('worker')}
+await chrome.sidePanel.setOptions({tabId:t.id,path:'p.html',enabled:true});await chrome.sidePanel.open({tabId:t.id})});say('up');"#
+    );
+    let js = format!("{work}\nwork('panel');");
+    let files = [
+        ("manifest.json", manifest.as_str()),
+        ("sw.js", sw.as_str()),
+        (
+            "p.html",
+            "<!doctype html><title>Panel</title><script src=p.js></script>",
+        ),
+        ("p.js", js.as_str()),
+    ];
+    let file = pack(dir.join("agent.zip"), &files);
+    api.call(json!({"cmd":"ext_install_file","path":file.to_str().unwrap()}));
+    let id = confirm(&mut api, "Flux Agent", 20);
+    wait_for("its worker", 30, || said("?up").is_some());
+    // What an extension opens right after it was added again is not shown.
+    sleep(Duration::from_secs(16));
+    for who in ["worker", "panel"] {
+        let before = api.state();
+        let front = before["active_tab_id"].clone();
+        api.call(json!({"cmd":"ext_popup","id":id,"x":900,"y":90}));
+        let (end, bad) = (format!("{who}-end"), format!("{who}-failed="));
+        wait_for("the end of its work", 60, || {
+            said(&end).or(said(&bad)).is_some()
+        });
+        for l in beacons.lock().unwrap().iter() {
+            println!("{l}");
+        }
+        assert_eq!(said(&bad), None);
+        let want = |what: &str| assert!(said(what).is_some(), "no {what}");
+        want(&format!("{who}-window=normal&url=chrome%3A%2F%2Fnewtab%2F"));
+        want(&format!("{who}-tabs=true2"));
+        want(&format!("{who}-pages=agent=1agent=2"));
+        for (name, at) in [("front", "visible"), ("behind", "visible")] {
+            want(&format!(
+                "{who}-{name}=complete&{at}%20mousedowntrueclicktrue&shot=true"
+            ));
+        }
+        let after = api.state();
+        let n = |s: &Value| s["tabs"].as_array().unwrap().len();
+        assert_eq!(n(&after), n(&before) + 2);
+        // The window is in front, the tab behind it is not.
+        assert_ne!(after["active_tab_id"], front);
+        let here = after["tabs"].as_array().unwrap().iter();
+        let url = here.clone().find(|t| t["id"] == after["active_tab_id"]);
+        assert!(url.unwrap()["url"].as_str().unwrap().ends_with("agent=1"));
+    }
+    // A website that writes the marks of an extension gets a usual tab: in front, and with a clean address.
+    let site = api.state()["active_tab_id"].as_str().unwrap().to_string();
+    for (n, marks) in ["#flux-behind", "#flux-behind#flux=guess#flux-worker"]
+        .iter()
+        .enumerate()
+    {
+        api.call(json!({"cmd":"activate_tab","id":site}));
+        let to = format!("{FIX}/index.html?site={n}");
+        api.eval(&site, &format!("window.open('{to}{marks}');1"));
+        wait_for("the tab of the website", 15, || {
+            let st = api.state();
+            let tabs = st["tabs"].as_array().unwrap();
+            let new = tabs.iter().find(|t| t["url"] == to.as_str());
+            new.is_some_and(|t| t["id"] == st["active_tab_id"])
+        });
+    }
 }
 
 #[test]
