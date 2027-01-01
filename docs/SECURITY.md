@@ -117,6 +117,13 @@ Full reasoning and the open limits: [OD-030](decisions/OD-030-encryption-at-rest
 - Agents are refused for it and for the history removals (`automation.rs:581`). Only the user's window can start it.
 - Stored files that WebView2 keeps per site cannot be deleted one site at a time (OD-044, Limits).
 
+## Pictures of tabs (OD-048)
+
+`Browser::picture_of` decides what the picture of a tab may show: the rule of the tab, else `interface.private_picture` (default "hide") for
+private tabs and the secret profile, else the page. A tab whose session is unknown counts as private. With "hide" no picture is made. With
+"blur" Rust shrinks it to 24 pixels before the interface gets it. A picture that no longer fits the rule is dropped at once. Pictures are made in
+memory; none is written to disk. Agents cannot change either rule.
+
 ## Page tools and run_script (OD-032)
 
 - **Page tools** (`developer.page_tools`, Developer Mode; refused for locked tabs). `snippet_run` runs the user's own code in

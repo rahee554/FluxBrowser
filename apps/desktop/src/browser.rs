@@ -1066,6 +1066,7 @@ impl Browser {
             pinned: false,
             icon_only: false,
             icon_background: None,
+            picture: None,
             can_go_back: false,
             can_go_forward: false,
             net_capture: false,
@@ -1150,6 +1151,133 @@ impl Browser {
         true
     }
 
+    /// The page of this tab in another session, in the same place. It becomes a new tab with a new id: everything Flux
+    /// knows about a tab hangs on its id, so nothing of the old session can come along. Returns the id it has now.
+    pub fn convert_tab(
+        &mut self,
+        id: &str,
+        mode: SessionMode,
+        session_id: Option<&str>,
+        now: i64,
+    ) -> R<String> {
+        let t = self.tab(id).ok_or("Unknown tab")?.clone();
+        if self.tab_locked(id) {
+            return Err(LOCKED.into());
+        }
+        // Pages of extensions and of Flux belong to where they are.
+        let web = t.url.starts_with("https://") || t.url.starts_with("http://");
+        if t.workspace_id == AGENT_SPACE || !(web || t.url == BLANK) {
+            return Err("Only websites can move to another session".into());
+        }
+        // Its address would be remembered outside the lock. Tabs may go in, not out.
+        let secret = self.secret().map(|s| s.id.as_str());
+        if self.is_secret_tab(&t) && (mode != SessionMode::Existing || session_id != secret) {
+            return Err("Tabs of the secret profile stay in it".into());
+        }
+        let accounts = self.settings.effective().isolated_accounts;
+        let from = self.session(&t.session_id).cloned();
+        let sid = match mode {
+            SessionMode::Main => match self.main_session() {
+                Some(s) => s.id.clone(),
+                None => self.add_main(now),
+            },
+            SessionMode::Temporary if from.as_ref().is_some_and(|s| s.temporary) => {
+                t.session_id.clone()
+            }
+            SessionMode::Temporary => {
+                let n = self.sessions.iter().filter(|s| s.temporary).count() + 1;
+                let sid = self.add_session(format!("Temporary {n}"), None, true, now);
+                let made = self.sessions.iter_mut().find(|s| s.id == sid);
+                if let (Some(s), Some(f)) = (made, from.clone()) {
+                    // As in `open_private`: the page is not asked for around its proxy.
+                    (s.proxy, s.user_agent) = (f.proxy, f.user_agent);
+                    (s.shields, s.dns_server) = (f.shields, f.dns_server);
+                }
+                sid
+            }
+            SessionMode::Isolated if accounts => {
+                if self.main_session().is_none() {
+                    self.add_main(now);
+                }
+                let sid = self.add_isolated_session(now);
+                self.note_site(&sid, &t.url);
+                let made = self.sessions.iter_mut().find(|s| s.id == sid);
+                if let (Some(s), Some(f)) = (made, &from) {
+                    s.proxy.clone_from(&f.proxy);
+                    s.user_agent.clone_from(&f.user_agent);
+                    s.shields = f.shields;
+                }
+                sid
+            }
+            SessionMode::Existing => {
+                let main = self.main_session().map(|s| s.id.as_str());
+                let s = session_id
+                    .and_then(|s| self.session(s))
+                    .ok_or("Unknown session")?;
+                if s.locked() {
+                    return Err(LOCKED.into());
+                }
+                let isolated = s.may_be_main() && Some(s.id.as_str()) != main;
+                if s.temporary || s.home.is_some() || (isolated && !accounts) {
+                    return Err("A tab cannot move to this session".into());
+                }
+                s.id.clone()
+            }
+            _ => return Err("Isolated tabs are off".into()),
+        };
+        if sid == t.session_id {
+            return Ok(t.id);
+        }
+        let own = self.session(&sid).and_then(|s| s.space.as_ref());
+        let ws = match own.map(|p| p.workspace_id.clone()) {
+            Some(ws) => ws,
+            // A private tab may stand among the tabs of a profile, others are of no profile.
+            None if mode != SessionMode::Temporary
+                && self.space_owner(&t.workspace_id).is_some() =>
+            {
+                self.main_space()
+            }
+            None => t.workspace_id.clone(),
+        };
+        let front = self.active_tab_id.as_deref() == Some(id);
+        // What a private page called itself is not written down because the address is.
+        let private = |s: Option<&Session>| s.is_none_or(Session::discreet);
+        let title = match private(from.as_ref()) && !private(self.session(&sid)) {
+            true => host_of(&t.url).unwrap_or_default(),
+            false => t.title,
+        };
+        let new = self.insert_tab(t.url, title, sid, None, Some(id), now);
+        if ws == t.workspace_id {
+            self.splits.iter_mut().for_each(|s| s.rename(id, &new));
+        }
+        if let Some(n) = self.tab_mut(&new) {
+            n.group_id = t.group_id.filter(|_| ws == t.workspace_id);
+            n.workspace_id = ws;
+            n.custom_title = t.custom_title;
+            n.pinned = t.pinned;
+            n.icon_only = t.icon_only;
+            n.icon_background = t.icon_background;
+            n.emulation = t.emulation;
+            n.muted = t.muted;
+            n.keep_awake = t.keep_awake;
+            n.sleep_after = t.sleep_after;
+            // "Show" was said of the tab it was; a private one is discreet until asked again.
+            n.picture = t.picture.filter(|p| *p != TabPicture::Show);
+        }
+        // The DNS server was chosen for this tab: its page is not looked up at another one.
+        if mode == SessionMode::Isolated
+            && let Some(dns) = from.and_then(|f| f.dns_server)
+        {
+            self.set_tab_dns(&new, Some(&dns), now)?;
+        }
+        if front {
+            self.activate(&new, now);
+        }
+        self.close_inner(&[t.id], false, now);
+        self.gc_temporary();
+        Ok(new)
+    }
+
     /// Closes tabs; returns ids actually closed.
     pub fn close_tabs(&mut self, ids: &[String], now: i64) -> Vec<String> {
         let closed = self.close_inner(ids, true, now);
@@ -1177,6 +1305,7 @@ impl Browser {
                             url: t.url,
                             title: t.title,
                             session_id: t.session_id,
+                            picture: t.picture,
                         },
                     );
                     self.recently_closed.truncate(MAX_CLOSED);
@@ -1233,8 +1362,11 @@ impl Browser {
         let space = self.session(&sid).and_then(|s| s.space.as_ref());
         let space = space.map(|p| p.workspace_id.clone());
         let id = self.insert_tab(c.url, c.title, sid, None, None, now);
-        if let (Some(ws), Some(t)) = (space, self.tab_mut(&id)) {
-            t.workspace_id = ws; // back among the tabs of its profile
+        if let Some(t) = self.tab_mut(&id) {
+            t.picture = c.picture;
+            if let Some(ws) = space {
+                t.workspace_id = ws; // back among the tabs of its profile
+            }
         }
         self.activate(&id, now);
         Ok(id)
@@ -1252,6 +1384,7 @@ impl Browser {
                     nt.pinned = false;
                     nt.icon_only = t.icon_only;
                     nt.icon_background = t.icon_background;
+                    nt.picture = t.picture;
                     nt.emulation = t.emulation;
                 }
                 out.push(n);
@@ -1342,6 +1475,44 @@ impl Browser {
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// What the picture of this tab may show. A tab whose session is unknown counts as private.
+    pub fn picture_of(&self, t: &Tab) -> TabPicture {
+        t.picture.unwrap_or_else(|| {
+            if self.session(&t.session_id).is_none_or(|s| s.discreet()) {
+                self.settings.interface.private_picture
+            } else {
+                TabPicture::Show
+            }
+        })
+    }
+
+    pub fn set_picture(&mut self, ids: &[String], show: Option<TabPicture>) {
+        self.change_pictures(|b| {
+            for t in b.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+                t.picture = show;
+            }
+        });
+        self.dirty = true;
+    }
+
+    /// Runs `change`; a tab whose picture may show something else afterwards loses the one it has.
+    pub fn change_pictures<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let rules =
+            |b: &Self| -> Vec<TabPicture> { b.tabs.iter().map(|t| b.picture_of(t)).collect() };
+        let was = rules(self);
+        let r = change(self);
+        let now = rules(self);
+        for (t, _) in self
+            .tabs
+            .iter_mut()
+            .zip(was.iter().zip(&now))
+            .filter(|(_, (a, b))| a != b)
+        {
+            t.thumb = None;
+        }
+        r
     }
 
     pub fn rename_tab(&mut self, id: &str, title: Option<String>) {
@@ -1993,6 +2164,7 @@ impl Browser {
                 pinned: t.pinned,
                 icon_only: t.icon_only,
                 icon_background: None,
+                picture: None,
                 can_go_back: false,
                 can_go_forward: false,
                 net_capture: false,
@@ -2905,6 +3077,231 @@ mod tests {
         );
         b.activate(&back, 3);
         assert!(b.page_on_screen(&back) && !b.page_on_screen(&front));
+    }
+
+    #[test]
+    fn a_tab_changes_its_session_and_takes_nothing_along() {
+        use SessionMode::*;
+        let mut b = accounts();
+        let open =
+            |b: &mut Browser, u: &str| b.new_tab(Some(u), Some(Main), None, None, 1).unwrap();
+        let (_first, a, _last) = (
+            open(&mut b, "https://x.com"),
+            open(&mut b, "https://a.com/p"),
+            open(&mut b, "https://y.com"),
+        );
+        let main = b.main_session().unwrap().id.clone();
+        b.rename_tab(&a, Some("mine".into()));
+        b.set_picture(std::slice::from_ref(&a), Some(TabPicture::Show));
+        b.tab_mut(&a).unwrap().thumb = Some("data:".into());
+        b.tab_mut(&a).unwrap().can_go_back = true;
+        b.activate(&a, 2);
+
+        // Private: a new tab in the same place, in front, in a session nobody else has.
+        let p = b.convert_tab(&a, Temporary, None, 3).unwrap();
+        assert!(
+            p != a && b.tab(&a).is_none(),
+            "a new id, the old tab is gone"
+        );
+        assert_eq!(b.tabs.iter().position(|t| t.id == p), Some(1));
+        assert_eq!(b.active_tab_id.as_deref(), Some(p.as_str()));
+        let t = b.tab(&p).unwrap().clone();
+        let s = b.session(&t.session_id).unwrap().clone();
+        assert!(s.temporary && s.id != main);
+        assert_eq!(
+            (t.url.as_str(), t.state),
+            ("https://a.com/p", TabState::Loading)
+        );
+        assert_eq!(t.custom_title.as_deref(), Some("mine"));
+        assert!(!t.can_go_back && t.thumb.is_none());
+        assert_eq!(b.picture_of(&t), TabPicture::Hide, "Show does not go along");
+        assert!(b.recently_closed.is_empty(), "nothing was closed");
+        assert_eq!(b.convert_tab(&p, Temporary, None, 4).unwrap(), p);
+
+        // Isolated: named after its website; the private session is gone with its profile.
+        let i = b.convert_tab(&p, Isolated, None, 5).unwrap();
+        assert!(b.session(&s.id).is_none() && b.deleted_profiles.contains(&s.profile));
+        let one = b.session(&b.tab(&i).unwrap().session_id).unwrap().clone();
+        assert_eq!(
+            (one.site.as_deref(), one.name.as_str()),
+            (Some("a.com"), "a.com")
+        );
+
+        // Another isolated session, and back to the normal tabs; the isolated ones stay for later.
+        let other = b.new_tab(Some("https://b.com"), Some(Isolated), None, None, 6);
+        let two = b.tab(&other.unwrap()).unwrap().session_id.clone();
+        let j = b.convert_tab(&i, Existing, Some(&two), 7).unwrap();
+        assert_eq!(b.tab(&j).unwrap().session_id, two);
+        assert!(b.session(&one.id).is_some());
+        let n = b.convert_tab(&j, Main, None, 8).unwrap();
+        assert_eq!(b.tab(&n).unwrap().session_id, main);
+
+        // What is refused.
+        let hidden = b.convert_tab(&n, Temporary, None, 9).unwrap();
+        let private = b.tab(&hidden).unwrap().session_id.clone();
+        let y = b.tabs.last().unwrap().id.clone();
+        assert!(b.convert_tab(&y, Existing, Some(&private), 9).is_err());
+        assert!(b.convert_tab(&y, Existing, Some("none"), 9).is_err());
+        assert!(b.convert_tab(&y, Shared, None, 9).is_err());
+        b.tab_mut(&y).unwrap().url = "chrome-extension://x/p.html".into();
+        assert!(b.convert_tab(&y, Main, None, 9).is_err());
+        b.tab_mut(&y).unwrap().url = "https://b.com".into();
+        b.settings.developer_mode = false;
+        assert!(!b.settings.effective().isolated_accounts);
+        assert!(b.convert_tab(&y, Isolated, None, 9).is_err());
+        assert!(b.convert_tab(&hidden, Existing, Some(&one.id), 9).is_err());
+    }
+
+    #[test]
+    fn a_converted_tab_keeps_its_place() {
+        use SessionMode::*;
+        let mut b = accounts();
+        let open =
+            |b: &mut Browser, u: &str| b.new_tab(Some(u), Some(Main), None, None, 1).unwrap();
+        let (x, y) = (open(&mut b, "https://x.com"), open(&mut b, "https://y.com"));
+        let main = b.main_session().unwrap().id.clone();
+        let s = b.sessions.iter_mut().find(|s| s.id == main).unwrap();
+        (s.proxy, s.shields) = (Some("http://127.0.0.1:8".into()), Some(false));
+
+        // Side by side: the same tile, whether or not it has the keyboard.
+        b.split_make(&[x.clone(), y.clone()], crate::split::Layout::Columns, 2)
+            .unwrap();
+        b.activate(&y, 2);
+        let x = b.convert_tab(&x, Isolated, None, 3).unwrap();
+        assert_eq!(b.splits[0].tabs(), [x.as_str(), y.as_str()]);
+        assert_eq!(b.active_tab_id.as_deref(), Some(y.as_str()));
+        let y = b.convert_tab(&y, Temporary, None, 4).unwrap();
+        b.splits_tidy(4);
+        assert_eq!(b.splits[0].tabs(), [x.as_str(), y.as_str()]);
+        assert!(b.page_on_screen(&x) && b.page_on_screen(&y));
+        for t in [&x, &y] {
+            let s = b.session(&b.tab(t).unwrap().session_id).unwrap();
+            assert!(
+                s.proxy.is_some() && s.shields == Some(false),
+                "same way out"
+            );
+        }
+        b.split_end(&b.splits[0].id.clone());
+
+        // A DNS server of its own stays, in the new account.
+        let d = b.new_tab(Some("https://d.com"), Some(Main), None, None, 4);
+        let d = d.unwrap();
+        let srv = "https://dns.example/dns-query";
+        b.set_tab_dns(&d, Some(srv), 4).unwrap();
+        let d = b.convert_tab(&d, Isolated, None, 4).unwrap();
+        let of = b.tab(&d).unwrap().session_id.clone();
+        assert_eq!(b.session(&of).unwrap().dns_server.as_deref(), Some(srv));
+        assert_ne!(b.account(&of), main);
+
+        // Pinned, and in a group.
+        let g = b.create_group("G", "red", std::slice::from_ref(&x));
+        b.pin_tabs(std::slice::from_ref(&y), true);
+        let (x, y) = (
+            b.convert_tab(&x, Main, None, 5).unwrap(),
+            b.convert_tab(&y, Main, None, 5).unwrap(),
+        );
+        assert_eq!(b.tab(&x).unwrap().group_id, Some(g));
+        assert!(b.tab(&y).unwrap().pinned);
+        assert!(b.session(&main).is_some());
+    }
+
+    #[test]
+    fn a_tab_of_a_profile_is_converted_but_none_of_the_secret_one() {
+        use SessionMode::*;
+        let mut b = accounts();
+        let mut open = crate::model::ProfileSpace::unreadable();
+        open.secret = None;
+        let own = b.create_profile("P", None, None, open, 1).unwrap();
+        let ws = |b: &Browser, s: &str| {
+            let s = b.session(s).unwrap().space.clone();
+            s.unwrap().workspace_id
+        };
+        let first = b.new_tab(Some("https://z.com"), Some(Main), None, None, 1);
+        let first = first.unwrap();
+        let home = b.tab(&first).unwrap().workspace_id.clone();
+        let t = b.convert_tab(&first, Existing, Some(&own), 2).unwrap();
+        assert_eq!(b.tab(&t).unwrap().workspace_id, ws(&b, &own));
+        // Private stays among the tabs of the profile, a normal one does not.
+        let t = b.convert_tab(&t, Temporary, None, 3).unwrap();
+        assert_eq!(b.tab(&t).unwrap().workspace_id, ws(&b, &own));
+        b.tab_mut(&t).unwrap().title = "Private words".into();
+        let t = b.convert_tab(&t, Main, None, 4).unwrap();
+        let now = b.tab(&t).unwrap();
+        assert_eq!(
+            (now.workspace_id.as_str(), now.title.as_str()),
+            (home.as_str(), "z.com")
+        );
+
+        // Into the secret profile, and not out again, however it is asked for.
+        let hidden = crate::model::ProfileSpace::unreadable();
+        let sid = b.create_profile("S", None, None, hidden, 5).unwrap();
+        let s = b.convert_tab(&t, Existing, Some(&sid), 6).unwrap();
+        assert!(b.is_secret_tab(b.tab(&s).unwrap()));
+        assert_eq!(b.tab(&s).unwrap().workspace_id, ws(&b, &sid));
+        for (mode, to) in [
+            (Main, None),
+            (Temporary, None),
+            (Isolated, None),
+            (Existing, Some(own.as_str())),
+        ] {
+            assert!(b.convert_tab(&s, mode, to, 7).is_err());
+        }
+        assert_eq!(b.convert_tab(&s, Existing, Some(&sid), 7).unwrap(), s);
+        // Locked: neither out nor in.
+        let more = b.new_tab(Some("https://y.com"), Some(Main), None, None, 8);
+        assert!(b.lock_secret(9));
+        assert!(b.convert_tab(&s, Existing, Some(&sid), 9).is_err());
+        let more = more.unwrap();
+        assert!(b.convert_tab(&more, Existing, Some(&sid), 9).is_err());
+        assert!(b.tab(&more).is_some());
+    }
+
+    #[test]
+    fn a_closed_tab_comes_back_with_its_picture_rule() {
+        let mut b = Browser::default();
+        let t = b
+            .new_tab(Some("https://a.com"), None, None, None, 1)
+            .unwrap();
+        b.set_picture(std::slice::from_ref(&t), Some(TabPicture::Hide));
+        b.close_tabs(&[t], 2);
+        let t = b.reopen_closed(3).unwrap();
+        assert_eq!(b.picture_of(b.tab(&t).unwrap()), TabPicture::Hide);
+    }
+
+    #[test]
+    fn pictures_of_private_tabs_are_hidden_unless_chosen() {
+        use TabPicture::*;
+        let mut b = Browser::default();
+        let normal = b.new_tab(Some("a.com"), None, None, None, 1).unwrap();
+        let private = |b: &mut Browser, now| {
+            b.new_tab(Some("b.com"), Some(SessionMode::Temporary), None, None, now)
+                .unwrap()
+        };
+        let (own, usual) = (private(&mut b, 2), private(&mut b, 3));
+        let rule = |b: &Browser, id: &str| b.picture_of(b.tab(id).unwrap());
+        assert_eq!((rule(&b, &normal), rule(&b, &usual)), (Show, Hide));
+        b.set_picture(std::slice::from_ref(&own), Some(Show));
+        assert_eq!((rule(&b, &own), rule(&b, &usual)), (Show, Hide));
+
+        // A picture goes as soon as the tab may show something else, and only then.
+        for t in &mut b.tabs {
+            t.thumb = Some("data:".into());
+        }
+        b.change_pictures(|b| b.settings.interface.private_picture = Blur);
+        let kept = |b: &Browser, id: &str| b.tab(id).unwrap().thumb.is_some();
+        assert!(kept(&b, &normal) && kept(&b, &own) && !kept(&b, &usual));
+        assert_eq!(rule(&b, &usual), Blur);
+        b.set_picture(&[normal.clone(), own.clone()], Some(Hide));
+        assert!(!kept(&b, &normal) && !kept(&b, &own));
+        b.set_picture(std::slice::from_ref(&own), None);
+        assert_eq!(rule(&b, &own), Blur);
+
+        // A copy is as discreet as its original; a tab without a known session counts as private.
+        let copy = b.duplicate_tabs(std::slice::from_ref(&normal), 4);
+        assert_eq!(rule(&b, &copy[0]), Hide);
+        b.set_picture(std::slice::from_ref(&normal), None);
+        b.tab_mut(&normal).unwrap().session_id = "gone".into();
+        assert_eq!(rule(&b, &normal), Blur);
     }
 
     #[test]

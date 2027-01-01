@@ -3,7 +3,7 @@
   import { menuAt } from "./ui.svelte";
   import { extItems } from "./actions";
   import { send } from "./ipc.svelte";
-  import { dev, feat } from "./edition";
+  import { feat } from "./edition";
   import { COMPAT } from "./extcompat";
   import type { ExtInfo, ExtIsolated } from "./types";
   import { isLocked } from "./profiles.svelte";
@@ -12,11 +12,16 @@
   let input = $state("");
   let open = $state<string | null>(null);
   const exts = $derived(app.s.extensions ?? []);
-  const accounts = $derived(app.s.sessions.filter((s) => !s.temporary && !isLocked(s)));
+  const accounts = $derived(app.s.sessions.filter((s) => !s.temporary && !s.home && !isLocked(s)));
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
   /** What starts it in an isolated session by itself. */
   const WAKES = { everywhere: "It works on every page, so it runs in every isolated session. Each one starts its own copy, which uses memory.", logins: "Starts in a session when one of its pages asks you to sign in, or when you click its button.", sites: "Starts in a session when you open a site it is made for, or when you click its button.", click: "Starts in a session after you click its button there." };
+  /** Another website for it, as typed. Rust cuts an address down to its website and says when it is none. */
+  function addSite(e: ExtInfo, form: HTMLFormElement) {
+    const f = form.elements[0] as HTMLInputElement, v = f.value.split(/[\s,]+/).filter(Boolean);
+    if (v.length) { send({ cmd: "ext_set_sites", id: e.id, sites: [...e.sites, ...v] }); f.value = ""; }
+  }
   // This is already the page to manage them.
   const more = (e: ExtInfo) => extItems(e).filter((i) => i.label !== "Manage extensions");
 </script>
@@ -45,22 +50,25 @@
           <button class="swt" role="switch" aria-checked={e.enabled} aria-label="{e.name} on" onclick={() => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled })}><i></i></button>
         </div>
         {#if e.description}<p class="muted">{e.description}</p>{/if}
-        {#if e.compat !== "full" || dev.on || feat("isolated_accounts")}
           <button class="det" aria-expanded={open === e.id} onclick={() => (open = open === e.id ? null : e.id)}>
-            {#if e.compat !== "full"}<span class={e.compat}><Icon name="warn" size={14} /></span>{/if}{COMPAT[e.compat]}<Icon name={open === e.id ? "up" : "down"} size={14} /></button>
+            {#if e.compat !== "full"}<span class={e.compat}><Icon name="warn" size={14} /></span>{/if}{e.compat === "full" ? "Where it works" : COMPAT[e.compat]}{#if e.sites.length}<span class="muted truncate">Only on {e.sites.join(", ")}</span>{/if}<Icon name={open === e.id ? "up" : "down"} size={14} /></button>
           {#if open === e.id}
             {#if e.reasons.length}<ul class="why">{#each e.reasons as r}<li>{r}</li>{/each}</ul>{/if}
+            <div class="sites" role="group" aria-label="Websites {e.name} works on">
+              <span>Websites<span class="muted">{e.sites.length ? "It runs only while one of these is open, and stops two minutes after the last one is closed. That gives its memory back." + (e.source === "unpacked" ? " It comes from a folder of yours, which Flux does not change: while it runs, it reaches other websites too." : "") : "It works on every website. Add one to keep it to that one, and to run it only while it is open."}</span></span>
+              {#if e.sites.length}<div class="chips">{#each e.sites as s (s)}<span class="chip">{s}<button aria-label="Remove {s}" title="Remove" onclick={() => send({ cmd: "ext_set_sites", id: e.id, sites: e.sites.filter((x) => x !== s) })}><Icon name="x" size={12} /></button></span>{/each}</div>{/if}
+              <form onsubmit={(ev) => { ev.preventDefault(); addSite(e, ev.currentTarget); }}><input class="field" placeholder="example.com" aria-label="Another website for {e.name}" spellcheck="false" autocomplete="off" /><button class="btn" type="submit">Add</button></form>
+            </div>
             {#if feat("isolated_accounts") && e.enabled}
-              <label class="iso"><span>In isolated tabs<span class="muted">{e.isolated === "needed" ? WAKES[e.wakes] : e.isolated === "always" ? "Runs in every isolated session. Each one starts its own copy, which uses memory." : "Starts in a session after you click its button there."}</span></span>
+              <label class="iso"><span>In isolated tabs<span class="muted">{e.isolated === "needed" ? (e.sites.length ? "Starts in a session when one of its websites is open there." : WAKES[e.wakes]) : e.isolated === "always" ? "Runs in every isolated session" + (e.sites.length ? " where one of its websites is open." : ". Each one starts its own copy, which uses memory.") : "Starts in a session after you click its button there."}</span></span>
                 <select class="field" value={e.isolated} onchange={(ev) => send({ cmd: "ext_set_isolated", id: e.id, mode: ev.currentTarget.value as ExtIsolated })}><option value="needed">When it is needed</option><option value="always">Always</option><option value="click">When I click it</option></select></label>
             {/if}
-            {#if feat("isolated_accounts") && accounts.length > 1}
-              <fieldset disabled={!e.enabled}><legend>Sessions it works in</legend>
+            {#if accounts.length > 1}
+              <fieldset disabled={!e.enabled}><legend>{app.s.sessions.some((s) => s.space) ? "Profiles and sessions it works in" : "Sessions it works in"}</legend>
                 {#each accounts as s (s.id)}<label><input type="checkbox" checked={!e.off_sessions.includes(s.id) && !e.waiting.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">not started yet</span>{/if}</label>{/each}
               </fieldset>
             {/if}
           {/if}
-        {/if}
       </li>
     {/each}
   </ul>
@@ -79,6 +87,11 @@
   .ph { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; background: var(--surface-3); font-weight: 600; }
   p { margin: 10px 0 0; line-height: 1.45; }
   .iso { display: flex; align-items: center; gap: 12px; margin-top: 10px; } .iso > span { flex: 1; display: grid; gap: 2px; } .iso .muted { font-size: 12px; line-height: 1.4; } .iso select { width: 180px; flex: none; }
+  .sites { display: grid; gap: 8px; margin-top: 10px; } .sites > span { display: grid; gap: 2px; } .sites .muted { font-size: 12px; line-height: 1.4; }
+  .sites form { display: flex; gap: 8px; } .sites .field { flex: 1; max-width: 280px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 10px; border-radius: 13px; background: var(--surface-3); font-size: 12.5px; }
+  .chip button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--text-muted); } .chip button:hover { background: var(--surface-2); color: var(--text); }
   .det { display: flex; align-items: center; gap: 6px; height: 26px; margin-top: 8px; font-size: 12px; color: var(--text-muted); border-radius: var(--radius-sm); }
   .det:hover { color: var(--text); }
   .det span { display: grid; } .partial { color: var(--warn); } .limited { color: var(--danger); }

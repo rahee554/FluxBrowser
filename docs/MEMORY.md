@@ -9,7 +9,7 @@ where the site restores it). Builds on the memory saver in docs/EDITIONS.md.
 | `active` | visible | — | — |
 | `background` | hidden | everything | instant |
 | `trimmed` | `MemoryUsageTargetLevel=Low` (ICoreWebView2_19) | everything (JS keeps running) | instant |
-| `frozen` | `TrySuspend` (ICoreWebView2_3): JS/timers/network paused. Any script that Flux runs in a paused page wakes it, and `IsSuspended` still says true: never ask a paused page anything (measured 2026-12-31) | everything in memory | ~instant (`Resume`) |
+| `frozen` | `TrySuspend` (ICoreWebView2_3): JS/timers/network paused. Any script that Flux runs in a paused page wakes it, and `IsSuspended` still says true: never ask a paused page anything (measured 2026-12-31). The engine may refuse: the tab is `trimmed` then, and the pause is tried again after 30 s (`PAUSE_AGAIN`). A tab an agent has used loses its focus emulation at the pause (`agent_still`): with it the page goes on at full speed although the engine says it paused (measured 2027-01-01) | everything in memory | ~instant (`Resume`) |
 | `idle` (hibernated) | snapshot form fields + scroll (+ `history.state`) via script, screenshot thumbnail, then destroy webview | url, history entry, scroll, form values, session cookies/storage | reload + restore snapshot |
 | `discarded` | destroy webview (legacy suspend) | url + session data only | reload |
 
@@ -44,6 +44,11 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
   `Click` (its button). The setting `Isolated` is `Needed` (default), `Always` or `Click`. Live with Bitwarden: 895 MB in six
   isolated sessions with it, 358 MB while it waits (2026-12-31).
 - **Shared processes** above is the same rule: memory only while it helps, and off by default.
+
+## Extensions for certain websites (OD-048)
+
+An extension kept to certain websites runs only while one of them is open (`docs/EXTENSIONS.md`). Live run 2027-01-01 with two very small
+test extensions, private memory of the whole process tree: 175 MB with both running, 151 MB while they rest. Large ones were not measured.
 
 ## Behind the secret profile's lock
 - Locking stops every tab of the profile except: tabs with "Stay active" (`keep_awake`, `profilecmd.rs:579-590`), and, with

@@ -530,6 +530,10 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             ("ask_session", s.ask_session.is_some()),
             ("mail_links", s.mail_links.is_some()),
             ("phone_links", s.phone_links.is_some()),
+            (
+                "private_picture",
+                (s.interface.as_ref()).is_some_and(|i| i.private_picture.is_some()),
+            ),
             // Which program runs next time.
             ("auto_update", s.auto_update.is_some()),
         ] {
@@ -569,7 +573,9 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         }
         "permission_answer" => Err("only the user can answer a site's question".into()),
         "sign_in_with" => Err("only the user can choose the session to sign in with".into()),
-        "ext_set_isolated" => Err("only the user can choose where extensions run".into()),
+        "ext_set_isolated" | "ext_set_sites" => {
+            Err("only the user can choose where extensions run".into())
+        }
         "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
@@ -587,6 +593,9 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         }
         // Where a site's address comes from, as with the setting for all tabs.
         "set_tab_dns" => Err("only the user can choose a DNS server".into()),
+        // It could put a page an agent chose among the user's sign-ins.
+        "tab_convert" => Err("only the user can move a tab to another session".into()),
+        "tab_picture" => Err("only the user can choose what pictures of tabs show".into()),
         "tabs_to_main" => Err("only the user can work with profiles".into()),
         n if n.starts_with("profile_") => Err("only the user can work with profiles".into()),
         "snippet_run" | "page_check" | "page_check_show" | "site_reset" | "local_servers"
@@ -1429,6 +1438,13 @@ mod tests {
         }
         let e = p(json!({"cmd":"set_tab_dns","ids":["a"],"server":null})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
+        let e = p(json!({"cmd":"tab_convert","ids":["a"],"mode":"main"})).unwrap_err();
+        assert!(e.contains("only the user"), "{e}");
+        let e = p(json!({"cmd":"tab_picture","ids":["a"],"show":"show"})).unwrap_err();
+        assert!(e.contains("only the user"), "{e}");
+        let look = json!({"interface":{"private_picture":"show"}});
+        let e = p(json!({"cmd":"set_settings","settings":look})).unwrap_err();
+        assert!(e.contains("private_picture"), "{e}");
         let e = p(json!({"cmd":"permission_answer","id":1,"answer":"always"})).unwrap_err();
         assert!(e.contains("only the user"), "{e}");
         let e = p(json!({"cmd":"sign_in_with","tab":"a","session":null})).unwrap_err();

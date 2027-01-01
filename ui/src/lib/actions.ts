@@ -1,13 +1,14 @@
 import { app, colourName, groupOf, isolatedOf, isolatedSessions, newTab, openSettings, PALETTE, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
 import { copyText, send } from "./ipc.svelte";
 import { confirmDialog, dismissToast, setMemChip, toast, ui, type MenuItem } from "./ui.svelte";
-import type { BarButton, ExtInfo, Group, Session, Tab } from "./types";
+import type { BarButton, ExtInfo, Group, Session, Tab, TabPicture } from "./types";
 import { hint } from "./shortcuts";
-import { here, isLocked, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
+import { here, isLocked, profiles, lockedTabMenu, profileTabItems, secretOf } from "./profiles.svelte";
 import { BUTTONS, look, shows, dev, feat, acct } from "./edition";
 import { uaName } from "./uas";
 import { splitItems } from "./split.svelte";
 import { DNS_SERVERS, dnsName, okServer } from "./dns";
+import { pictureOf } from "./shots.svelte";
 
 let batch = { n: 0, at: 0, id: 0 };
 /** Close with an undo toast (reopen_closed once per closed tab); closes within 4s merge into one toast. */
@@ -196,6 +197,32 @@ function plateItems(picked: Tab[], ids: string[]): MenuItem[] {
   return [row("None", null), { sep: true }, row("White", "#ffffff"), row("Black", "#16181d"), ...PALETTE.map((c) => row(colourName(c), c))];
 }
 
+/** The same page as another kind of tab: normal, private, isolated or of a profile. */
+function convertItems(picked: Tab[], ids: string[]): MenuItem[] {
+  const main = app.s.sessions.find((s) => !s.temporary && !s.space && !s.home), of = (t: Tab) => sessionOf(app.s, t.session_id);
+  const go = (mode: "main" | "temporary" | "isolated" | "existing", session_id?: string) => () => { send({ cmd: "tab_convert", ids, mode, session_id }); ui.selection = []; };
+  const row = (label: string, now: boolean, run: () => void, swatch?: string): MenuItem => ({ label, swatch, checked: now, disabled: now, run });
+  const site = (x: Session) => +picked.some((t) => { try { return new URL(t.url).host.replace(/^www\./, "") === x.site; } catch { return false; } });
+  const iso = feat("isolated_accounts") ? isolatedSessions().sort((a, b) => site(b) - site(a) || a.name.localeCompare(b.name, undefined, { numeric: true })) : [];
+  const to = (x: Session) => row(x.name, picked.every((t) => t.session_id === x.id), go("existing", x.id), x.color ?? "var(--dot-neutral)");
+  const own = profiles().filter((p) => !isLocked(p));
+  return [
+    row("Normal tab", picked.every((t) => t.session_id === main?.id), go("main")),
+    row("Private tab", picked.every((t) => !!of(t)?.temporary), go("temporary")),
+    ...(feat("isolated_accounts") ? [{ label: "New isolated tab", run: go("isolated") }] : []),
+    ...(iso.length ? [{ sep: true }, ...iso.map(to)] : []),
+    ...(own.length ? [{ sep: true }, ...own.map(to)] : []),
+    { sep: true }, { label: "The page loads again", disabled: true },
+  ];
+}
+
+/** What Ctrl+Tab, the hover card and the lists show of these tabs. */
+function pictureItems(picked: Tab[], ids: string[]): MenuItem[] {
+  const usual = pictureOf({ ...picked[0], picture: null });
+  const row = (label: string, show: TabPicture | null): MenuItem => ({ label, checked: picked.every((t) => (t.picture ?? null) === show), run: () => send({ cmd: "tab_picture", ids, show }) });
+  return [row("Show", "show"), row("Blur", "blur"), row("Hide", "hide"), { sep: true }, row(picked.length > 1 ? "Default" : `Default (${{ show: "show", blur: "blur", hide: "hide" }[usual]})`, null)];
+}
+
 /** How long a tab may stay in the background before it is put to sleep. */
 function sleepItems(picked: Tab[], ids: string[]): MenuItem[] {
   const now = (t: Tab) => (t.keep_awake ? 0 : t.sleep_after ?? null);
@@ -203,11 +230,32 @@ function sleepItems(picked: Tab[], ids: string[]): MenuItem[] {
   return [row("Stay active", 0), { sep: true }, row("After 5 minutes", 5), row("After 15 minutes", 15), row("After 30 minutes", 30), row("After 1 hour", 60), row("After 3 hours", 180), { sep: true }, row("As set in Settings", null)];
 }
 
+const hostOf = (url?: string) => { try { const u = new URL(url ?? ""); return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, "") : ""; } catch { return ""; } };
+/** Whether an extension is meant for the page of this tab: any, unless websites were chosen for it (as `meant_for` in ext/sites.rs). */
+export function forSite(e: ExtInfo, t?: Tab | null): boolean {
+  const h = hostOf(t?.url);
+  return !e.sites.length || !!t?.url.startsWith(`chrome-extension://${e.id}/`) || (!!h && e.sites.some((s) => h === s || h.endsWith("." + s)));
+}
+/** On which websites an extension works, from the page in front. */
+function siteItems(e: ExtInfo): MenuItem[] {
+  const t = app.s.tabs.find((t) => t.id === app.s.active_tab_id), s = t && sessionOf(app.s, t.session_id);
+  // The choice is kept outside the private session or the lock, so a website of these is not offered.
+  const h = !s || s.temporary || secretOf(s) ? "" : hostOf(t?.url), on = e.sites.includes(h);
+  const set = (sites: string[]) => () => send({ cmd: "ext_set_sites", id: e.id, sites });
+  return [
+    { label: "Every website", checked: !e.sites.length, run: set([]) },
+    ...(h ? [{ label: e.sites.length && !(on && e.sites.length === 1) ? h : `Only ${h}`, checked: on, run: set(on ? e.sites.filter((x) => x !== h) : [...e.sites, h]) }] : []),
+    { sep: true },
+    { label: "Choose websites…", icon: "globe", run: () => openSettings("Extensions") },
+  ];
+}
+
 /** Everything one can do with an extension, for its icon and for the list. */
 export function extItems(e: ExtInfo): MenuItem[] {
   return [
     ...(e.has_options ? [{ label: "Options", icon: "sliders", disabled: !e.enabled, run: () => send({ cmd: "ext_options", id: e.id }) }] : []),
     { label: "Show in toolbar", checked: e.pinned, run: () => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned }) },
+    { label: "Works on", icon: "globe", sub: siteItems(e) },
     { label: "Turned on", checked: e.enabled, run: () => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled }) },
     ...(e.source === "store" ? [{ label: "View in Chrome Web Store", icon: "globe", run: () => newTab(`https://chromewebstore.google.com/detail/${e.id}`) }] : []),
     { label: "Manage extensions", icon: "puzzle", run: () => openSettings("Extensions") },
@@ -241,6 +289,8 @@ export function tabMenu(t: Tab): MenuItem[] {
     { label: (muted ? "Unmute" : "Mute") + sfx, hint: many ? undefined : hint("mute"), icon: muted ? "speaker" : "muted", run: () => send({ cmd: "mute_tabs", ids, muted: !muted }) },
     ...(many ? [] : [{ label: "Rename…", icon: "edit", run: () => renameTabDialog(t) }]),
     ...(picked.some((x) => x.favicon) ? [{ label: "Icon background" + sfx, icon: "paint", sub: plateItems(picked, ids) }] : []),
+    ...(picked.every((x) => /^(https?:|about:blank$)/i.test(x.url) && !secretOf(sessionOf(app.s, x.session_id))) ? [{ label: "Convert tab to" + sfx, icon: "swap", sub: convertItems(picked, ids) }] : []),
+    { label: "Picture in previews" + sfx, icon: "eye", sub: pictureItems(picked, ids) },
     ...splitItems(t, ids),
     { label: "Add to group", icon: "layers", sub: groupItems(ids, true).slice(0, -1) },
     ...(g ? [{ label: "Remove from group" + sfx, run: () => { send({ cmd: "assign_group", ids, group_id: null }); ui.selection = []; } }, { ...ungroupItem(g), label: `Ungroup “${g.name}”`, icon: undefined }] : []),

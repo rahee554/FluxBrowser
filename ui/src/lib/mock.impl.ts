@@ -71,8 +71,8 @@ const st: State = {
   bookmarks: ["GitHub", "Inbox", "Wikipedia"].map((title, i) => ({ id: `bm${i}`, title, url: ["https://github.com/", "https://mail.example.com/", "https://wikipedia.org/"][i], created_at: now })),
   history: Array.from({ length: 40 }, (_, i) => ({ id: `h${i}`, url: `https://${["news.example.org", "docs.example.com", "wikipedia.org", "shop.example.net"][i % 4]}/page/${i}`, title: `Visited page ${i}`, at: now - i * 45 * 6e4 })),
   extensions: [
-    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], compat: "full", reasons: [], native_messaging: false },
-    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
+    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], compat: "full", reasons: [], native_messaging: false },
+    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
   ],
   metrics: { app_mem_mb: 212, browser_mem_mb: 640, total_mem_mb: 420, live_webviews: 4, cache_mb: 318, cache_freed_mb: 1240 },
   net_rules: DEV ? structuredClone(MOCK_RULES) : [],
@@ -294,6 +294,13 @@ export function mockHandle(c: Cmd): void {
     case "icon_tabs": for (const i of c.ids) { const t = find(i); if (t) t.icon_only = c.icon_only; } break;
     case "pin_tabs": for (const i of c.ids) { const t = find(i); if (t) t.pinned = c.pinned; } break;
     case "tab_icon_background": for (const i of c.ids) { const t = find(i); if (t) t.icon_background = c.color; } break;
+    case "tab_convert": for (const i of c.ids) {
+      const t = find(i); if (!t) continue;
+      if (c.mode === "main") t.session_id = st.sessions[0].id;
+      else if (c.mode === "existing") t.session_id = c.session_id!;
+      else { const s: Session = { ...st.sessions[0], id: id("s"), name: c.mode === "temporary" ? "Private" : "Isolated", temporary: c.mode === "temporary" }; st.sessions.push(s); t.session_id = s.id; }
+    } break;
+    case "tab_picture": for (const i of c.ids) { const t = find(i); if (t) t.picture = c.show; } break;
     case "rename_tab": { const t = find(c.id); if (t) t.custom_title = c.title; break; }
     case "assign_group": for (const i of c.ids) { const t = find(i); if (t) t.group_id = c.group_id; } break;
     case "create_group": {
@@ -398,6 +405,7 @@ export function mockHandle(c: Cmd): void {
     case "toggle_bookmark": { const t = find(c.id); if (!t) break; const b = st.bookmarks!, i = b.findIndex((x) => x.url === t.url); if (i >= 0) b.splice(i, 1); else b.push({ id: id("b"), url: t.url, title: t.title, created_at: Date.now() }); break; }
     case "remove_bookmark": st.bookmarks = st.bookmarks!.filter((b) => b.id !== c.id); break;
     case "ext_set_enabled": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.enabled = c.enabled; break; }
+    case "ext_set_sites": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.sites = c.sites; break; }
     case "ext_pin": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.pinned = c.pinned; break; }
     case "ext_remove": st.extensions = st.extensions!.filter((e) => e.id !== c.id); break;
   }

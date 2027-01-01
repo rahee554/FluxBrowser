@@ -80,6 +80,8 @@ type Cmd =
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
   | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean } // show only the icon; the tab stays where it is
   | { cmd: "tab_icon_background"; ids: string[]; color: string | null } // "#rrggbb" behind the icon of the site; null = none
+  | { cmd: "tab_picture"; ids: string[]; show: TabPicture | null } // the picture of these tabs in Ctrl+Tab, on the hover card and in lists; null = the default; not over automation (nor is the setting `private_picture`)
+  | { cmd: "tab_convert"; ids: string[]; mode: "main" | "temporary" | "isolated" | "existing"; session_id?: string } // the same page in another session. Within the same workspace it keeps its place, group and split; a tab that goes into or out of a profile changes workspace and keeps neither group nor split (one made private stays where it is). "existing": an isolated session or a profile (`session_id`). Each tab becomes a new one with a new id: nothing of the old session goes along, and what was typed is lost. Web pages and empty tabs only; "isolated" and isolated sessions need `isolated_accounts`; a tab of the secret profile cannot leave it; not over automation
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }
@@ -161,7 +163,8 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
   keep_awake: boolean;
   news?: boolean;                // something new arrived since the user last looked (a page notification, or "(3) WhatsApp" in the title of a messaging tab). Live, never saved; off while the rule of the profile is Off. Cleared when the tab is shown. Locked tabs: only with notify_locked (`lock_secret_but`, browser.rs)
   sleep_after?: number | null;   // minutes in the background until it sleeps; null = as the memory saver says
-  thumb?: string | null;         // data URL, idle tabs only, never saved
+  thumb?: string | null;         // data URL, idle tabs only, never saved; at most 24 px wide with "blur", none with "hide"
+  picture?: TabPicture | null;   // chosen for this tab; null = "show", or `interface.private_picture` in private tabs and the secret profile
   audible: boolean; muted: boolean;
   error?: null | "offline" | "not_found" | "refused" | "timeout" | "failed"; }
 interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean; }
@@ -203,8 +206,10 @@ interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "co
   tab_width: number;            // 120-360 px, default 240
   motion: "full" | "always" | "less"; // full = as Windows says
   tab_preview: boolean; // picture card on tab hover
+  private_picture: TabPicture; // of private tabs and tabs of the secret profile without a choice of their own; default "hide"
   hidden: ("sidebar" | "forward" | "reload" | "star" | "shield" | "extensions" | "device" | "dock" | "session" | "split" | "profiles")[]; // "profiles": Main and each profile side by side, red dot for new messages; hidden = only the profile in front (model.rs HIDEABLE)
   pinned: PinnedTool[]; } // developer tools with a button in the main bar; none by default. Settings key is `interface.pinned` (model.rs PINNABLE)
+type TabPicture = "show" | "blur" | "hide"; // "hide": no picture is made (`tab_shot` is not answered); "blur": only a tiny one is kept
 type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" | "moment" | "check" | "points" | "intercept" | "rules" | "conditions" | "cookies" | "scripts" | "servers";
 interface DeveloperSettings { responsive_toolbar: boolean; devtools_shortcut: boolean; dock: boolean;
   network_console_panels: boolean; // Settings label "Network conditions"
@@ -220,7 +225,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   groups: Group[];          // ordered
   tabs: Tab[];              // ordered (strip order), all workspaces
   sessions: Session[]; active_tab_id: string | null;
-  recently_closed: { url: string; title: string; session_id: string }[];
+  recently_closed: { url: string; title: string; session_id: string; picture?: TabPicture }[];
   settings: Settings;
   agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused">; names?: Record<string, string> /* tab -> name of its agent, only for the UI */ } | null; // tabs under an agent's control, or taken over by the user // set while AI Agent Control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
   debug_port?: number | null; // the debugging port open in this run; null = none
@@ -374,7 +379,7 @@ type Msg = ... | { type: "profile_result"; ok: boolean; error?: string | null };
 ```
 
 `Settings.interface` has `main_color` (`#rrggbb`), `main_avatar` and `main_icon` (`IconRule`, set by `profile_icon` only) for the main tabs, `toast_place` (`top_left`, `top`,
-`top_right`, `bottom_left`, `bottom`, `bottom_right`), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `recent`, `order`, `off`). `Settings.accent == "default"`
+`top_right`, `bottom_left`, `bottom`, `bottom_right`), `toast_stay` (`short`, `normal`, `long`) and `tab_switch` (Ctrl+Tab: `order`, `recent`, `off`; default `order` since 0.3.1, and a stored `recent` from before becomes `order` once, `v` marks that). `Settings.accent == "default"`
 means the colour of the profile in front.
 
 ## Page tools (switch `developer.page_tools`; refused for locked tabs)
@@ -529,6 +534,7 @@ or list ids are rejected. Changing the enabled lists triggers a background rebui
 // State.extensions: ExtInfo[]   { id, name, version, description, mv, source: "store"|"file"|"unpacked", icon (data: URI|null),
 //                                 has_popup, has_click (button without a popup whose click reaches the extension), has_options, enabled, pinned, off_sessions: session_id[],
 //                                 isolated: "needed"|"always"|"click" (when it runs in isolated sessions, OD-047), wakes: "everywhere"|"logins"|"sites"|"click" (what starts it there by itself), waiting: session_id[] (isolated sessions where it has not started),
+//                                 sites: string[] (works on these websites only, and runs in a session only while one of them is open there; [] = all),
 //                                 compat: "full"|"partial"|"limited", reasons: string[], native_messaging }
 // State.ext_prompt: ExtPrompt | null  review of a package waiting for confirmation
 //                                 { key, name, version, source, update, icon, permissions, hosts, compat, reasons, native_messaging }
@@ -541,6 +547,7 @@ type ExtCmd =
   | { cmd: "ext_set_enabled"; id: string; enabled: boolean }
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean } // per-account switch
   | { cmd: "ext_set_isolated"; id: string; mode: "needed" | "always" | "click" } // also makes it wait again where it was only started on demand. Refused over the automation API (automation.rs): only the user chooses where extensions run
+  | { cmd: "ext_set_sites"; id: string; sites: string[] }     // the only websites it works on, subdomains included; [] = all. Addresses are cut down to their host, at most 100. Refused over automation
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }                                    // check the Web Store now

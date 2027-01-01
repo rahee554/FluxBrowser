@@ -1,6 +1,6 @@
 //! Memory & app management end-to-end (docs/MEMORY.md): idle with snapshot/restore, audio exemption,
 //! task manager rows with tab mapping, free memory, end process. Needs a desktop session + WebView2.
-//! Run: cargo test -p flux --test e2e_mem -- --ignored --nocapture
+//! Run: cargo test -p flux --test e2e_mem -- --ignored --nocapture --test-threads=1
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -110,10 +110,9 @@ fn total_mb(rows: &[Value]) -> f64 {
         .sum()
 }
 
-#[test]
-#[ignore = "needs a desktop session + WebView2; run with --ignored"]
-fn memory_management() {
-    let dir: PathBuf = std::env::temp_dir().join(format!("flux-e2e-mem-{}", std::process::id()));
+fn start(tag: &str) -> (Guard, Api, PathBuf) {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("flux-e2e-mem-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut g = Guard(vec![]);
@@ -138,6 +137,93 @@ fn memory_management() {
     api.call(
         json!({"cmd":"set_settings","settings":{"memory_saver":{"mode":"off","ram_cap_mb":null}}}),
     );
+    (g, api, dir)
+}
+
+/// Ten pages that call a server all the time. Shown as paused, none of them may get through. The engine may refuse a
+/// pause at first: then the tab must not be shown as paused, and the pause comes later.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn a_paused_tab_sends_nothing() {
+    use std::sync::{Arc, Mutex};
+    const N: usize = 10;
+    let (g, mut api, dir) = start("pause");
+    let hits = Arc::new(Mutex::new([0u32; N]));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(s.try_clone().unwrap()).read_line(&mut line);
+            let n = line.strip_prefix("GET /beat/");
+            let n = n.and_then(|r| r.split(['?', ' ']).next()?.parse::<usize>().ok());
+            if let Some(n) = n {
+                h.lock().unwrap()[n] += 1;
+            }
+            // The page calls by itself: a script run in it from outside would keep it awake.
+            let body = "<!doctype html><title>calls</title><script>setInterval(()=>fetch('/beat/'+location.pathname.slice(6)+'?'+Math.random()),500)</script>";
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let open = |n: usize| format!("http://{at}/page/{n}");
+    let ids: Vec<String> = (0..N).map(|n| api.new_tab(&open(n))).collect();
+    api.new_tab(&format!("{FIX}/index.html"));
+    wait_for("every page calls", 60, || {
+        hits.lock().unwrap().iter().all(|n| *n > 1)
+    });
+    // Half of them were used by an agent before.
+    for id in &ids[..N / 2] {
+        assert_eq!(api.eval(id, "1+1"), json!(2));
+    }
+    *hits.lock().unwrap() = [0; N];
+    wait_for("every page calls while it runs", 20, || {
+        hits.lock().unwrap().iter().all(|n| *n > 1)
+    });
+    // A tab that an agent has just used is not paused.
+    let shown = |api: &mut Api| -> Vec<bool> {
+        ids.iter()
+            .map(|i| api.tab(i)["state"] == "frozen")
+            .collect()
+    };
+    wait_for("all are paused, in the end", 120, || {
+        let left: Vec<&String> = ids
+            .iter()
+            .zip(shown(&mut api))
+            .filter(|t| !t.1)
+            .map(|t| t.0)
+            .collect();
+        if !left.is_empty() {
+            api.raw(json!({"cmd":"tab_lifecycle","ids":left,"action":"freeze"}));
+            sleep(Duration::from_secs(2));
+        }
+        left.is_empty()
+    });
+    sleep(Duration::from_secs(3));
+    let before = shown(&mut api);
+    *hits.lock().unwrap() = [0; N];
+    sleep(Duration::from_secs(10));
+    let (got, after) = (*hits.lock().unwrap(), shown(&mut api));
+    println!("shown as paused: {before:?}, calls in 10 s: {got:?}");
+    assert_eq!((before, after), (vec![true; N], vec![true; N]));
+    assert_eq!(got, [0; N], "a tab shown as paused went on");
+    // The agent can use such a tab again, and it is not shown as paused then.
+    wait_for("the page has focus again", 10, || {
+        api.eval(&ids[0], "document.hasFocus()") == json!(true)
+    });
+    assert_ne!(api.tab(&ids[0])["state"], "frozen");
+    drop(g);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn memory_management() {
+    let (_g, mut api, _dir) = start("all");
 
     // ---- idle with snapshot, wake restores ----
     let a = api.new_tab(&format!("{FIX}/mem.html"));

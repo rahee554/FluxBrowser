@@ -19,12 +19,19 @@ pub struct Want {
     pub dir: PathBuf,
     pub version: String,
     pub enabled: bool,
+    /// Kept to certain websites: a copy of it that reaches more must not run.
+    pub limited: bool,
 }
 
-/// Result of a profile sync: (id, version) now installed, and whether anything was newly added.
+/// Result of a profile sync: (id, version) now installed, whether anything was newly added, and what was off or missing
+/// before and is on now.
+#[derive(Debug, Default)]
 pub struct Synced {
     pub installed: Vec<(String, String)>,
     pub added: bool,
+    pub started: Vec<String>,
+    /// The engine did not take these. Of a limited one, the copy that was there is switched off.
+    pub refused: Vec<String>,
 }
 
 type Op = Box<dyn FnOnce(Rc<dyn Fn()>)>;
@@ -105,8 +112,10 @@ pub fn sync_profile(
         // alive for the callback. `n` is a local out-parameter that Count writes to.
         unsafe { list.Count(&mut n)? };
         let mut kept: Vec<(String, String)> = vec![];
-        let mut over: Vec<String> = vec![];
+        let mut over: Vec<(String, ICoreWebView2BrowserExtension)> = vec![];
+        let mut found: Vec<String> = vec![];
         let mut ops: Vec<Op> = vec![];
+        let mut started: Vec<String> = vec![];
         // Could not be removed: nothing is put over them, and the next sync tries again.
         let stuck = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
         // SAFETY: each closure owns `ext` (AddRef'd) and runs once on the UI thread. Enable() takes the handler by
@@ -139,6 +148,10 @@ pub fn sync_profile(
             // SAFETY: same interface; IsEnabled() writes only to the local `on`.
             let on = unsafe { ext.IsEnabled(&mut on) }.ok().map(|_| on.as_bool());
             let want = wants.iter().find(|w| w.id == id);
+            if want.is_some_and(|w| w.enabled) && on != Some(true) {
+                started.push(id.clone());
+            }
+            found.push(id.clone());
             let ours = applied.get(&id);
             // Extensions we never installed (built-ins) are left alone; unknown-but-wanted ones are adopted.
             let same = want.is_some_and(|w| ours.is_none_or(|v| *v == w.version));
@@ -148,12 +161,18 @@ pub fn sync_profile(
             if !same && want.is_some() && ours.is_none_or(|v| v != AFRESH) {
                 // An update goes over the version that is there (phase 2). Removing that first would delete all that the
                 // extension has saved: its settings and its sign-in.
-                over.push(id);
-                // Off counts for the old version too, should the new one fail.
-                if let Some(w) = want.filter(|w| on != Some(w.enabled)) {
+                over.push((id, ext.clone()));
+                // Off counts for the old version too, should the new one fail. One that is limited now is not started
+                // before the new one is in: the old one may reach more.
+                let now = |w: &&Want| on != Some(w.enabled) && !(w.enabled && w.limited);
+                if let Some(w) = want.filter(now) {
                     ops.push(switch(ext, w.enabled));
                 }
             } else if !same {
+                // Should it not go away, it must not run on either.
+                if want.is_some_and(|w| w.limited) {
+                    ops.push(switch(ext.clone(), false));
+                }
                 let (stuck, was) = (stuck.clone(), (id, ours.cloned().unwrap_or_default()));
                 // SAFETY: the closure owns `ext` (AddRef'd) and runs once on the UI thread. Remove() takes the
                 // handler by reference and WebView2 holds its own reference to it until completion.
@@ -185,11 +204,16 @@ pub fn sync_profile(
             .filter(|w| !kept.iter().any(|(id, _)| *id == w.id))
             .cloned()
             .collect();
+        let new = adds.iter().filter(|w| w.enabled && !found.contains(&w.id));
+        started.extend(new.map(|w| w.id.clone()));
         let p7 = p7b.clone();
-        let after_adds = move |kept: Vec<(String, String)>, added: bool| {
+        let after_adds = move |kept: Vec<(String, String)>, added: bool, refused: Vec<String>| {
+            started.retain(|id| !refused.contains(id));
             done.finish(Synced {
                 installed: kept,
                 added,
+                started,
+                refused,
             });
         };
         let had_adds = !adds.is_empty();
@@ -201,13 +225,40 @@ pub fn sync_profile(
             adds.retain(|w| !stuck.borrow().iter().any(|(id, _)| *id == w.id));
             r2.borrow_mut().append(&mut stuck.borrow_mut());
             let r3 = r2.clone();
+            let refused = Rc::new(RefCell::new(Vec::<String>::new()));
+            let no = refused.clone();
             let fin = join(adds.len(), move || {
-                after_adds(r3.take(), had_adds);
+                after_adds(r3.take(), had_adds, no.take());
             });
             for w in adds {
                 let (r4, fin, fin_err) = (result.clone(), fin.clone(), fin.clone());
                 let (id, ver, en) = (w.id.clone(), w.version.clone(), w.enabled);
-                let had = over.contains(&w.id);
+                let old = over.iter().find(|(id, _)| *id == w.id);
+                let old = old.map(|(_, ext)| ext.clone());
+                // The old version is still there: no version, so that the next sync tries again.
+                let failed = {
+                    let (result, refused, id) = (result.clone(), refused.clone(), w.id.clone());
+                    let limited = w.limited;
+                    move || {
+                        refused.borrow_mut().push(id.clone());
+                        let Some(old) = &old else { return };
+                        result.borrow_mut().push((id.clone(), String::new()));
+                        if limited {
+                            let h = BrowserExtensionEnableCompletedHandler::create(Box::new(|r| {
+                                if let Err(e) = r {
+                                    tracing::warn!("extension off failed: {e}");
+                                }
+                                Ok(())
+                            }));
+                            // SAFETY: `old` is an owned extension interface on the UI thread. WebView2 keeps its own
+                            // reference to `h` until completion.
+                            if let Err(e) = unsafe { old.Enable(false, &h) } {
+                                tracing::warn!("extension off failed: {e}");
+                            }
+                        }
+                    }
+                };
+                let failed_now = failed.clone();
                 let h =
                     ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, ext| {
                         match (hr, ext) {
@@ -235,10 +286,7 @@ pub fn sync_profile(
                             }
                             (hr, _) => {
                                 tracing::warn!("AddBrowserExtension({id}) failed: {hr:?}");
-                                // The old version is still there: no version, so that the next sync tries again.
-                                if had {
-                                    r4.borrow_mut().push((id, String::new()));
-                                }
+                                failed();
                             }
                         }
                         fin();
@@ -249,9 +297,7 @@ pub fn sync_profile(
                 if let Err(e) = unsafe { p7.AddBrowserExtension(&HSTRING::from(plain(&w.dir)), &h) }
                 {
                     tracing::warn!("AddBrowserExtension call failed: {e}");
-                    if had {
-                        result.borrow_mut().push((w.id.clone(), String::new()));
-                    }
+                    failed_now();
                     fin_err();
                 }
             }
@@ -511,8 +557,7 @@ mod tests {
         };
         drop(make());
         make().finish(Synced {
-            installed: vec![],
-            added: false,
+            ..Default::default()
         });
         assert_eq!(*seen.borrow(), [false, true]);
     }

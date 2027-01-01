@@ -184,7 +184,14 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE tabs ADD COLUMN icon_background TEXT;",
     // the website of an isolated session
     "ALTER TABLE sessions ADD COLUMN site TEXT;",
+    // what the picture of a tab shows ("show", "blur", "hide"; NULL = the default)
+    "ALTER TABLE tabs ADD COLUMN picture TEXT; ALTER TABLE recently_closed ADD COLUMN picture TEXT;",
 ];
+
+/// The rule for the picture of a tab. An unknown word shows less, not more.
+fn picture(word: Option<String>) -> Option<TabPicture> {
+    word.map(|j| serde_json::from_str(&j).unwrap_or(TabPicture::Hide))
+}
 
 /// Brings the history table in line with `new` (newest first), touching only rows that came or went.
 /// Surviving rows keep their `pos`; new ones (always at the front, see `Browser::record_visit`) get
@@ -436,6 +443,7 @@ impl Store {
                     &t.emulation,
                     t.icon_only,
                     &t.icon_background,
+                    t.picture,
                 )
             })
             .collect();
@@ -567,7 +575,7 @@ impl Store {
             clear("tabs")?;
             for (i, t) in tabs.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO tabs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO tabs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     params![
                         t.id,
                         t.workspace_id,
@@ -585,7 +593,8 @@ impl Store {
                             .and_then(|e| serde_json::to_string(e).ok())
                             .map(|j| seal(key, "tabs.emulation", &t.id, &j)),
                         t.icon_only,
-                        t.icon_background
+                        t.icon_background,
+                        t.picture.and_then(|p| serde_json::to_string(&p).ok())
                     ],
                 )?;
             }
@@ -594,12 +603,13 @@ impl Store {
             clear("recently_closed")?;
             for (i, c) in closed.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO recently_closed VALUES(?,?,?,?)",
+                    "INSERT INTO recently_closed VALUES(?,?,?,?,?)",
                     params![
                         i as i64,
                         seal(key, "recently_closed.url", &i, &c.url),
                         seal(key, "recently_closed.title", &i, &c.title),
-                        c.session_id
+                        c.session_id,
+                        c.picture.and_then(|p| serde_json::to_string(&p).ok())
                     ],
                 )?;
             }
@@ -701,7 +711,7 @@ impl Store {
         // Unreadable per-tab emulation is dropped by the next save: keep the originals.
         let mut bad_emulation = String::new();
         let tabs = c
-            .prepare("SELECT id,workspace_id,group_id,session_id,url,title,custom_title,favicon,pinned,last_active_at,emulation,icon_only,icon_background FROM tabs ORDER BY pos")?
+            .prepare("SELECT id,workspace_id,group_id,session_id,url,title,custom_title,favicon,pinned,last_active_at,emulation,icon_only,icon_background,picture FROM tabs ORDER BY pos")?
             .query_map([], |r| {
                 let id: String = r.get(0)?;
                 let emulation = opt("tabs.emulation", &id, r.get(10)?);
@@ -717,6 +727,7 @@ impl Store {
                     pinned: r.get(8)?,
                     icon_only: r.get(11)?,
                     icon_background: r.get(12)?,
+                    picture: picture(r.get(13)?),
                     last_active_at: r.get(9)?,
                     state: TabState::Unloaded,
                     keep_awake: false,
@@ -749,16 +760,17 @@ impl Store {
         }
         // A list entry whose address cannot be read is left out: there is nothing to go back to.
         let recently_closed = c
-            .prepare("SELECT url,title,session_id,pos FROM recently_closed ORDER BY pos")?
+            .prepare("SELECT url,title,session_id,pos,picture FROM recently_closed ORDER BY pos")?
             .query_map([], |r| {
                 let pos: i64 = r.get(3)?;
                 let url = reveal("recently_closed.url", &pos, r.get(0)?);
                 let title = reveal("recently_closed.title", &pos, r.get(1)?);
-                let session_id = r.get(2)?;
+                let (session_id, picture) = (r.get(2)?, picture(r.get(4)?));
                 Ok(url.map(|url| Closed {
                     url,
                     title: title.unwrap_or_default(),
                     session_id,
+                    picture,
                 }))
             })?
             .filter_map(Result::transpose)
@@ -1212,7 +1224,12 @@ mod tests {
         let one = std::slice::from_ref(&t1);
         assert!(b.icon_background(one, Some("white")).is_err());
         b.icon_background(one, Some("#ffffff")).unwrap();
+        b.set_picture(one, Some(TabPicture::Blur));
         b.close_tabs(&[t2], 3);
+        let t3 = b.new_tab(Some("c.com"), None, None, None, 3).unwrap();
+        b.set_picture(std::slice::from_ref(&t3), Some(TabPicture::Hide));
+        b.close_tabs(&[t3], 3);
+        assert_eq!(b.recently_closed[0].picture, Some(TabPicture::Hide));
         b.settings.search_url = "https://x.test/?q=%s".into();
         b.settings.proxy = Some("http://127.0.0.1:3128".into());
         let sid = b.tab(&t1).unwrap().session_id.clone();
@@ -1233,6 +1250,7 @@ mod tests {
         assert_eq!(l.tabs[0].custom_title.as_deref(), Some("mine"));
         assert!(l.tabs[0].pinned && l.tabs[0].icon_only);
         assert_eq!(l.tabs[0].icon_background.as_deref(), Some("#ffffff"));
+        assert_eq!(l.tabs[0].picture, Some(TabPicture::Blur));
         assert_eq!(l.tabs[0].group_id, st.tabs[0].group_id);
         assert_eq!(l.groups, st.groups);
         assert_eq!(l.sessions, st.sessions);
@@ -1356,6 +1374,7 @@ mod tests {
             url: "https://secret.example/private".into(),
             title: "private".into(),
             session_id: tsid.clone(),
+            picture: None,
         });
         let mut s = Store::memory().unwrap();
         s.save(&st).unwrap();
@@ -1517,6 +1536,7 @@ mod encryption_tests {
             url: "https://closed-url.example/".into(),
             title: "CLOSED-TITLE".into(),
             session_id: sid,
+            picture: None,
         }];
         st
     }
@@ -1611,7 +1631,7 @@ mod encryption_tests {
             s.save(&st).unwrap();
             // Back to the schema of an older release (user_version counts the migrations).
             let mut old = String::from(
-                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN icon_background; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space; ALTER TABLE sessions DROP COLUMN site;",
+                "DROP TABLE logins; ALTER TABLE tabs DROP COLUMN picture; ALTER TABLE recently_closed DROP COLUMN picture; ALTER TABLE tabs DROP COLUMN icon_background; ALTER TABLE tabs DROP COLUMN icon_only; ALTER TABLE sessions DROP COLUMN space; ALTER TABLE sessions DROP COLUMN site;",
             );
             if version == 7 {
                 old += "ALTER TABLE sessions DROP COLUMN dns_server; ALTER TABLE sessions DROP COLUMN home;";

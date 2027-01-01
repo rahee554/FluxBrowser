@@ -3,7 +3,7 @@
   import { ui } from "./ui.svelte";
   import { cutout, modal } from "./ipc.svelte";
   import { flipDone, flipOff, flipTo } from "./flip";
-  import { shotOf } from "./shots.svelte";
+  import { pictureOf, shotOf } from "./shots.svelte";
   import type { Tab } from "./types";
   import Icon from "./Icon.svelte";
 
@@ -34,7 +34,7 @@
           {@const mark = groupOf(app.s, t.group_id)?.color ?? null}
           <button role="option" aria-selected={i === f.at} tabindex={i === f.at ? 0 : -1} title={t.locked ? "Locked" : tabTitle(t)} onclick={() => { flipTo(i); flipDone(); }}>
             <span class="pic">
-              {#if pic}<img src={pic} alt="" draggable="false" />
+              {#if pic}<img class:soft={pictureOf(t) === "blur"} src={pic} alt="" draggable="false" />
               {:else if t.locked}<Icon name="lock" size={26} />
               {:else if siteIcon(t.favicon)}<img class="ico" src={t.favicon} alt="" onerror={iconFails} draggable="false" style={iconPlate(t)} />
               {:else}<Icon name="globe" size={26} />{/if}
@@ -59,6 +59,7 @@
   button:focus-visible:not([aria-selected="true"]) { box-shadow: none; }
   .pic { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; height: 104px; overflow: hidden; border-radius: var(--radius); background: var(--surface-2); color: var(--text-faint); }
   .pic img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .pic .soft { filter: blur(5px); transform: scale(1.12); }
   .pic .ico { width: 32px; height: 32px; }
   .ln { display: flex; min-width: 0; align-items: center; gap: 7px; font-size: 12.5px; padding: 0 2px; }
   .ln img { border-radius: 3px; flex: none; }

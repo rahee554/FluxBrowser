@@ -1530,13 +1530,22 @@ pub fn set_memory_low(view: &WebView, low: bool) {
 }
 
 /// ICoreWebView2_3::TrySuspend (needs a hidden view). Page state is kept. Any script Flux runs in the page ends the pause.
-pub fn try_suspend(view: &WebView) {
+/// `refused` runs when the engine did not pause it, which it may do for reasons of its own: the page goes on then.
+pub fn try_suspend(view: &WebView, refused: impl Fn() + Clone + 'static) {
     // SAFETY: Checked QueryInterface to ICoreWebView2_3 (`if let Ok`). `h` is an owned handler passed by
     // reference; COM keeps its own reference until the async completion. Runs on the UI thread.
     unsafe {
         if let Ok(w3) = view.webview().cast::<ICoreWebView2_3>() {
-            let h = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-            let _ = w3.TrySuspend(&h);
+            let no = refused.clone();
+            let h = TrySuspendCompletedHandler::create(Box::new(move |r, paused| {
+                if r.is_err() || !paused {
+                    no();
+                }
+                Ok(())
+            }));
+            if w3.TrySuspend(&h).is_err() {
+                refused();
+            }
         }
     }
 }

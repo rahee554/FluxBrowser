@@ -5,6 +5,7 @@ pub mod crx;
 pub mod keys;
 pub mod manifest;
 pub mod need;
+pub mod sites;
 pub mod worker;
 pub mod wv;
 
@@ -24,8 +25,8 @@ pub enum ExtEv {
     Progress(u32, i64, Option<i64>),
     /// That package is here (or failed): it leaves the downloads list.
     Fetched(u32, String),
-    /// A profile finished syncing: profile, installed (id, version), anything newly added.
-    Synced(String, Vec<(String, String)>, bool),
+    /// A profile finished syncing: profile, and what it has now.
+    Synced(String, wv::Synced),
     /// The profile could not be read; nothing is known about what it has.
     SyncFailed(String),
     /// Popup `.0` asked to close, or Esc was pressed.
@@ -97,6 +98,12 @@ pub struct Ext {
     pub isolated: need::Isolated,
     #[serde(default)]
     pub on_sessions: Vec<String>,
+    /// The only websites it works on; empty = all (`sites`).
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// With `sites`: the accounts where one of these is open, and when that was last so.
+    #[serde(skip)]
+    pub here: std::collections::HashMap<String, std::time::Instant>,
     /// profile -> version installed there (WebView2 keeps the extension inside the profile).
     #[serde(default)]
     pub applied: BTreeMap<String, String>,
@@ -152,6 +159,7 @@ pub struct ExtView {
     pub wakes: need::Wakes,
     /// Isolated sessions where it has not started yet.
     pub waiting: Vec<String>,
+    pub sites: Vec<String>,
     pub compat: Compat,
     pub reasons: Vec<String>,
     pub native_messaging: bool,
@@ -421,6 +429,8 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         pinned: true,
         off_sessions: vec![],
         isolated: need::Isolated::Needed,
+        sites: vec![],
+        here: Default::default(),
         on_sessions: vec![],
         applied: BTreeMap::new(),
         greeted: false,
@@ -515,6 +525,16 @@ pub fn keeps_data(old: &Ext, new: &Ext) -> bool {
     signed(new) || !signed(old)
 }
 
+impl Ext {
+    /// Its files changed. No version: every account gets it once more, over the one it has, and keeps what that has saved.
+    pub fn again(&mut self) {
+        self.greeted |= !self.applied.is_empty();
+        for v in self.applied.values_mut().filter(|v| *v != wv::AFRESH) {
+            v.clear();
+        }
+    }
+}
+
 /// An installed extension after the data folder moved, or a portable copy did, or Flux itself was updated. Before the engine starts. True = something changed.
 pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
     if e.source == "unpacked" || e.removed {
@@ -543,13 +563,15 @@ pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
         e.greeted |= !e.applied.is_empty();
         e.applied.retain(|_, v| v == wv::AFRESH);
     }
+    // Upkeep is for the manifest as it was installed; the websites the user chose are put back at the end.
+    let at = Path::new(&e.dir).join("manifest.json");
+    let was = std::fs::read(&at).ok();
+    if let Err(err) = sites::restore(e) {
+        tracing::warn!("manifest of {} not restored: {err}", e.name);
+    }
     let renewed = worker::refresh(Path::new(&e.dir), &e.page_key);
     if renewed {
-        // No version: every account gets it once more, over the one it has, and keeps what that has saved.
-        e.greeted |= !e.applied.is_empty();
-        for v in e.applied.values_mut().filter(|v| *v != wv::AFRESH) {
-            v.clear();
-        }
+        e.again();
     }
     // What Flux can do for it may be more than when it was installed.
     let mut judged = false;
@@ -562,7 +584,16 @@ pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
         e.rules = manifest::RULES;
         judged = true;
     }
-    moved || renewed || judged
+    if let Err(err) = sites::apply(e) {
+        tracing::warn!("{} not kept to its websites, so it is off: {err}", e.name);
+        e.enabled = false;
+        judged = true;
+    }
+    let other = std::fs::read(&at).ok() != was;
+    if other {
+        e.again();
+    }
+    moved || renewed || judged || other
 }
 
 fn plain_path(p: &Path) -> String {
@@ -616,8 +647,12 @@ pub fn prune_versions(data_root: &Path, e: &Ext) {
     };
     for d in rd.flatten() {
         let v = d.file_name().to_string_lossy().into_owned();
-        if v != e.version && !e.applied.values().any(|a| *a == v) {
-            let _ = std::fs::remove_dir_all(d.path());
+        let of = v.strip_suffix(sites::WHOLE).unwrap_or(&v);
+        if of != e.version && !e.applied.values().any(|a| *a == of) {
+            let _ = match d.path().is_dir() {
+                true => std::fs::remove_dir_all(d.path()),
+                false => std::fs::remove_file(d.path()),
+            };
         }
     }
 }

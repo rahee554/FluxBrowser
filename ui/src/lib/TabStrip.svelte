@@ -12,7 +12,7 @@
   import Icon from "./Icon.svelte";
   import Logo from "./Logo.svelte";
   import { isUrlDrag, dropUrl } from "./drop";
-  import { askShot, mem, shotOf } from "./shots.svelte";
+  import { askShot, mem, pictureOf, shotOf } from "./shots.svelte";
   import { withHint } from "./shortcuts";
   import { onColour } from "./theme";
   import { carry, faces, giveTabs, takesTabs, visitor } from "./profiles.svelte";
@@ -68,9 +68,12 @@
   $effect(() => { void items.length; queueMicrotask(fades); });
   const reveal = (e: FocusEvent) => (e.currentTarget as HTMLElement).scrollIntoView({ inline: "nearest", block: "nearest" });
 
+  // While Ctrl+Tab is held: the tab it will go to (flip.ts). One in a closed group is marked on the group.
+  const chosen = $derived(ui.flip ? app.s.tabs.find((t) => t.id === ui.flip!.ids[ui.flip!.at]) : undefined);
+  const inShut = (g: Group) => g.collapsed && chosen?.group_id === g.id && chosen.id !== app.s.active_tab_id;
   $effect(() => {
-    void app.s.active_tab_id;
-    queueMicrotask(() => { scroller?.querySelector('[aria-selected="true"]')?.scrollIntoView({ inline: "nearest", block: "nearest" }); fades(); });
+    void app.s.active_tab_id; void chosen?.id;
+    queueMicrotask(() => { (scroller?.querySelector(".flip") ?? scroller?.querySelector('[aria-selected="true"]'))?.scrollIntoView({ inline: "nearest", block: "nearest" }); fades(); });
   });
 
   // ---- selection / activation
@@ -378,7 +381,7 @@
     class:fl={fadeL} class:fr={fadeR}>
     {#each items as it, i (it.kind === "label" ? it.key : it.t.id)}
       {#if it.kind === "label"}
-        <button class="glabel" class:shut={it.g.collapsed} style="--gc:{it.g.color};--on:{onColour(it.g.color)}" style:transform={offset(i)} aria-expanded={!it.g.collapsed} aria-label="Group {it.g.name}, {it.count} tabs"
+        <button class="glabel" class:shut={it.g.collapsed} class:flip={inShut(it.g)} style="--gc:{it.g.color};--on:{onColour(it.g.color)}" style:transform={offset(i)} aria-expanded={!it.g.collapsed} aria-label="Group {it.g.name}, {it.count} tabs"
           onclick={() => send({ cmd: "update_group", id: it.g.id, collapsed: !it.g.collapsed })}
           oncontextmenu={(e) => labelMenu(e, it.g)}>
           <span class="chip">{#if mode !== "dots"}<span class="truncate">{it.g.name}</span>{/if}{#if it.g.collapsed}<span class="cnt">{it.count}</span>{/if}</span>
@@ -394,7 +397,7 @@
         {@const ring = !!iso && small && !mark && !isBusy(t) && t.state !== "crashed" && t.state !== "error" && !(t.favicon && !isChromePage(t.url)) && t.url !== "about:settings"}<!-- no room for the mark at the right -->
         <div
           in:grow out:grow
-          class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)}
+          class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)} class:flip={chosen?.id === t.id}
           class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:dropped={dropped === t.id && !held} class:url-target={urlTab === t.id}
           class:join={!!it.join} class:first={it.join === "first"} class:end={it.join === "end"} class:front={it.front}
           class:drop-before={drop?.id === t.id && !drop.after} class:drop-after={drop?.id === t.id && drop.after}
@@ -465,7 +468,7 @@
   {@const m = mem[t.id]}
   <div class="tip popup" style:left="{tip.x}px" style:top="{tip.y}px" role="tooltip" use:cutout={[tip.x, tip.y]}>
     {#key t.id}
-      {#if pic}<img class="pic" src={pic} alt="" />{/if}
+      {#if pic}<div class="pic"><img class:soft={pictureOf(t) === "blur"} src={pic} alt="" /></div>{/if}
       <div class="tx">
         <div class="tt">{tabTitle(t)}</div>
         {#if detail(t)}<div class="tm truncate">{detail(t)}</div>{/if}
@@ -515,6 +518,11 @@
   :global(:root[data-glass]) .tab.active:not(.selected) .in { background: light-dark(#ffffffe0, #ffffff1a); box-shadow: var(--edge), inset 0 0 0 1px light-dark(#ffffff80, #ffffff0f), 0 1px 3px light-dark(#0f101a24, #00000066); }
   .tab.selected .in { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
   .tab.active.selected .in { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+  /* Ctrl+Tab is held: letting go of it opens this tab. */
+  .tab.flip.flip .in { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+  .tab.flip .in::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: min(28px, 60%); height: 3px; margin-left: calc(min(28px, 60%) / -2); border-radius: 2px; background: var(--accent); }
+  .tab.flip .title { color: var(--text); }
+  .glabel.flip .chip { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
   /* The tabs of a split are one pill. All of them are visible, so all are lit; the one with the keyboard more. */
   .tab.join { padding-left: 0; padding-right: 0; }
   .tab.join.first { padding-left: 1px; } .tab.join.end { padding-right: 1px; }
@@ -602,7 +610,9 @@
   .tip { position: fixed; z-index: 60; width: 288px; overflow: hidden; pointer-events: none; }
   .tip > * { animation: card 180ms var(--ease-out); }
   @keyframes card { from { opacity: 0; transform: translateY(-4px); } }
-  .pic { display: block; width: 100%; height: 162px; object-fit: cover; object-position: top; border-radius: 0; border-bottom: 1px solid var(--border); }
+  .pic { height: 162px; overflow: hidden; border-bottom: 1px solid var(--border); }
+  .pic img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .pic .soft { filter: blur(8px); transform: scale(1.12); }
   .tx { display: grid; gap: 3px; padding: 10px 12px 11px; }
   .tt { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .tm { font-size: 12px; color: var(--text-muted); }

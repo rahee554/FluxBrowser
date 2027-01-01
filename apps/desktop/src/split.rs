@@ -347,6 +347,20 @@ impl Split {
         self.tabs().len() >= 2
     }
 
+    /// The same tile with another tab.
+    pub fn rename(&mut self, tab: &str, new: &str) {
+        fn walk(n: &mut Node, tab: &str, new: &str) {
+            match n {
+                Node::Tile { tab: t } if t == tab => *t = new.into(),
+                Node::Tile { .. } => {}
+                Node::Parts { parts, .. } => {
+                    parts.iter_mut().for_each(|p| walk(&mut p.node, tab, new))
+                }
+            }
+        }
+        walk(&mut self.root, tab, new);
+    }
+
     /// A tile to another side of another one.
     pub fn shift(&mut self, tab: &str, at: &str, side: Side) -> bool {
         if tab == at || !self.has(tab) || !self.has(at) {

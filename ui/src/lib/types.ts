@@ -6,10 +6,12 @@ export interface Emulation { name: string; width: number; height: number; device
 export interface EmuReq { preset?: string; width?: number; height?: number; device_scale_factor?: number;
   mobile?: boolean; user_agent?: string | null; rotate?: boolean }
 export type CookieFormat = "netscape" | "json";
+/** What the small picture of a tab shows. */
+export type TabPicture = "show" | "blur" | "hide";
 export interface Tab {
   id: string; workspace_id: string; group_id: string | null; session_id: string;
   url: string; title: string; custom_title: string | null; favicon: string | null;
-  state: TabState; pinned: boolean; /** Drawn as its icon alone, where it stands. */ icon_only?: boolean; /** "#rrggbb" behind its icon. */ icon_background?: string | null; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
+  state: TabState; pinned: boolean; /** Drawn as its icon alone, where it stands. */ icon_only?: boolean; /** "#rrggbb" behind its icon. */ icon_background?: string | null; /** Chosen for this tab; null = the default (shots.svelte.ts pictureOf). */ picture?: TabPicture | null; can_go_back: boolean; can_go_forward: boolean; last_active_at: number;
   zoom?: number | null;
   /** The request interceptor is on: how many requests wait. */ net_held?: number | null;
   /** User agent set for this tab alone. */ user_agent?: string | null;
@@ -83,8 +85,9 @@ export type PinnedTool = "isolated_tab" | "devtools" | "api" | "agents" | "ask" 
 export interface InterfaceSettings {
   corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy"; tab_width: number;
   motion: "full" | "always" | "less"; tab_preview: boolean;
+  /** Pictures of private tabs without a choice of their own. */ private_picture: TabPicture;
   /** Where messages appear on the page, and for how long. */ toast_place: "top_left" | "top" | "top_right" | "bottom_left" | "bottom" | "bottom_right"; toast_stay: "short" | "normal" | "long";
-  /** Ctrl+Tab: pictures of the tabs, last used first or as in the strip; off = the next tab at once. */ tab_switch: "recent" | "order" | "off";
+  /** Ctrl+Tab: pictures of the tabs, as in the strip or last used first; off = the next tab at once. */ tab_switch: "recent" | "order" | "off";
   /** Of the main tabs; the other profiles have theirs. */ main_color: string; main_avatar: string | null; main_icon?: IconRule | null; hidden: BarButton[];
   /** Developer tools with a button of their own in the main bar. */ pinned: PinnedTool[];
 }
@@ -161,6 +164,7 @@ export interface ExtInfo {
   icon: string | null; has_popup: boolean; has_click?: boolean; has_options: boolean; enabled: boolean; pinned: boolean; off_sessions: string[];
   /** When it runs in isolated sessions, what starts it there by itself, and those where it has not started yet. */
   isolated: ExtIsolated; wakes: "everywhere" | "logins" | "sites" | "click"; waiting: string[];
+  /** The only websites it works on, and runs for; none = all. */ sites: string[];
   compat: ExtCompat; reasons: string[]; native_messaging: boolean;
 }
 /** Permission review before an install/update completes. */
@@ -217,7 +221,7 @@ export interface State {
   sessions: Session[]; active_tab_id: string | null;
   /** Tabs shown side by side. */
   splits?: Split[];
-  recently_closed: { url: string; title: string; session_id: string }[];
+  recently_closed: { url: string; title: string; session_id: string; picture?: TabPicture }[];
   settings: Settings;
   update?: UpdateView | null;
   glass_on?: boolean; // the look is on and Windows draws it
@@ -281,6 +285,9 @@ export type Cmd =
   | { cmd: "pin_tabs"; ids: string[]; pinned: boolean }
   | { cmd: "icon_tabs"; ids: string[]; icon_only: boolean }
   | { cmd: "tab_icon_background"; ids: string[]; color: string | null }
+  /** The same page in another session; each tab becomes a new one in its place. */
+  | { cmd: "tab_convert"; ids: string[]; mode: "main" | "temporary" | "isolated" | "existing"; session_id?: string }
+  | { cmd: "tab_picture"; ids: string[]; show: TabPicture | null }
   | { cmd: "rename_tab"; id: string; title: string | null }
   | { cmd: "assign_group"; ids: string[]; group_id: string | null }
   | { cmd: "create_group"; name: string; color: string; tab_ids?: string[] }
@@ -331,6 +338,7 @@ export type Cmd =
   | { cmd: "ext_set_enabled"; id: string; enabled: boolean }
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean }
   | { cmd: "ext_set_isolated"; id: string; mode: ExtIsolated }
+  | { cmd: "ext_set_sites"; id: string; sites: string[] }
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }

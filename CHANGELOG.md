@@ -5,6 +5,31 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
+Private tabs keep their pictures to themselves, a tab can change its session, and an extension can be kept to a few websites.
+
+### New
+- Pictures of private tabs are hidden in Ctrl+Tab, on the card that shows when you point at a tab, and in lists. The secret profile
+  counts as private. Choose hide, blur or show in Settings, Appearance, "Pictures of private tabs". For one tab: right-click it,
+  "Picture in previews". That works for normal tabs too, and is kept when you close and reopen the tab.
+- "Convert tab to" in the tab menu makes a tab normal, private or isolated, or moves it to another isolated session or profile. The
+  page loads again there and takes no sign-in along. The tab keeps its name, and within the same list of tabs also its place, group and split. Tabs of the secret profile stay in
+  it: use "Bring to the main tabs" to see them there.
+- Keep an extension to certain websites: right-click it, "Works on", or open Settings, Extensions, "Where it works". It runs only while
+  one of these websites is open, stops two minutes after the last one is closed, and gives its memory back. Its settings and data stay.
+- Choose for every extension which profiles and sessions it works in, also without isolated tabs.
+- While you hold Ctrl+Tab, a small mark on the tab strip shows which tab is chosen.
+
+### Changed
+- Ctrl+Tab goes through your tabs in the order of the tab strip: the next tab to the right each time. This also applies after an update
+  from an older version. For the earlier order, choose "Last used first" in Settings, Appearance, "Ctrl+Tab".
+- The pictures for Ctrl+Tab are no longer written to a temporary file on their way.
+
+### Fixed
+- A tab that the engine did not pause was shown as paused, and went on running. Flux notices it now and tries again after 30 seconds.
+- A tab that an AI agent had used went on running at full speed while it was shown as paused.
+
 ## [0.3.0] - 2026-12-31
 
 Pages side by side, message dots for every profile, less memory for tabs you do not use, and Back at once.
@@ -13,7 +38,7 @@ Pages side by side, message dots for every profile, less memory for tabs you do 
 - Split view: up to six pages side by side. Drag a tab onto the side of a page to put it beside it, or onto its middle to show it in
   that place. Twelve ready layouts are behind a button in the toolbar. "Show side by side" is in the tab menu, "Open link in split view"
   in the menu of a link. Alt+Shift+N shows two tabs side by side, and ends it again. Alt+Shift+Left and Right move between the pages. The split comes back after a restart.
-  Private tabs and tabs of the secret profile are never put in a split with other tabs. Pin, group and move work on the whole split.
+  Tabs of the secret profile are never put in a split with other tabs, and a private tab is gone from its split after a restart. Pin, group and move work on the whole split.
   Cutting out part of a page is not in this version.
 - Clear one site: "Clear this site…" in the address bar clears the history, the stored data and the permissions of one website, in one
   session only. Your other sessions keep their sign-ins.

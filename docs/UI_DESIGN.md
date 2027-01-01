@@ -165,7 +165,7 @@ This file describes the design, not the status of each item.
 | Ctrl+G | Groups the chosen tabs at once ("Group N"); again on the same tabs ungroups. Ctrl+Shift+G asks for a name. | `actions.ts` `groupNow` |
 | Hover card | Picture, title, site, unusual states, memory. Opens after 450 ms (40 ms from tab to tab). Can be switched off. | `TabStrip.svelte` |
 | Tab drag | Neighbours slide; the tab glides into place; Esc cancels. Pinned tabs stay among pinned. | `TabStrip.svelte` |
-| Tab switcher (Ctrl+Tab held) | Pictures of the tabs in a row, last used first or in strip order (`tab_switch`). Ctrl+Shift+Tab goes back. Picking a tab ends it | `TabFlip.svelte`, `flip.ts` |
+| Tab switcher (Ctrl+Tab held) | Pictures of the tabs in strip order or last used first (`tab_switch`). The chosen one has an accent tint and a short accent bar on the tab strip, which scrolls to it; in a closed group the group label has a ring. Ctrl+Shift+Tab goes back. Picking a tab ends it | `TabFlip.svelte`, `TabStrip.svelte`, `flip.ts` |
 | Logo | A globe whose bands make an F, with a cursor (from 26 px up); `word` adds "FLUX Browser". It builds itself when a tab is new. Brand sheet: `assets/brand/brand.html`. | `Logo.svelte` |
 | Address bar | Zoom icon when zoomed; `view-source:` stays visible. | `AddressBar.svelte` |
 | Sidebar | One list of tabs in their groups, sessions below. Row actions in the three-dot or right-click menu. New isolated sessions are "Session N", each with a colour. | `Sidebar.svelte`, `browser.rs` `add_numbered_session` |

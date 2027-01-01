@@ -55,6 +55,7 @@ section 5 are carried here with their old numbers.
 | [OD-045](OD-045-stay-active-behind-the-lock.md) | "Stay active" tabs of the secret profile while it is locked | Keep them loaded, and say what it costs | - | Answered by the owner 2026-12-31 (chat), built with OD-047 |
 | [OD-046](OD-046-links-of-isolated-tabs.md) | Links of an isolated tab stay in its session and stand in a group; the menu can open them in Main | Group named after the session | R32-7 | Requested by the owner 2026-12-31 (chat) |
 | [OD-047](OD-047-memory-on-demand.md) | Use memory only for what is needed: unload old tabs, extensions on demand in isolated tabs, the debugging port for one run, the secret profile at rest | Six ideas and "off means off" | R33-* | Requested by the owner 2026-12-31 (chat) |
+| [OD-048](OD-048-private-pictures-convert-extension-sites.md) | Pictures of private tabs, converting a tab to another session, extensions for certain websites | Hidden by default; the page loads again in its new session; an extension runs only while its website is open | R33-17..19 | Requested by the owner 2026-12-31 (chat) |
 
 ## Doc conflicts (fix the lower-authority doc)
 

@@ -82,14 +82,18 @@ pub struct ExtState {
     /// Packages being downloaded, so a second click does not start another.
     fetching: HashSet<String>,
     pub(super) synced: HashSet<String>,
+    /// Ids the user was told about: the engine refused their limited copy.
+    told: HashSet<String>,
     busy: HashSet<String>,
     /// Account and extension: installed again while the account was being synced, so what that sync reports is old.
     redo: HashSet<(String, String)>,
     dirty: HashSet<String>,
     /// Tabs whose page may have loaded before a newly added extension: safe to load again.
     fresh: HashSet<String>,
-    /// Started because a page needs them: account, tab and names. The page loads again when they are there.
+    /// To be started because a page needs them: account, tab and ids. The page loads again when they are there.
     woke: Vec<(String, String, Vec<String>)>,
+    /// What the syncs of an account have started since such pages were last told.
+    started: HashMap<String, HashSet<String>>,
     popup: Option<Popup>,
     /// Windows of their own, and those that the event loop still has to build.
     pub(super) windows: Vec<super::extwin::ExtWin>,
@@ -112,6 +116,25 @@ pub struct ExtState {
     pub(super) pressed: Option<(String, std::time::Instant)>,
     pub(super) panel_shut: HashMap<String, std::time::Instant>,
     next_check: i64,
+}
+
+/// The page of `tab` loads again when these are there: once, however many it waits for.
+fn wait_for(
+    woke: &mut Vec<(String, String, Vec<String>)>,
+    profile: &str,
+    tab: &str,
+    ids: Vec<String>,
+) {
+    match woke.iter_mut().find(|w| w.0 == profile && w.1 == tab) {
+        Some(w) => {
+            for id in ids {
+                if !w.2.contains(&id) {
+                    w.2.push(id);
+                }
+            }
+        }
+        None => woke.push((profile.into(), tab.into(), ids)),
+    }
 }
 
 impl ExtState {
@@ -144,6 +167,8 @@ impl ExtState {
             dirty: HashSet::new(),
             fresh: HashSet::new(),
             woke: Vec::new(),
+            told: HashSet::new(),
+            started: HashMap::new(),
             popup: None,
             windows: Vec::new(),
             wanted: Vec::new(),
@@ -240,6 +265,7 @@ impl App {
                     let it = self.b.sessions.iter().filter(of);
                     it.map(|s| s.id.clone()).collect()
                 },
+                sites: e.sites.clone(),
                 compat: e.compat,
                 reasons: e.reasons.clone(),
                 native_messaging: e.native_messaging,
@@ -300,7 +326,7 @@ impl App {
         };
         // The engine runs no extension in a private profile, so none is put there.
         if self.ext_session_of(profile).is_some_and(|s| s.temporary) {
-            return self.ext_synced(profile.to_string(), vec![], false);
+            return self.ext_synced(profile.to_string(), Default::default());
         }
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let sid = self.b.account(&sid.unwrap_or_default());
@@ -330,6 +356,7 @@ impl App {
                 dir: e.dir.clone().into(),
                 version: e.version.clone(),
                 enabled: runs(e),
+                limited: !e.sites.is_empty(),
             })
             .collect();
         let applied = self
@@ -341,7 +368,7 @@ impl App {
         let (px, p) = (self.proxy.clone(), profile.to_string());
         let r = wv::sync_profile(view, wants, applied, move |s| {
             let _ = px.send_event(Ev::Ext(match s {
-                Some(s) => ExtEv::Synced(p, s.installed, s.added),
+                Some(s) => ExtEv::Synced(p, s),
                 None => ExtEv::SyncFailed(p),
             }));
         });
@@ -393,6 +420,7 @@ impl App {
 
     /// New page views: make sure their profile has the extensions; close a popup of another account.
     pub(super) fn ext_views_created(&mut self, created: &[(String, String)]) {
+        self.ext_sites();
         let mut seen = HashSet::new();
         for (id, _) in created {
             if let Some(p) = self.b.profile_of(id)
@@ -431,7 +459,28 @@ impl App {
             .take_if(|s| Some(&s.profile) != active.as_ref());
     }
 
-    fn ext_synced(&mut self, profile: String, installed: Vec<(String, String)>, added: bool) {
+    fn ext_synced(&mut self, profile: String, now: wv::Synced) {
+        let wv::Synced {
+            installed,
+            added,
+            started,
+            refused,
+        } = now;
+        let fine = |id: &String| installed.iter().any(|(i, v)| i == id && !v.is_empty());
+        self.xt.told.retain(|id| !fine(id));
+        let limited = |e: &&Ext| !e.sites.is_empty() && refused.contains(&e.id);
+        for e in self.xt.list.iter().filter(limited) {
+            if !self.xt.told.insert(e.id.clone()) {
+                continue;
+            }
+            let say = format!(
+                "{} could not be kept to its websites, so it is off here",
+                e.name
+            );
+            self.toast("error", &say);
+        }
+        let all = self.xt.started.entry(profile.clone()).or_default();
+        all.extend(started);
         tracing::info!("ext synced {profile}: {installed:?} added={added}");
         self.xt.busy.remove(&profile);
         self.xt.synced.insert(profile.clone());
@@ -470,6 +519,7 @@ impl App {
             .collect();
         // With another sync queued, keep the candidates for it unless they are used now.
         let used = added || !self.xt.dirty.contains(&profile);
+        let mut again: HashSet<String> = HashSet::new();
         if added {
             // load_url, not reload: a navigation still in flight (or not started yet) must not be cancelled.
             // Other tabs are left alone: loading them again would lose typed input and page state.
@@ -477,7 +527,10 @@ impl App {
                 if let Some(v) = self.views.get(&t) {
                     let _ = v.load_url(&url);
                 }
+                again.insert(t);
             }
+            // Also when another round follows: these have it now.
+            (self.xt.woke).retain(|w| w.0 != profile || !again.contains(&w.1));
         }
         if used {
             for (t, _) in &tabs {
@@ -489,9 +542,20 @@ impl App {
         }
         // With another round under way, it is that one that brings what these pages wait for.
         let ready = !self.xt.busy.contains(&profile);
+        let started = match ready {
+            true => self.xt.started.remove(&profile).unwrap_or_default(),
+            false => HashSet::new(),
+        };
         for i in (0..self.xt.woke.len()).rev() {
             if ready && self.xt.woke[i].0 == profile {
-                let (_, tab, names) = self.xt.woke.remove(i);
+                let (_, tab, ids) = self.xt.woke.remove(i);
+                let list = self.xt.list.iter();
+                // What was there all along has seen the page come up.
+                let new = list.filter(|e| ids.contains(&e.id) && started.contains(&e.id));
+                let names: Vec<String> = new.map(|e| e.name.clone()).collect();
+                if names.is_empty() {
+                    continue;
+                }
                 let px = self.proxy.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(SCRIPTS_IN);
@@ -506,6 +570,123 @@ impl App {
         {
             self.ext_open_popup(&l.id, l.right, l.top, l.focus);
         }
+    }
+
+    /// Extensions for certain websites: start them in an account where one of these is open now, and rest them where none
+    /// has been for a while (`ext::sites`).
+    pub(super) fn ext_sites(&mut self) {
+        let limited = |e: &&mut Ext| !e.sites.is_empty() && e.enabled && !e.removed;
+        if !self.xt.list.iter_mut().any(|e| limited(&e)) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let open: Vec<(String, String, String, String)> = self
+            .b
+            .tabs
+            .iter()
+            .filter(|t| self.views.get(&t.id).is_some())
+            .filter_map(|t| {
+                let s = self.b.session(&t.session_id).filter(|s| !s.temporary)?;
+                let sid = self.b.account(&s.id);
+                Some((sid, s.profile.clone(), t.id.clone(), t.url.clone()))
+            })
+            .collect();
+        // Its popup, its windows and its side panels are in use as well.
+        let popup = self.xt.popup.iter().map(|p| (&p.ext_id, &p.session_id));
+        let windows = self.xt.windows.iter().map(|w| (&w.ext_id, &w.session));
+        let panels = self.views.panels.iter().map(|p| (&p.ext_id, &p.session));
+        let used = popup.chain(windows).chain(panels);
+        let used: Vec<(String, String)> =
+            used.map(|(e, s)| (e.clone(), self.b.account(s))).collect();
+        // One account can have more than one profile: tabs with a DNS server of their own.
+        let mut changed: HashSet<String> = HashSet::new();
+        for e in self.xt.list.iter_mut().filter(limited) {
+            let mut started: HashSet<&str> = HashSet::new();
+            for (sid, profile, tab, url) in &open {
+                if !e.meant_for(url) || e.off_sessions.contains(sid) {
+                    continue;
+                }
+                if e.here.insert(sid.clone(), now).is_none() {
+                    started.insert(sid);
+                }
+                if started.contains(sid.as_str()) && e.runs_in(sid, self.b.isolated(sid)) {
+                    // Its page came up without it.
+                    wait_for(&mut self.xt.woke, profile, tab, vec![e.id.clone()]);
+                }
+            }
+            for (_, sid) in used.iter().filter(|(id, _)| *id == e.id) {
+                if let Some(at) = e.here.get_mut(sid) {
+                    *at = now;
+                }
+            }
+            let mut other: HashSet<String> = started.into_iter().map(String::from).collect();
+            e.here.retain(|sid, at| {
+                let stays = now.duration_since(*at) <= ext::sites::LINGER;
+                if !stays {
+                    other.insert(sid.clone());
+                }
+                stays
+            });
+            let own = self.b.sessions.iter();
+            let own = own.filter(|s| other.contains(&self.b.account(&s.id)));
+            changed.extend(own.map(|s| s.profile.clone()));
+        }
+        for p in changed {
+            tracing::info!("extensions for certain websites: started or rested in {p}");
+            self.xt.synced.remove(&p);
+            self.ext_sync_profile(&p);
+        }
+    }
+
+    fn ext_set_sites(&mut self, id: &str, typed: &[String]) {
+        // Pages that have it already are not loaded again for it: the accounts it runs in now.
+        let runs = |s: &&Session| {
+            let sid = self.b.account(&s.id);
+            let e = self.xt.list.iter().find(|e| e.id == id);
+            !s.temporary && e.is_some_and(|e| e.runs_in(&sid, self.b.isolated(&s.id)))
+        };
+        let ran = self.b.sessions.iter().filter(runs);
+        let ran: Vec<String> = ran.map(|s| self.b.account(&s.id)).collect();
+        let open = |sid: &String, e: &Ext| {
+            self.b.tabs.iter().any(|t| {
+                self.b.account(&t.session_id) == *sid
+                    && self.views.get(&t.id).is_some()
+                    && e.meant_for(&t.url)
+            })
+        };
+        let r = ext::sites::list(typed).and_then(|sites| {
+            let e = self.xt.list.iter_mut().find(|e| e.id == id && !e.removed);
+            let e = e.ok_or("Unknown extension")?;
+            let was = std::mem::replace(&mut e.sites, sites);
+            match ext::sites::apply(e) {
+                Ok(true) => {
+                    for p in &self.xt.busy {
+                        // The former one may be going in there right now.
+                        e.applied.entry(p.clone()).or_default();
+                        self.xt.redo.insert((p.clone(), e.id.clone()));
+                    }
+                    e.again();
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    e.sites = was;
+                    return Err(format!("Could not change {}: {err}", e.name));
+                }
+            }
+            let now = std::time::Instant::now();
+            e.here = ran
+                .into_iter()
+                .filter(|sid| open(sid, e))
+                .map(|sid| (sid, now))
+                .collect();
+            Ok(())
+        });
+        if let Err(e) = r {
+            return self.toast("error", &e);
+        }
+        self.ext_save();
+        self.ext_sites();
+        self.ext_resync();
     }
 
     /// Extensions that wait in the isolated session of this tab (`ext::need`).
@@ -553,21 +734,21 @@ impl App {
         let (Some(sid), Some(profile)) = (sid, self.b.profile_of(tab)) else {
             return;
         };
-        let mut names = vec![];
+        let mut woken = vec![];
         for e in self.xt.list.iter_mut().filter(|e| ids.contains(&e.id)) {
             e.on_sessions.push(sid.clone());
-            names.push(e.name.clone());
+            woken.push(e.id.clone());
         }
-        if names.is_empty() {
+        if woken.is_empty() {
             return;
         }
         tracing::info!(
             "{} extension(s) started in an isolated session",
-            names.len()
+            woken.len()
         );
         self.ext_save();
         self.xt.synced.remove(&profile);
-        self.xt.woke.push((profile.clone(), tab.into(), names));
+        wait_for(&mut self.xt.woke, &profile, tab, woken);
         self.ext_sync_profile(&profile);
         self.touch();
     }
@@ -590,7 +771,9 @@ impl App {
         }
         let (who, typed) = (
             names.join(" and "),
-            said.contains("typed") || platform::by_form(tab),
+            said.contains("typed")
+                || platform::by_form(tab)
+                || (self.b.tab(tab)).is_some_and(|t| ext::sites::once(&t.url)),
         );
         let is = if names.len() > 1 { "are" } else { "is" };
         if typed {
@@ -600,6 +783,11 @@ impl App {
         }
         tracing::debug!("page loaded again for an extension");
         self.nav(tab, "reload");
+        // It comes and goes with its websites: no news.
+        let limited = |e: &Ext| names.contains(&e.name) && !e.sites.is_empty();
+        if self.xt.list.iter().any(limited) {
+            return;
+        }
         self.toast("info", &format!("{who} {is} on in this session now."));
     }
 
@@ -673,6 +861,7 @@ impl App {
                 if let Some(parent) = std::path::Path::new(&e.dir).parent() {
                     std::fs::create_dir_all(parent)?;
                 }
+                ext::sites::forget(std::path::Path::new(&e.dir))?;
                 let _ = std::fs::remove_dir_all(&e.dir);
                 std::fs::rename(st, &e.dir)
             })();
@@ -682,9 +871,15 @@ impl App {
                 return;
             }
         }
+        let mut failed = None;
         match self.xt.list.iter_mut().find(|x| x.id == e.id) {
             Some(old) => {
                 e.keep_choices(old);
+                if let Err(err) = ext::sites::apply(&e) {
+                    tracing::warn!("extension not limited to its websites: {err}");
+                    e.enabled = false;
+                    failed = Some(e.name.clone());
+                }
                 // Same version (re-install over the same folder): force profiles to reload it.
                 let keeps = !old.removed && ext::keeps_data(old, &e);
                 e.applied = old
@@ -712,7 +907,13 @@ impl App {
             None => self.xt.list.push(e.clone()),
         }
         let done = if user { "Added" } else { "Updated" };
-        self.toast("info", &format!("{done} {}", e.name));
+        match failed {
+            Some(n) => self.toast(
+                "error",
+                &format!("{n} could not be kept to its websites, so it is switched off"),
+            ),
+            None => self.toast("info", &format!("{done} {}", e.name)),
+        }
         self.ext_save();
         self.ext_resync();
     }
@@ -821,6 +1022,7 @@ impl App {
 
     /// Daily Web Store update check for store-installed extensions (from `tick`).
     pub(super) fn ext_tick(&mut self) {
+        self.ext_sites();
         let now = now_ms();
         if self.xt.next_check == 0 {
             // First tick after start: check what is overdue, then again in a day.
@@ -985,7 +1187,12 @@ impl App {
         (right, top): (f64, f64),
         focus: bool,
     ) {
-        self.ext_wake_front(id);
+        // A click on a page it is not meant for starts nothing, and is answered below.
+        let front = self.b.active_tab_id.as_deref().and_then(|t| self.b.tab(t));
+        let list = &self.xt.list;
+        if front.is_some_and(|t| list.iter().any(|e| e.id == id && e.meant_for(&t.url))) {
+            self.ext_wake_front(id);
+        }
         let on = |e: &&Ext| e.id == id && e.enabled && !e.removed;
         let Some(e) = self.xt.list.iter().find(on) else {
             return;
@@ -1003,6 +1210,12 @@ impl App {
             );
             return;
         };
+        let front = self.b.active_tab_id.as_deref().and_then(|t| self.b.tab(t));
+        if !front.is_some_and(|t| e.meant_for(&t.url)) && !e.sites.is_empty() {
+            let say = format!("{} is set to work only on {}", e.name, e.sites.join(", "));
+            self.toast("info", &say);
+            return;
+        }
         if e.off_sessions.contains(&self.b.account(&sid)) {
             self.toast("info", "This extension is switched off for this account");
             return;
@@ -1201,7 +1414,7 @@ impl App {
                 crate::downloads::ext_end(n);
                 self.send_downloads();
             }
-            ExtEv::Synced(p, installed, added) => self.ext_synced(p, installed, added),
+            ExtEv::Synced(p, s) => self.ext_synced(p, s),
             ExtEv::SyncFailed(p) => {
                 self.xt.busy.remove(&p);
                 // Retry only if a change was queued meanwhile; else the next new view syncs it.
@@ -1210,6 +1423,7 @@ impl App {
                 } else {
                     self.ext_later_failed(&p);
                     self.xt.woke.retain(|w| w.0 != p);
+                    self.xt.started.remove(&p);
                     // Their pages have been used without it by the time a later sync works.
                     let b = &self.b;
                     self.xt
@@ -1294,7 +1508,15 @@ impl App {
             }
             ExtEv::WindowClose(n) => self.ext_window_close(n),
             ExtEv::Command(id, name, own) => self.ext_command(&id, &name, own),
-            ExtEv::Started(tab, names) => self.ext_ask_page(&tab, Some(names)),
+            ExtEv::Started(tab, names) => {
+                let url = self.b.tab(&tab).map(|t| t.url.clone());
+                let own = url.filter(|u| u.starts_with("chrome-extension:"));
+                match own.zip(self.views.get(&tab)) {
+                    // Its own page: the engine showed an error, as if there were no such extension.
+                    Some((url, v)) => drop(v.load_url(&url)),
+                    None => self.ext_ask_page(&tab, Some(names)),
+                }
+            }
             ExtEv::Page(tab, started, said) => self.ext_page_said(&tab, started, &said),
             ExtEv::PanelLate(id) => {
                 let front = self.b.active_tab_id.as_deref();
@@ -1438,8 +1660,22 @@ impl App {
             }
             Cmd::ExtSetEnabled { id, enabled } => {
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
-                    e.enabled = *enabled;
+                    // It may be off because this failed once.
+                    let kept = match enabled {
+                        true => ext::sites::apply(e),
+                        false => Ok(false),
+                    };
+                    if let Ok(true) = kept {
+                        e.again();
+                    }
+                    e.enabled = *enabled && kept.is_ok();
+                    let failed = kept.err().map(|err| (e.name.clone(), err));
+                    if let Some((name, err)) = failed {
+                        let say = format!("{name} could not be kept to its websites: {err}");
+                        self.toast("error", &say);
+                    }
                     self.ext_save();
+                    self.ext_sites();
                     self.ext_resync();
                 }
             }
@@ -1472,6 +1708,7 @@ impl App {
                     self.ext_resync();
                 }
             }
+            Cmd::ExtSetSites { id, sites } => self.ext_set_sites(id, sites),
             Cmd::ExtPin { id, pinned } => {
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
                     e.pinned = *pinned;
@@ -1529,6 +1766,22 @@ fn hidden_rect(size: (f64, f64)) -> wry::Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_waits_once_for_all_its_extensions() {
+        let mut woke = vec![];
+        for (p, t, id) in [
+            ("p", "t", "a"),
+            ("p", "t", "b"),
+            ("p", "t", "a"),
+            ("p", "u", "a"),
+            ("q", "t", "a"),
+        ] {
+            wait_for(&mut woke, p, t, vec![id.to_string()]);
+        }
+        let ids: Vec<_> = woke.iter().map(|w| w.2.join(",")).collect();
+        assert_eq!(ids, ["a,b", "a", "a"]);
+    }
 
     #[test]
     fn only_newer_store_versions_update_silently() {

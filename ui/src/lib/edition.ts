@@ -33,7 +33,7 @@ export const FEATURES: { key: keyof DeveloperSettings; label: string; note: stri
 ];
 
 /** How the window looks (Settings > Appearance). */
-export const look = (): InterfaceSettings => ({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, toast_place: "top_right", toast_stay: "normal", tab_switch: "recent", main_color: "#4f7fe0", main_avatar: null, hidden: [], pinned: [], ...app.s.settings.interface });
+export const look = (): InterfaceSettings => ({ corners: "soft", density: "normal", tab_width: 240, motion: "full", tab_preview: true, private_picture: "hide", toast_place: "top_right", toast_stay: "normal", tab_switch: "order", main_color: "#4f7fe0", main_avatar: null, hidden: [], pinned: [], ...app.s.settings.interface });
 /** Windows is set to show no animations (Settings of Windows > Accessibility > Visual effects). */
 export const windowsCalm = new MediaQuery("prefers-reduced-motion: reduce", false);
 /** No animations now: switched off here, or in Windows unless Flux is told to show them all the same. */

@@ -91,6 +91,9 @@ pub struct Tab {
     /// Device emulation (None = off). Persisted; re-applied whenever the tab's view is created.
     #[serde(default)]
     pub emulation: Option<Emulation>,
+    /// What its picture shows; None = the default (`Browser::picture_of`).
+    #[serde(default)]
+    pub picture: Option<TabPicture>,
     /// Exempt from the memory saver.
     #[serde(default)]
     pub keep_awake: bool,
@@ -115,6 +118,17 @@ pub struct Tab {
     #[serde(default, skip_deserializing)]
     pub locked: bool,
     pub last_active_at: i64,
+}
+
+/// The small picture of a tab: Ctrl+Tab, the hover card, lists.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TabPicture {
+    Show,
+    /// Only a tiny one is kept, so nothing in it can be read.
+    Blur,
+    /// None is made.
+    Hide,
 }
 
 /// Resolved device emulation of one tab (see `net::resolve_emulation`). The page view keeps its size;
@@ -959,11 +973,13 @@ pub struct InterfaceSettings {
     pub motion: String,
     /// Picture card when the pointer rests on a tab.
     pub tab_preview: bool,
+    /// Pictures of private tabs and of the secret profile, unless a tab has a choice of its own.
+    pub private_picture: TabPicture,
     /// Where messages appear on the page: "top_right", "top", "bottom_left" and so on.
     pub toast_place: String,
     /// "short", "normal" or "long".
     pub toast_stay: String,
-    /// Ctrl+Tab shows the tabs as pictures: "recent" (last used first) or "order" (as in the strip). "off": next tab.
+    /// Ctrl+Tab shows the tabs as pictures: "order" (as in the strip) or "recent" (last used first). "off": next tab.
     pub tab_switch: String,
     /// Colour (`#rrggbb`) and picture (one of `AVATARS`) of the main tabs; the other profiles have theirs.
     pub main_color: String,
@@ -973,6 +989,9 @@ pub struct InterfaceSettings {
     pub hidden: Vec<String>,
     /// Some of `PINNABLE`, in the order in which they stand.
     pub pinned: Vec<String>,
+    /// 1: made or looked at since Ctrl+Tab goes in the order of the strip (0.3.1).
+    #[serde(default)]
+    pub v: u8,
 }
 
 impl Default for InterfaceSettings {
@@ -983,14 +1002,16 @@ impl Default for InterfaceSettings {
             tab_width: 240,
             motion: "full".into(),
             tab_preview: true,
+            private_picture: TabPicture::Hide,
             toast_place: "top_right".into(),
             toast_stay: "normal".into(),
-            tab_switch: "recent".into(),
+            tab_switch: "order".into(),
             main_color: MAIN_COLOR.into(),
             main_avatar: None,
             main_icon: None,
             hidden: vec![],
             pinned: vec![],
+            v: 1,
         }
     }
 }
@@ -1003,6 +1024,7 @@ pub struct InterfacePatch {
     pub tab_width: Option<u32>,
     pub motion: Option<String>,
     pub tab_preview: Option<bool>,
+    pub private_picture: Option<TabPicture>,
     pub toast_place: Option<String>,
     pub toast_stay: Option<String>,
     pub tab_switch: Option<String>,
@@ -1014,6 +1036,14 @@ pub struct InterfacePatch {
 }
 
 impl InterfaceSettings {
+    /// Until 0.3.0 "recent" was the default, and is stored also for who never chose it: it becomes "order" once.
+    pub fn migrate(&mut self) {
+        if self.v == 0 && self.tab_switch == "recent" {
+            self.tab_switch = "order".into();
+        }
+        self.v = 1;
+    }
+
     fn apply(&mut self, p: InterfacePatch) -> Result<(), String> {
         let mut n = self.clone();
         for (to, v, ok) in [
@@ -1076,6 +1106,7 @@ impl InterfaceSettings {
         }
         n.tab_width = p.tab_width.unwrap_or(n.tab_width).clamp(120, 360);
         n.tab_preview = p.tab_preview.unwrap_or(n.tab_preview);
+        n.private_picture = p.private_picture.unwrap_or(n.private_picture);
         *self = n;
         Ok(())
     }
@@ -1287,6 +1318,7 @@ impl Settings {
     pub fn migrate(&mut self) {
         self.memory_saver.migrate();
         self.cache.migrate();
+        self.interface.migrate();
     }
 
     /// Apply a patch; a perf preset sets the two numbers first, explicit numbers in the same patch win.
@@ -1525,6 +1557,9 @@ pub struct Closed {
     pub url: String,
     pub title: String,
     pub session_id: String,
+    /// The user's rule for the picture of the tab, as on `Tab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<TabPicture>,
 }
 
 /// Preset gradients offered for the page background (ids are part of the saved setting).
@@ -1597,6 +1632,29 @@ mod background_tests {
         assert!(s.apply(shade("black")).is_ok());
         assert!(s.apply(shade("#000")).is_err());
         assert_eq!(s.dark_shade, "black");
+    }
+
+    #[test]
+    fn ctrl_tab_goes_in_tab_order_once() {
+        let stored = |j| {
+            let mut s: super::Settings = serde_json::from_value(j).unwrap();
+            s.migrate();
+            s
+        };
+        let switch = |v: &str| {
+            let mut j = serde_json::to_value(super::Settings::default()).unwrap();
+            j["interface"] = serde_json::json!({ "tab_switch": v });
+            stored(j)
+        };
+        assert_eq!(super::Settings::default().interface.tab_switch, "order");
+        assert_eq!(switch("recent").interface.tab_switch, "order");
+        assert_eq!(switch("off").interface.tab_switch, "off");
+        // Chosen from now on, it stays over the next start.
+        let mut s = switch("recent");
+        s.apply(serde_json::from_str(r#"{"interface":{"tab_switch":"recent"}}"#).unwrap())
+            .unwrap();
+        let s = stored(serde_json::to_value(&s).unwrap());
+        assert_eq!(s.interface.tab_switch, "recent");
     }
 
     #[test]

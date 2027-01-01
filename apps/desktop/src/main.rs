@@ -322,9 +322,10 @@ pub enum Ev {
     /// Memory saver (docs/MEMORY.md): snapshot script answered (tab, json), thumbnail captured (tab, data URL),
     /// download started/ended (tab, +1/-1), native process sample, WebView2 process -> tab map.
     Snap(String, String),
-    /// Screenshot file of a tab about to sleep (None = capture failed). Decoded one loop turn later,
-    /// once WebView2 has let go of the file.
-    Thumb(String, Option<std::path::PathBuf>),
+    /// The engine did not pause this tab.
+    PauseRefused(String),
+    /// Picture (JPEG) of a tab about to sleep; None = there is none. Never on disk: the tab may be private.
+    Thumb(String, Option<Vec<u8>>),
     Download(String, i32),
     /// Download finished: Ok(saved file name) or Err(reason). Shown as a toast.
     DownloadDone(Result<String, String>),

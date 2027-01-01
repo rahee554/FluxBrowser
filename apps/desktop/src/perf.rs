@@ -53,6 +53,15 @@ pub fn target_stage(bg: Duration, (trim_s, freeze_s): (u32, u32)) -> Stage {
     }
 }
 
+/// The stage for a tab that the engine refused to pause. `due` = it is time to try again.
+pub fn after_refusal(to: Stage, due: bool) -> Stage {
+    match (to, due) {
+        (_, true) => Stage::Suspended,
+        (Stage::Suspended, false) => Stage::Low,
+        _ => to,
+    }
+}
+
 pub struct Perf {
     pub root: Option<PathBuf>,
     pub cache_mb: Option<f64>,
@@ -78,6 +87,8 @@ pub struct Perf {
     pub restore: HashMap<String, (String, Instant)>,
     /// Do not try to idle this tab again before this time (a probe said no).
     pub retry_after: HashMap<String, Instant>,
+    /// Tabs the engine refused to pause, and when to try again.
+    pub refused: HashMap<String, Instant>,
     /// Downloads in flight per tab.
     pub downloads: HashMap<String, u32>,
     /// Last known memory (MB) per tab, from the process sampler.
@@ -125,6 +136,7 @@ impl Perf {
             born: Instant::now(),
             restore: HashMap::new(),
             retry_after: HashMap::new(),
+            refused: HashMap::new(),
             downloads: HashMap::new(),
             tab_mem: HashMap::new(),
             saved: HashMap::new(),
@@ -283,6 +295,8 @@ pub const SNAP_MAX: usize = 64 * 1024;
 /// A snapshot script that has not answered after this long is abandoned.
 pub const SNAP_TIMEOUT: Duration = Duration::from_secs(5);
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Until a pause that the engine refused is tried again.
+pub const PAUSE_AGAIN: Duration = Duration::from_secs(30);
 pub const PRESSURE_EVERY: Duration = Duration::from_secs(10);
 /// The same while the window is minimised.
 pub const QUIET_EVERY: Duration = Duration::from_secs(30);
@@ -457,10 +471,10 @@ pub fn pressure_wait(freed: usize) -> Duration {
 
 // ---------- thumbnail ----------
 
-/// Decode the PNG at `png`, scale to at most `width` px wide, JPEG-encode (WIC), return a data URL.
-pub fn thumb_data_url(png: &Path, width: u32) -> Option<String> {
+/// Decode the picture, scale to at most `width` px wide, JPEG-encode (WIC), return a data URL.
+pub fn thumb_data_url(picture: &[u8], width: u32) -> Option<String> {
     use base64::Engine;
-    match jpeg_thumb(png, width) {
+    match jpeg_thumb(picture, width) {
         Ok(b) if !b.is_empty() => Some(format!(
             "data:image/jpeg;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(b)
@@ -473,19 +487,14 @@ pub fn thumb_data_url(png: &Path, width: u32) -> Option<String> {
     }
 }
 
-fn jpeg_thumb(png: &Path, width: u32) -> windows::core::Result<Vec<u8>> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::GENERIC_READ;
+pub fn jpeg_thumb(picture: &[u8], width: u32) -> windows::core::Result<Vec<u8>> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STREAM_SEEK_SET};
     use windows::Win32::UI::Shell::SHCreateMemStream;
-    let wide: Vec<u16> = png.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: every WIC/COM/Shell call here is a plain FFI call that is sound as used:
     // (1) COM is already initialised on this thread (the UI thread; tao calls OleInitialize
     //     when it creates the window), so CoCreateInstance is valid;
-    // (2) `wide` is NUL-terminated and outlives the CreateDecoderFromFilename call, and
-    //     the PCWSTR points into it without taking ownership;
+    // (2) SHCreateMemStream copies `picture`, so the stream does not depend on the borrow;
     // (3) out-params (`&mut w`, `&mut h`, `&mut fr`, `&mut pf`) are live locals of the right type;
     // (4) null pointers are passed only where the API documents them as optional;
     // (5) the `windows` crate manages COM refcounts through its smart-pointer wrappers, so no
@@ -494,12 +503,9 @@ fn jpeg_thumb(png: &Path, width: u32) -> windows::core::Result<Vec<u8>> {
     unsafe {
         let fac: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let dec = fac.CreateDecoderFromFilename(
-            PCWSTR(wide.as_ptr()),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand,
-        )?;
+        let src = SHCreateMemStream(Some(picture)).ok_or_else(windows::core::Error::empty)?;
+        let dec =
+            fac.CreateDecoderFromStream(&src, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
         let frame = dec.GetFrame(0)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
@@ -609,6 +615,11 @@ mod tests {
         assert_eq!(target_stage(s(300), bal), Stage::Suspended);
         assert_eq!(target_stage(s(59), max), Stage::Low);
         assert_eq!(target_stage(s(60), max), Stage::Suspended);
+        // Refused: it runs with less memory for a while, then the pause is tried again, also when the user asked for it
+        // and no timer would.
+        assert_eq!(after_refusal(Stage::Suspended, false), Stage::Low);
+        assert_eq!(after_refusal(Stage::Normal, false), Stage::Normal);
+        assert_eq!(after_refusal(Stage::Normal, true), Stage::Suspended);
     }
 
     #[test]

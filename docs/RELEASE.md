@@ -59,6 +59,21 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.3.1 (2027-01-01)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`), the one with the Chrome Web Store included.
+- Reviews of the code and the security; their findings were fixed. The fixes after the last review were tested, not reviewed again.
+- Ten paused pages that call a server all the time sent nothing for ten seconds (`a_paused_tab_sends_nothing`). The first version of this test drove the pages with
+  `eval` and found that a tab an agent has used went on at full speed while it was shown as paused. Without the repair exactly the five used tabs of ten go on.
+- In a test copy, through its own interface: two extensions kept to one website load its page no more than needed, and a limited copy that the engine refuses is
+  switched off with one message (a file was taken out of its package).
+- Ctrl+Tab in the running app, light and dark, sent as the shortcut messages and not with a real keyboard: one tab to the right for each press, the mark on the tab
+  strip moves along, also on a closed group and in a strip that scrolls, on a split and with "Last used first".
+- A script on the automation connection must say something at least now and then: an idle connection is closed, which looks like a program that hangs.
+- `e2e_shield_real` needs `SCRATCH`, a folder for its pictures.
+- Not done: whether the memory of an extension comes back when its account has no page left, a pause tried again by Flux itself after a refusal, installing on a
+  clean computer.
+
 ## Checks for 0.3.0 (2026-12-31)
 
 - Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`).

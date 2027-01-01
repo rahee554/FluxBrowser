@@ -35,6 +35,8 @@ struct AgentTab {
     used: Instant,
     /// Shown off-screen, so that a background tab renders while the agent works in it.
     drawn: bool,
+    /// Paused since: its page does not count as focused, until the next command.
+    still: bool,
     frames: Vec<Frame>,
     next: u32,
     /// Open dialog: (kind, message).
@@ -55,6 +57,7 @@ impl AgentTab {
         AgentTab {
             used: Instant::now(),
             drawn: true,
+            still: false,
             frames: vec![],
             next: 1,
             dialog: None,
@@ -112,6 +115,15 @@ impl Agents {
         self.2.insert(tab.into());
     }
 
+    /// The tab goes on under another id (`convert_tab`): what the user and Flux remember of it does too.
+    pub fn renamed(&mut self, old: &str, new: &str) {
+        for marks in [&mut self.1, &mut self.2] {
+            if marks.contains(old) {
+                marks.insert(new.into());
+            }
+        }
+    }
+
     pub fn made(&self, tab: &str) -> bool {
         self.2.contains(tab)
     }
@@ -156,6 +168,11 @@ impl App {
         if !self.ensure_live(id) {
             return reply(&tx, json!({"ok": false, "error": "unknown tab"}));
         }
+        let still = |t: &mut AgentTab| std::mem::take(&mut t.still);
+        if self.net.agent.0.get_mut(id).is_some_and(still) {
+            self.wake_one(id);
+            self.agent_focus(id, true);
+        }
         self.show_offscreen(id);
         if let Some(t) = self.net.agent.0.get_mut(id) {
             t.used = Instant::now();
@@ -167,12 +184,7 @@ impl App {
         self.agents_mark();
         self.cdp0(id, "Page.enable", json!({}));
         self.cdp0(id, "DOM.enable", json!({}));
-        // The page behaves as focused even while the user works in another window.
-        self.cdp0(
-            id,
-            "Emulation.setFocusEmulationEnabled",
-            json!({"enabled": true}),
-        );
+        self.agent_focus(id, true);
         let tab = id.to_string();
         // Frames that are already there are reported before this call completes.
         self.cdp(
@@ -181,6 +193,24 @@ impl App {
             auto_attach(true),
             move |app, _| app.agent_answer(&tab, &tx),
         );
+    }
+
+    /// The page behaves as focused even while the user works in another window.
+    fn agent_focus(&mut self, id: &str, on: bool) {
+        let p = json!({ "enabled": on });
+        self.cdp0(id, "Emulation.setFocusEmulationEnabled", p);
+    }
+
+    /// Before a pause: a page that counts as focused, or is drawn off-screen, goes on although the engine says it paused.
+    pub(super) fn agent_still(&mut self, id: &str) {
+        let Some(t) = self.net.agent.0.get_mut(id).filter(|t| !t.still) else {
+            return;
+        };
+        t.still = true;
+        if std::mem::take(&mut t.drawn) {
+            self.hide_offscreen(id);
+        }
+        self.agent_focus(id, false);
     }
 
     fn agent_answer(&mut self, id: &str, tx: &Reply) {
@@ -223,9 +253,10 @@ impl App {
         }
     }
 
-    /// A raw call may be the first one in a tab: prepare it, so that `agents_leave` finds and resets it.
+    /// A raw call may be the first one in a tab, or the first since it was paused: prepare it, so that `agents_leave`
+    /// finds and resets it.
     pub(super) fn agent_prepare(&mut self, id: &str) {
-        if !self.net.agent.0.contains_key(id) {
+        if self.net.agent.0.get(id).is_none_or(|t| t.still) {
             let (quiet, _) = std::sync::mpsc::channel();
             self.agent_info(id, quiet);
         }
@@ -584,11 +615,7 @@ impl App {
     fn agent_leave(&mut self, id: &str) {
         self.hide_offscreen(id);
         self.cdp0(id, "Target.setAutoAttach", auto_attach(false));
-        self.cdp0(
-            id,
-            "Emulation.setFocusEmulationEnabled",
-            json!({"enabled": false}),
-        );
+        self.agent_focus(id, false);
         // A drag that was cut off.
         self.cdp0(id, "Input.setInterceptDrags", json!({"enabled": false}));
         for (m, p) in crate::pagectl::emulate_reset() {

@@ -50,7 +50,7 @@ a confirm or an undo.
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab |
 | Ctrl+Shift+T | Reopen closed tab |
-| Ctrl+Tab (held) | Tab switcher: pictures of the tabs, last used first, or in strip order (`interface.tab_switch`: "recent" / "order"). Each press moves on; letting Ctrl go picks the tab. With "off", the next tab at once |
+| Ctrl+Tab (held) | Tab switcher: pictures of the tabs in strip order, or last used first (`interface.tab_switch`: "order", the default, / "recent"). Each press moves on, and a mark on the tab strip shows the tab that is chosen; letting Ctrl go picks the tab. With "off", the next tab at once |
 | Ctrl+Shift+Tab (held) | The same, going back |
 | Ctrl+PageDown / Ctrl+PageUp | Next / previous tab (neighbours) |
 | Ctrl+Shift+U | Profile menu |

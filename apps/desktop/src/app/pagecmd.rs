@@ -142,6 +142,9 @@ impl App {
         let Some(id) = self.b.active_tab_id.clone().filter(|i| self.shows_page(i)) else {
             return;
         };
+        if self.no_picture(&id) {
+            return;
+        }
         if self.win.is_minimized() {
             return; // nothing is drawn: the picture would never be finished
         }
@@ -153,9 +156,25 @@ impl App {
         }
     }
 
+    /// No picture of this tab is made or handed out.
+    pub(super) fn no_picture(&self, id: &str) -> bool {
+        self.b
+            .tab(id)
+            .is_none_or(|t| self.b.picture_of(t) == crate::model::TabPicture::Hide)
+    }
+
     pub(super) fn shot_event(&self, id: &str, jpeg: Option<Vec<u8>>) {
         // Another tab may be on screen by now; the picture was still taken of this one.
-        if let Some(j) = jpeg.filter(|_| self.b.tab(id).is_some() && !self.b.tab_locked(id)) {
+        use crate::model::TabPicture::*;
+        let rule = self.b.tab(id).map_or(Hide, |t| self.b.picture_of(t));
+        let jpeg = jpeg.filter(|_| !self.b.tab_locked(id));
+        let jpeg = match rule {
+            Show => jpeg,
+            // The interface never has the sharp one.
+            Blur => jpeg.and_then(|j| crate::perf::jpeg_thumb(&j, super::perfcmd::BLUR_W).ok()),
+            Hide => None,
+        };
+        if let Some(j) = jpeg {
             let rev = crate::assets::set_shot(j);
             self.send(&Msg::TabShot { id, rev });
         }

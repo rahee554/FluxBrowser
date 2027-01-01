@@ -56,6 +56,17 @@ Limits, told to the user (full text in [OD-028](decisions/OD-028-profiles.md)):
 | C. Shared (default) | `shared` | The main session, whichever tab is in front. For an agent: the session of the tab in front. |
 | D. Temporary | `temporary` | Profile deleted when the last tab closes or the app exits. |
 
+## Converting a tab (OD-048)
+
+`tab_convert` (`Browser::convert_tab`) opens the address of a tab in another session and closes the old one. The new tab has a new id, since
+everything Flux knows about a tab hangs on the id: no cookie, storage, back list or picture goes along. Kept: place, own name, group, pin,
+icon background, emulation, sleep timer, split tile (when it stays in the workspace), and the marks "taken over by the user" and "made by an
+agent". A new private or isolated session gets the proxy, the user agent, the shields and the DNS server of the old one. From a private tab to a normal one,
+the title of the page is not carried over.
+
+Refused: extension and Flux pages, a locked session, another private session, a session made for a DNS server, isolated sessions while
+isolated tabs are off, tabs of the secret profile (their addresses would be remembered outside the lock), and agents.
+
 ## Actions (planned)
 
 - Create, rename, recolor

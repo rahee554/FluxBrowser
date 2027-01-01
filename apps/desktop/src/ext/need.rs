@@ -112,7 +112,8 @@ impl Ext {
         let Some(s) = isolated else { return false };
         let starts = match self.isolated {
             Isolated::Always => true,
-            Isolated::Needed => self.wakes() == Wakes::Everywhere,
+            // The websites chosen for it are what calls for it (`sites`).
+            Isolated::Needed => !self.sites.is_empty() || self.wakes() == Wakes::Everywhere,
             Isolated::Click => false,
         };
         let listed = |l: &[String]| l.contains(&s.id);
@@ -128,6 +129,7 @@ impl Ext {
         self.enabled
             && !self.removed
             && !self.off_sessions.iter().any(|s| s == sid)
+            && (self.sites.is_empty() || self.here.contains_key(sid))
             && !self.waits_in(isolated)
     }
 
@@ -136,6 +138,8 @@ impl Ext {
         (self.enabled, self.pinned, self.isolated) = (old.enabled, old.pinned, old.isolated);
         self.off_sessions.clone_from(&old.off_sessions);
         self.on_sessions.clone_from(&old.on_sessions);
+        self.sites.clone_from(&old.sites);
+        self.here.clone_from(&old.here);
     }
 
     /// The page calls for it by its address alone.

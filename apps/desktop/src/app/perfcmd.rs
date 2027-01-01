@@ -8,6 +8,8 @@ use crate::procs;
 use std::{cell::Cell, rc::Rc};
 
 const THUMB_W: u32 = 240;
+/// Too few points to read or recognise anything (also `SOFT_W` in ui/src/lib/shots.svelte.ts).
+pub(super) const BLUR_W: u32 = 24;
 
 /// The first walk over the cache folder waits, so that it does not compete with the first pages.
 const FIRST_SCAN: Duration = Duration::from_secs(60);
@@ -182,6 +184,10 @@ impl App {
     }
 
     fn set_stage(&mut self, id: &str, to: Stage) {
+        self.perf.refused.remove(id);
+        if to == Stage::Suspended {
+            self.agent_still(id);
+        }
         let Some(v) = self.views.get(id) else { return };
         let from = self.perf.tabs.get(id).map_or(Stage::Normal, |t| t.1);
         if from == Stage::Suspended && to != Stage::Suspended {
@@ -192,7 +198,10 @@ impl App {
             Stage::Low => platform::set_memory_low(v, true),
             Stage::Suspended => {
                 platform::set_memory_low(v, true);
-                platform::try_suspend(v);
+                let (px, tid) = (self.proxy.clone(), id.to_string());
+                platform::try_suspend(v, move || {
+                    let _ = px.send_event(Ev::PauseRefused(tid.clone()));
+                });
             }
         }
         if let Some(t) = self.perf.tabs.get_mut(id) {
@@ -209,6 +218,19 @@ impl App {
                 Stage::Suspended => TabState::Frozen,
             },
         );
+    }
+
+    /// The page goes on, so it is not shown as paused. `saver_tick` tries again.
+    pub(super) fn pause_refused(&mut self, id: &str) {
+        let paused = (self.perf.tabs.get(id)).is_some_and(|t| t.1 == Stage::Suspended);
+        if !paused || self.perf.pending.contains_key(id) {
+            return; // the user came back to it, or it is being put to sleep
+        }
+        tracing::info!("the engine did not pause tab {id}; trying again later");
+        self.set_stage(id, Stage::Low);
+        let at = Instant::now() + perf::PAUSE_AGAIN;
+        self.perf.refused.insert(id.to_string(), at);
+        self.finish();
     }
 
     fn capturing(&self, id: &str) -> bool {
@@ -421,6 +443,8 @@ impl App {
                     && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
                 {
                     sleep.push(id.clone());
+                } else if self.perf.refused.get(id).is_some_and(|at| now >= *at) {
+                    want.push((id.clone(), Stage::Suspended)); // it was asked for by hand
                 }
                 continue;
             }
@@ -443,6 +467,9 @@ impl App {
                 .or_insert((now, Stage::Normal));
             let bg = now - since;
             let mut to = perf::target_stage(bg, timers.unwrap_or((u32::MAX, u32::MAX)));
+            if let Some(at) = self.perf.refused.get(id) {
+                to = perf::after_refusal(to, now >= *at);
+            }
             // Less memory, but it runs. Paused by the user's own hand it stays paused.
             let talks = !manual && self.waits_for_messages(id);
             if talks && to == Stage::Suspended {
@@ -470,6 +497,7 @@ impl App {
             let _ = self.idle_begin(&id, playing);
         }
         self.perf.tabs.retain(|id, _| live.contains(id));
+        self.perf.refused.retain(|id, _| live.contains(id));
     }
 
     /// After every state change: the active tab must never stay throttled/suspended.
@@ -615,34 +643,30 @@ impl App {
     }
 
     fn capture_thumb(&mut self, id: &str) {
-        let Some(v) = self.views.get(id) else {
+        let Some(v) = self.views.get(id).filter(|_| !self.no_picture(id)) else {
             return self.thumb_event(id.to_string(), None);
         };
-        let path = std::env::temp_dir().join(format!(
-            "dl-thumb-{}-{}.png",
-            std::process::id(),
-            &id[..8.min(id.len())]
-        ));
         // A hidden view renders nothing, so CapturePreview would never finish. Hidden again in `thumb_event`.
         self.show_offscreen(id);
-        let (px, tid, p2) = (self.proxy.clone(), id.to_string(), path.clone());
-        let r = platform::capture(v, &path, move |res| {
-            if let Err(e) = &res {
-                tracing::warn!("thumbnail capture failed: {e}");
-            }
-            let _ = px.send_event(Ev::Thumb(tid, res.ok().map(|_| p2.clone())));
+        let (px, tid) = (self.proxy.clone(), id.to_string());
+        let r = platform::picture(v, move |jpeg| {
+            let _ = px.send_event(Ev::Thumb(tid, jpeg));
         });
         if r.is_err() {
             self.thumb_event(id.to_string(), None);
         }
     }
 
-    pub(super) fn thumb_file_event(&mut self, id: String, file: Option<std::path::PathBuf>) {
-        let img = file.and_then(|f| {
-            let t = perf::thumb_data_url(&f, THUMB_W);
-            let _ = std::fs::remove_file(&f);
-            t
-        });
+    pub(super) fn thumb_jpeg_event(&mut self, id: String, jpeg: Option<Vec<u8>>) {
+        // Asked again: the choice may have changed while the picture was taken.
+        let width = match self.b.tab(&id).map(|t| self.b.picture_of(t)) {
+            Some(crate::model::TabPicture::Show) => THUMB_W,
+            Some(crate::model::TabPicture::Blur) => BLUR_W,
+            _ => 0,
+        };
+        let img = jpeg
+            .filter(|_| width > 0)
+            .and_then(|j| perf::thumb_data_url(&j, width));
         self.thumb_event(id, img);
     }
 
@@ -679,6 +703,11 @@ impl App {
 
     /// Manual or fallback freeze: stays frozen even with the saver off.
     pub(super) fn freeze_now(&mut self, id: &str, manual: bool) {
+        // Just refused: not again on every tick.
+        let soon = |at: &Instant| Instant::now() < *at;
+        if !manual && self.perf.refused.get(id).is_some_and(soon) {
+            return;
+        }
         self.perf
             .tabs
             .entry(id.to_string())
@@ -1011,6 +1040,7 @@ impl App {
                         .tabs
                         .get(id)
                         .is_some_and(|t| t.1 == Stage::Suspended)
+                    && !self.perf.refused.contains_key(id)
                     && !self.perf.pending.contains_key(id)
                     && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
             })

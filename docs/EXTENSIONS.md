@@ -152,6 +152,28 @@ real Bitwarden: 895 MB in six isolated sessions with it, 358 MB while it waits (
 - A tab with its own DNS server follows the choices of the session it came from.
 - Agents may not use `ext_set_isolated` (refused, `automation.rs`). Only the user chooses where extensions run.
 
+## Certain websites only (OD-048)
+
+`Ext.sites` (command `ext_set_sites`, `ext/sites.rs`) names the only websites an extension works on; empty = all. A website stands for its
+subdomains too.
+
+- **When it runs.** In an account (main, isolated session, profile) it starts when a page of one of these websites is open there, and rests
+  two minutes (`LINGER`) after the last one went away. A tab that is unloaded counts as closed. The first page loads once more, because it
+  came up without the extension, but not when something was typed, after a sent form, or when its address works only once (a sign-in
+  code). Its own pages, windows, popup and side panels keep it running too. Its stored data stays: it is switched off, not removed.
+- **Which pages it reaches.** Flux narrows the host permissions, content scripts, `externally_connectable` and
+  `web_accessible_resources` in its own copy of `manifest.json`. The original is kept beside the folder of the package as
+  `<version>.whole.json`, never in it: a package could bring a file of that name. If narrowing fails, or the engine does not take the narrowed copy, the extension is switched off and a message says so.
+  "Every website" puts the original back. A folder loaded unpacked is never written to: that extension is only started and stopped, and
+  reaches every page while it runs.
+- **Not narrowed.** Rules of a blocker (`declarativeNetRequest`) count for every page of the account while it runs. Permissions that name no
+  website stay as well: with `tabs` it can read the addresses and titles of the other open tabs of the account while it runs.
+- **Profiles.** `off_sessions` wins: switched off in a profile, it does not start there whatever is open. New profiles get every
+  extension until it is unticked.
+- In isolated sessions "When it is needed" means: when one of its websites is open. "When I click it" still waits for the click.
+- Agents cannot change the websites. On a private tab or in the secret profile the menu does not offer the website in front, because the
+  choice is stored outside of them.
+
 ## UI
 
 - Toolbar: puzzle button (panel of all extensions + Manage) and one icon per pinned extension, right of the Shields button.

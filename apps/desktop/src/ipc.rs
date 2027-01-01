@@ -287,6 +287,18 @@ pub enum Cmd {
         ids: Vec<String>,
         color: Option<String>,
     },
+    /// The same page in another session: a normal, private or isolated tab, or one of a profile.
+    TabConvert {
+        ids: Vec<String>,
+        mode: SessionMode,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// What the picture of these tabs shows; null = the default.
+    TabPicture {
+        ids: Vec<String>,
+        show: Option<crate::model::TabPicture>,
+    },
     RenameTab {
         id: String,
         title: Option<String>,
@@ -629,6 +641,11 @@ pub enum Cmd {
     ExtSetIsolated {
         id: String,
         mode: crate::ext::need::Isolated,
+    },
+    /// The only websites an extension works on; none = all.
+    ExtSetSites {
+        id: String,
+        sites: Vec<String>,
     },
     ExtPin {
         id: String,

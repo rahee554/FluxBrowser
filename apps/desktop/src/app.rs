@@ -1252,6 +1252,7 @@ impl App {
                 // The initial about:blank of a booting view must not replace the tab's real URL.
                 if allowed_nav(&url) && !self.booting(&t) {
                     self.arrive(&t, &url);
+                    self.ext_sites();
                     if !started {
                         self.permissions_moved(&t, &url);
                         self.signins.page(&t, &url);
@@ -1580,7 +1581,8 @@ impl App {
             Ev::HeldLate => self.intercept_late(),
             Ev::CacheSize(mb, before) => self.cache_size_event(mb, before),
             Ev::Snap(t, raw) => self.snap_event(t, raw),
-            Ev::Thumb(t, file) => self.thumb_file_event(t, file),
+            Ev::PauseRefused(t) => self.pause_refused(&t),
+            Ev::Thumb(t, jpeg) => self.thumb_jpeg_event(t, jpeg),
             Ev::Download(t, d) => self.download_event(t, d),
             // The UI shows a finished download itself, with buttons to open it.
             Ev::DownloadDone(Ok(_)) => {}
@@ -2593,6 +2595,22 @@ impl App {
                 let r = self.b.icon_background(&ids, color.as_deref());
                 self.report(r);
             }
+            Cmd::TabConvert {
+                ids,
+                mode,
+                session_id,
+            } => {
+                for id in ids {
+                    match self.b.convert_tab(&id, mode, session_id.as_deref(), now) {
+                        Ok(new) => self.net.agent.renamed(&id, &new),
+                        Err(e) => {
+                            self.toast("error", &e);
+                            break;
+                        }
+                    }
+                }
+            }
+            Cmd::TabPicture { ids, show } => self.b.set_picture(&ids, show),
             Cmd::RenameTab { id, title } => self.b.rename_tab(&id, title),
             Cmd::AssignGroup { ids, group_id } => {
                 let r = self.b.assign_group(&ids, group_id.as_deref());
@@ -2759,7 +2777,7 @@ impl App {
                     self.b.settings.cache.clone(),
                     self.b.settings.memory_saver.clone(),
                 );
-                match self.b.settings.apply(*settings) {
+                match self.b.change_pictures(|b| b.settings.apply(*settings)) {
                     Ok(()) => {
                         if self.b.settings.agent_rules != old_rules {
                             self.guard_rules();
@@ -2820,6 +2838,7 @@ impl App {
             | Cmd::ExtSetEnabled { .. }
             | Cmd::ExtSetSession { .. }
             | Cmd::ExtSetIsolated { .. }
+            | Cmd::ExtSetSites { .. }
             | Cmd::ExtPin { .. }
             | Cmd::ExtRemove { .. }
             | Cmd::ExtUpdate {}
