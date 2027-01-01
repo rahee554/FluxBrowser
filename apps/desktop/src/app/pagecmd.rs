@@ -7,6 +7,30 @@ use serde_json::json;
 const SLEEP_KEY: &str = "tab_sleep";
 
 impl App {
+    /// The engine found no address for a site: does the network block it? Not for tabs with a proxy or a DNS server of
+    /// their own: what the computer would ask says nothing about them, and would tell the network which site it was.
+    pub(super) fn ask_network(&self, id: &str, url: String) {
+        let own = self.b.tab(id).and_then(|t| self.b.session(&t.session_id));
+        let set = &self.b.settings;
+        if own.is_none_or(|s| s.proxy.is_some() || s.dns_server.is_some())
+            || self.start_net != (false, false) // what this run uses, whatever the settings say by now
+            || set.proxy.is_some()
+            || set.dns_server.is_some()
+        {
+            return;
+        }
+        let Some(host) = crate::shield::host_of(&url).filter(|h| !crate::shield::local_host(h))
+        else {
+            return;
+        };
+        let (px, id) = (self.proxy.clone(), id.to_string());
+        std::thread::spawn(move || {
+            if platform::sinkholed(&host) {
+                let _ = px.send_event(Ev::NetworkBlocked(id, url));
+            }
+        });
+    }
+
     // ---------- DevTools ----------
 
     /// Open the DevTools of a tab, or close them when they are docked beside it.

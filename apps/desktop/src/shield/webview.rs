@@ -189,7 +189,10 @@ pub fn hook(
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 args.ResourceContext(&mut ctx)?;
                 let top = s.top_of(&t);
-                let rtype = request_type(ctx_name(ctx), uri == top);
+                let rtype = request_type(
+                    ctx_name(ctx),
+                    uri.split('#').next() == top.split('#').next(),
+                );
                 if s.should_block(&t, &top, &uri, rtype) {
                     let resp = env.CreateWebResourceResponse(
                         None::<&IStream>,

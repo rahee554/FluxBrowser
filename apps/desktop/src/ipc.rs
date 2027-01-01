@@ -647,6 +647,11 @@ pub enum Cmd {
         id: String,
         sites: Vec<String>,
     },
+    /// What it saved in Main replaces what it saved in this session (OD-049). Only with the setting `ext_share`.
+    ExtCopyData {
+        id: String,
+        session_id: String,
+    },
     ExtPin {
         id: String,
         pinned: bool,

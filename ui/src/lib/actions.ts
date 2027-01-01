@@ -250,12 +250,25 @@ function siteItems(e: ExtInfo): MenuItem[] {
   ];
 }
 
+/** Sessions an extension can take its data into: not Main, not private, not locked. */
+export const copyTargets = () => { const s = app.s.sessions.filter((s) => !s.temporary && !s.home && !isLocked(s)); const m = s.find((x) => !x.space); return s.filter((x) => x !== m); };
+export function copyExt(e: ExtInfo, s: { id: string; name: string }) {
+  confirmDialog({ title: `Copy “${e.name}” from Main?`, message: `Its settings and sign-in in Main replace what it has saved in ${s.name}. A password manager may still ask for its master password.`, confirm: "Copy", onOk: () => send({ cmd: "ext_copy_data", id: e.id, session_id: s.id }) });
+}
+/** For the session in front, when that is allowed and it is not Main. */
+function copyItem(e: ExtInfo): MenuItem[] {
+  const t = app.s.tabs.find((t) => t.id === app.s.active_tab_id), own = t && sessionOf(app.s, t.session_id);
+  const s = own && copyTargets().find((x) => x.id === (own.home ?? own.id));
+  return app.s.settings.ext_share && s ? [{ label: "Copy sign-in and settings from Main…", icon: "copy", disabled: !e.enabled, run: () => copyExt(e, s) }] : [];
+}
+
 /** Everything one can do with an extension, for its icon and for the list. */
 export function extItems(e: ExtInfo): MenuItem[] {
   return [
     ...(e.has_options ? [{ label: "Options", icon: "sliders", disabled: !e.enabled, run: () => send({ cmd: "ext_options", id: e.id }) }] : []),
     { label: "Show in toolbar", checked: e.pinned, run: () => send({ cmd: "ext_pin", id: e.id, pinned: !e.pinned }) },
     { label: "Works on", icon: "globe", sub: siteItems(e) },
+    ...copyItem(e),
     { label: "Turned on", checked: e.enabled, run: () => send({ cmd: "ext_set_enabled", id: e.id, enabled: !e.enabled }) },
     ...(e.source === "store" ? [{ label: "View in Chrome Web Store", icon: "globe", run: () => newTab(`https://chromewebstore.google.com/detail/${e.id}`) }] : []),
     { label: "Manage extensions", icon: "puzzle", run: () => openSettings("Extensions") },

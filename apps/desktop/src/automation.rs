@@ -512,6 +512,8 @@ fn parse(mut v: Value, token: &str) -> Result<(String, Vec<String>, Kind), Strin
             ("developer_mode", s.developer_mode.is_some()),
             ("developer", s.developer.is_some()),
             ("isolated_tabs", s.isolated_tabs.is_some()),
+            // Sign-ins of extensions would go from one session to another.
+            ("ext_share", s.ext_share.is_some()),
             // Where every site's address comes from.
             ("dns_server", s.dns_server.is_some()),
             // The user runs these later, perhaps in a page the agent may not touch.
@@ -576,6 +578,7 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "ext_set_isolated" | "ext_set_sites" => {
             Err("only the user can choose where extensions run".into())
         }
+        "ext_copy_data" => Err("only the user can copy the data of an extension".into()),
         "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {
@@ -1365,6 +1368,7 @@ mod tests {
             ("developer_mode", json!(false)),
             ("developer", json!({"cookie_tools": true})),
             ("isolated_tabs", json!(true)),
+            ("ext_share", json!(true)),
             ("dns_server", json!("https://dns.google/dns-query")),
             ("auto_update", json!(false)),
             ("never_ask", json!([])),
@@ -1395,7 +1399,7 @@ mod tests {
                     );
                     if let Ok((_, _, Kind::Cmd(Cmd::SetSettings { settings: s }))) = r {
                         assert!(s.developer_mode.is_none() && s.developer.is_none());
-                        assert!(s.snippets.is_none());
+                        assert!(s.snippets.is_none() && s.ext_share.is_none());
                         assert!(s.api_requests.is_none() && s.api_vars.is_none());
                     }
                 }

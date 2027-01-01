@@ -264,7 +264,13 @@
               {#if ms.ram_cap_mb != null && !CAPS.includes(ms.ram_cap_mb)}<option value={String(ms.ram_cap_mb)}>{ms.ram_cap_mb} MB</option>{/if}</select></div>
           {@render sw("Keep messaging sites running", "WhatsApp, Snapchat, Telegram and other sites you let send notifications get messages while their tab is in the background. The tab has to stay open.", ms.messengers, (v) => setMs({ messengers: v }))}
           {@render sw("Open pages faster", "Each tab keeps the page before the one you see, so Back and Forward open at once. Uses about 30 MB for each tab you browse in. Takes effect after you restart Flux.", ms.keep_page, (v) => setMs({ keep_page: v }))}
-          {@render sw("Share memory between tabs of one website", "Several tabs of the same site, in the same session, run together and use less memory. A busy tab can slow the others of that site down, and if one crashes they all load again. Takes effect after you restart Flux.", ms.share_process, (v) => setMs({ share_process: v }))}
+          {@render seg("Share memory between tabs of one website", "Several tabs of the same site, in the same session, run together and use less memory. Automatic does it only when it saves enough, and pauses the hidden ones sooner so that they do not slow down the one you see. If one crashes, they all load again. Takes effect after you restart Flux.", [["auto", "Automatic"], ["on", "Always"], ["off", "Never"]], ms.share_process ? "on" : ms.share_auto ? "auto" : "off", (v) => setMs({ share_process: v === "on", share_auto: v === "auto" }))}
+          {#if ms.mode !== "off"}
+            {@render sw("Step aside for games and full-screen apps", "While another program fills the screen, Flux pauses its tabs, pinned ones too. Sound, calls, downloads, screen recordings and messaging sites go on. Your page is there again when you come back.", ms.step_aside, (v) => setMs({ step_aside: v }))}
+          {/if}
+          {#if ms.mode === "balanced" || ms.mode === "max"}
+            {@render sw("Learn which sites you come back to", "A site you use on most days stays loaded. A site you never come back to is unloaded after 10 minutes. This is kept on your computer only, without private tabs. Turning it off or clearing the history deletes it.", ms.habits, (v) => setMs({ habits: v }))}
+          {/if}
           <div class="set col2">{@render text("Sites that always stay awake")}
             <form class="add" onsubmit={(e) => { e.preventDefault(); const h = nf.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0]; if (h && !ms.never_freeze.includes(h)) setMs({ never_freeze: [...ms.never_freeze, h] }); nf = ""; }}>
               <input class="field" bind:value={nf} placeholder="example.com" aria-label="Site that always stays awake" /><button class="btn" type="submit" disabled={!nf.trim()}>Add</button></form>

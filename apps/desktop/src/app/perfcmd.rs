@@ -2,6 +2,7 @@
 //! docs/MEMORY.md). Everything runs on the UI thread from `tick` (every ~5 s) and from events; only the
 //! folder-size scans and the process sampler use background threads.
 use super::*;
+use crate::habits::LEFT_S;
 use crate::ipc::LifeAction;
 use crate::perf::{self, Facts, Pend, Stage};
 use crate::procs;
@@ -28,6 +29,8 @@ fn map_needed(looked_at: bool, pressed: bool, age: Option<Duration>) -> bool {
 
 /// Tabs whose website may show notifications (ids only).
 const NOTIFIES_KEY: &str = "notifies";
+/// What habits.rs knows of each website.
+const HABITS_KEY: &str = "habits";
 
 /// Stops what plays in a page and takes its small windows away.
 const QUIET_JS: &str = "try{document.querySelectorAll('video,audio').forEach(m=>m.pause());\
@@ -35,7 +38,7 @@ document.pictureInPictureElement&&document.exitPictureInPicture();\
 window.documentPictureInPicture?.window?.close();navigator.mediaSession.metadata=null}catch{}";
 
 impl App {
-    fn in_front(&self) -> bool {
+    pub(super) fn in_front(&self) -> bool {
         use tao::platform::windows::WindowExtWindows;
         platform::in_front(self.win.hwnd())
     }
@@ -84,6 +87,7 @@ impl App {
         self.perf.tab_mem.retain(|id, _| tabs.contains(id));
         self.perf.manual.retain(|id| tabs.contains(id));
         self.perf.notifies.retain(|id| tabs.contains(id));
+        self.perf.records.retain(|id| tabs.contains(id));
         self.perf.unread.retain(|id, _| tabs.contains(id));
         self.wake_messengers();
         self.perf.downloads.retain(|id, _| tabs.contains(id));
@@ -233,8 +237,39 @@ impl App {
         self.finish();
     }
 
-    fn capturing(&self, id: &str) -> bool {
-        self.net.tabs.get(id).is_some_and(|n| n.capture)
+    /// Ask the page whether a call runs in it: only it knows, and a silent call plays no sound.
+    pub(super) fn ask_call(&self, id: &str) -> bool {
+        let (px, t) = (self.proxy.clone(), id.to_string());
+        let js = "typeof window.__dlRtc==='function'?window.__dlRtc():0";
+        self.views.get(id).is_some_and(|v| {
+            v.evaluate_script_with_callback(js, move |r| {
+                let _ = px.send_event(Ev::NoCall(t.clone(), r.trim() == "0"));
+            })
+            .is_ok()
+        })
+    }
+
+    pub(super) fn pause_answer(&mut self, id: &str, no_call: bool) {
+        let playing = self.views.playing();
+        if no_call && self.aside.waits(id) {
+            return self.aside_rest(id, &playing);
+        }
+        // The user may have come back to it, or it is being put to sleep.
+        let rests = (self.perf.tabs.get(id)).is_some_and(|t| t.1 != Stage::Suspended);
+        if !rests || self.perf.pending.contains_key(id) || self.block(id, &playing).is_some() {
+            return;
+        }
+        if no_call {
+            self.set_stage(id, Stage::Suspended);
+            self.finish();
+        } else {
+            let at = Instant::now() + perf::PAUSE_AGAIN;
+            self.perf.refused.insert(id.to_string(), at);
+        }
+    }
+
+    pub(super) fn capturing(&self, id: &str) -> bool {
+        self.net.tabs.get(id).is_some_and(|n| n.capture) || self.perf.records.contains(id)
     }
 
     /// Why this tab must stay as it is (None = may be frozen / put to sleep). `hold`, or it waits for messages.
@@ -412,6 +447,30 @@ impl App {
         r.or_else(|| self.net.agent.recent(id).then_some("an agent uses it"))
     }
 
+    /// What decides with `--process-per-site` which tabs run in one process.
+    fn process_of(&self, id: &str) -> Option<(String, String)> {
+        let t = self.b.tab(id)?;
+        Some((crate::site::Site::of(&t.url)?.name, t.session_id.clone()))
+    }
+
+    pub(super) fn load_habits(&mut self) {
+        if let Ok(Some(v)) = self.store.kv_get(HABITS_KEY) {
+            self.b.habits = crate::habits::Habits::load(&v);
+        }
+        let front = self.b.active_tab_id.as_ref();
+        let tabs = self.b.tabs.iter().filter(|t| Some(&t.id) != front);
+        self.b.habits.start(tabs.map(|t| t.id.as_str()));
+    }
+
+    pub(super) fn save_habits(&mut self) {
+        if std::mem::take(&mut self.b.habits.dirty)
+            && let Err(e) = self.store.kv_set(HABITS_KEY, &self.b.habits.json())
+        {
+            tracing::warn!("habits not saved: {e}");
+            self.b.habits.dirty = true;
+        }
+    }
+
     /// Background tabs: LOW after 15 s, TrySuspend after 2 min, idle after 30 min (balanced; max is
     /// 10 s / 60 s / 10 min). Audio-playing, loading, pinned, keep-awake, downloading and (dev)
     /// capturing tabs are exempt.
@@ -423,8 +482,27 @@ impl App {
         let mut want: Vec<(String, Stage)> = vec![];
         let mut sleep: Vec<String> = vec![];
         let live = self.views.ids();
+        let clock = now_ms();
+        // Websites whose process a page on screen shares.
+        let sharing = webviews::SHARE_PROCESS.load(Ordering::Relaxed)
+            && st.mode != crate::model::SaverMode::Custom;
+        let front: Vec<Option<(String, String)>> = match sharing {
+            true => self
+                .b
+                .on_screen()
+                .iter()
+                .map(|t| self.process_of(t))
+                .collect(),
+            false => vec![],
+        };
+        let front: Vec<_> = front.into_iter().filter(Option::is_some).collect();
         for id in &live {
             if self.perf.pending.contains_key(id) {
+                continue;
+            }
+            // Only these two are awake by rule; all others may go on to be unloaded.
+            let awake = self.is_active(id) || self.b.tab(id).is_some_and(|t| t.pinned);
+            if awake && self.aside.rests(id) {
                 continue;
             }
             // A tab with a time of its own runs until then, and sleeps after it, whatever the saver is set to.
@@ -466,7 +544,11 @@ impl App {
                 .entry(id.clone())
                 .or_insert((now, Stage::Normal));
             let bg = now - since;
-            let mut to = perf::target_stage(bg, timers.unwrap_or((u32::MAX, u32::MAX)));
+            let mut times = timers.unwrap_or((u32::MAX, u32::MAX));
+            if timers.is_some() && front.contains(&self.process_of(id)) {
+                times = perf::SHARED_TIMERS;
+            }
+            let mut to = perf::target_stage(bg, times);
             if let Some(at) = self.perf.refused.get(id) {
                 to = perf::after_refusal(to, now >= *at);
             }
@@ -478,14 +560,22 @@ impl App {
             if (to as u8) > (cur as u8) {
                 want.push((id.clone(), to));
             }
+            let after = idle_s.and_then(|s| match bg.as_secs() >= LEFT_S.min(s).into() {
+                true => self.b.unload_after(id, s, clock),
+                false => Some(s),
+            });
             if !talks
-                && idle_s.is_some_and(|s| bg >= Duration::from_secs(s as u64))
+                && after.is_some_and(|s| bg >= Duration::from_secs(s as u64))
                 && self.perf.retry_after.get(id).is_none_or(|t| now >= *t)
             {
                 sleep.push(id.clone());
             }
         }
         for (id, to) in want {
+            if to == Stage::Suspended && !self.perf.manual.contains(&id) {
+                self.ask_call(&id); // goes on in `pause_answer`
+                continue;
+            }
             self.set_stage(&id, to);
             if to == Stage::Normal {
                 self.perf.tabs.remove(&id);
@@ -494,7 +584,7 @@ impl App {
         }
         // Not all at once: each one draws its picture first.
         for id in sleep.into_iter().take(3) {
-            let _ = self.idle_begin(&id, playing);
+            let _ = self.idle_begin(&id, playing, true);
         }
         self.perf.tabs.retain(|id, _| live.contains(id));
         self.perf.refused.retain(|id, _| live.contains(id));
@@ -503,7 +593,9 @@ impl App {
     /// After every state change: the active tab must never stay throttled/suspended.
     pub(super) fn perf_restore_active(&mut self) {
         self.snap_purge();
-        let front: Vec<String> = self.b.on_screen().iter().map(|t| t.to_string()).collect();
+        let front = self.b.on_screen().into_iter();
+        let front = front.filter(|id| !self.aside.rests(id));
+        let front: Vec<String> = front.map(String::from).collect();
         for id in front {
             // A sleep in progress is dropped. No hide: the view is the one on screen now, and late
             // snapshot/thumbnail events are ignored without a pending entry.
@@ -535,7 +627,13 @@ impl App {
     // ---------- idle with snapshot ----------
 
     /// Start putting a hidden tab to sleep: snapshot script -> thumbnail -> destroy the view.
-    pub(super) fn idle_begin(&mut self, id: &str, playing: &[String]) -> Result<(), String> {
+    /// `by_time`: nobody asked for it, and the memory is not needed either.
+    pub(super) fn idle_begin(
+        &mut self,
+        id: &str,
+        playing: &[String],
+        by_time: bool,
+    ) -> Result<(), String> {
         if self.perf.pending.contains_key(id) {
             return Ok(());
         }
@@ -545,7 +643,13 @@ impl App {
         let Some(v) = self.views.get(id) else {
             return Err("tab is not loaded".into());
         };
-        let prev = self.perf.tabs.get(id).map_or(Stage::Normal, |t| t.1);
+        let (since, prev) = match self.perf.tabs.get(id) {
+            Some(t) => (t.0.elapsed(), t.1),
+            None => (Duration::ZERO, Stage::Normal),
+        };
+        let usual = self.b.settings.memory_saver.idle_timer();
+        let own = self.b.tab(id).is_some_and(|t| t.sleep_after.is_some());
+        let early = by_time && !own && usual.is_some_and(|s| since.as_secs() < s.into());
         if prev == Stage::Suspended {
             platform::resume(v); // a frozen page cannot run the snapshot script
         }
@@ -560,6 +664,7 @@ impl App {
                 since: Instant::now(),
                 prev,
                 snap: None,
+                early,
             },
         );
         Ok(())
@@ -632,6 +737,13 @@ impl App {
                 self.perf
                     .retry_after
                     .insert(id.clone(), Instant::now() + perf::RETRY_AFTER);
+            }
+            Ok(snap) if perf::snap_typed(&snap) && self.perf.pending[&id].early => {
+                // It stays until the time the user has set.
+                self.idle_abort(&id);
+                let s = self.b.settings.memory_saver.idle_timer().unwrap_or(3600);
+                let at = Instant::now() + Duration::from_secs(s.into());
+                self.perf.retry_after.insert(id, at);
             }
             Ok(snap) => {
                 if let Some(p) = self.perf.pending.get_mut(&id) {
@@ -718,6 +830,19 @@ impl App {
         self.set_stage(id, Stage::Suspended);
     }
 
+    /// Freeze by time: once the page has said that no call runs in it. A paused one is not asked, that would wake it.
+    fn freeze_later(&mut self, id: &str) {
+        let now = Instant::now();
+        if self.perf.refused.get(id).is_some_and(|at| now < *at) {
+            return;
+        }
+        let new = (now, Stage::Normal);
+        let stage = self.perf.tabs.entry(id.to_string()).or_insert(new).1;
+        if stage != Stage::Suspended {
+            self.ask_call(id);
+        }
+    }
+
     /// Tick and settings path. Idle tabs go to sleep through the snapshot path (`idle_begin`). Tabs over
     /// `max_live_webviews` are only frozen (TrySuspend keeps the page), so returning to them never reloads.
     pub(super) fn sleep_and_freeze(&mut self, playing: &[String]) {
@@ -737,7 +862,7 @@ impl App {
         // Destroying is left to the Max policy's manual free and to a RAM cap.
         for id in idle {
             if self.block(&id, playing).is_none() {
-                self.freeze_now(&id, false);
+                self.freeze_later(&id);
             }
         }
         // Same exemptions as `saver_tick`, or the two would fight: resume, freeze, resume every tick.
@@ -755,7 +880,7 @@ impl App {
                 .get(&id)
                 .is_none_or(|t| t.1 != Stage::Suspended)
             {
-                self.freeze_now(&id, false);
+                self.freeze_later(&id);
             }
         }
     }
@@ -791,6 +916,9 @@ impl App {
 
     /// A page finished loading: put its scroll/form snapshot back if it is the same document.
     pub(super) fn perf_loaded(&mut self, id: &str, started: bool, url: &str) {
+        if started {
+            self.perf.records.remove(id);
+        }
         if started || url == crate::browser::BLANK || !self.perf.restore.contains_key(id) {
             return;
         }
@@ -827,7 +955,7 @@ impl App {
             match action {
                 LifeAction::Wake => self.wake_one(id),
                 LifeAction::Idle => {
-                    if let Err(e) = self.idle_begin(id, &playing) {
+                    if let Err(e) = self.idle_begin(id, &playing, false) {
                         why.get_or_insert(format!("Not put to sleep ({title}): {e}"));
                     }
                 }
@@ -880,7 +1008,7 @@ impl App {
                 .b
                 .tab(&id)
                 .is_some_and(|t| now - t.last_active_at > 120_000);
-            if old && self.idle_begin(&id, &playing).is_ok() {
+            if old && self.idle_begin(&id, &playing, false).is_ok() {
                 n.1 += 1;
             } else {
                 self.freeze_now(&id, true);

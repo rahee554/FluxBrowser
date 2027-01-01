@@ -78,12 +78,17 @@ impl Site {
 impl Browser {
     /// Forget one line of the history.
     pub fn remove_visit(&mut self, id: &str) {
+        let url = self.history.iter().find(|h| h.id == id).map(|h| &h.url);
+        if let Some(site) = url.and_then(|u| Site::of(u)) {
+            self.forget_habits(Some(&site));
+        }
         self.keep_visits(|h| h.id != id);
     }
 
     /// Forget that a site was visited: history and closed tabs. Bookmarks stay.
     pub fn clear_site_history(&mut self, site: &Site) {
         self.keep_visits(|h| !site.has_url(&h.url));
+        self.forget_habits(Some(site));
         let n = self.recently_closed.len();
         self.recently_closed.retain(|c| !site.has_url(&c.url));
         self.dirty |= n != self.recently_closed.len();

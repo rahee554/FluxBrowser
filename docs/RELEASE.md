@@ -59,6 +59,19 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
 
+## Checks for 0.3.2 (2027-01-01)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and the real-app suites except `e2e_shield_real`.
+- A review of the code and one of the security for links beside their page, shared memory, habits and stepping aside; their findings were fixed. The fixes were tested, not
+  reviewed again.
+- Live, in test copies: links opened by real clicks; eight tabs of one website shared and paused, a connected call went on; a borderless window over the whole screen
+  paused all tabs, and the page was back after 0.43 s; settings in light and dark.
+- Habits, 13 minutes with the usual time set to 12: a website nobody comes back to was unloaded after 9.9 minutes, an ordinary one after 12, the daily one and the one with
+  typed text stayed. Habits are encrypted in the database: a value written from outside is ignored, which made two earlier runs of this check worthless.
+- Flux learns only while its window is in front. Found by this check: it must ask `in_front`, as `focused` ends when the page has the keyboard.
+- Not done: a real game, two screens, sound playing while Flux steps aside, a page that records the screen, a signed-in Bitwarden for "Copy from Main", installing on a
+  clean computer.
+
 ## Checks for 0.3.1 (2027-01-01)
 
 - Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and all real-app suites (`--ignored`), the one with the Chrome Web Store included.

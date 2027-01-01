@@ -53,6 +53,24 @@ pub fn target_stage(bg: Duration, (trim_s, freeze_s): (u32, u32)) -> Stage {
     }
 }
 
+/// The same for a tab that shares its process with a page on screen: it must not slow that page down.
+pub const SHARED_TIMERS: (u32, u32) = (5, 10);
+
+/// Should the tabs of one website share a process in this run? `tabs`: website and session of the tabs in use,
+/// one entry for each. It pays from three tabs more than websites on, and with little memory from the first.
+pub fn worth_sharing(tabs: &[(String, String)], total_mb: f64, avail_mb: f64) -> bool {
+    let sites: HashSet<_> = tabs.iter().collect();
+    let extra = tabs.len() - sites.len();
+    let tight = total_mb > 0.0 && (total_mb <= 8_600.0 || avail_mb / total_mb < 0.25);
+    extra >= if tight { 1 } else { 3 }
+}
+
+/// Something was typed or chosen in the page. `ty`: what the snapshot does not keep, such as text in an editor.
+pub fn snap_typed(snap: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(snap).unwrap_or_default();
+    v["ty"] != 0 || v["f"].as_array().is_none_or(|f| !f.is_empty())
+}
+
 /// The stage for a tab that the engine refused to pause. `due` = it is time to try again.
 pub fn after_refusal(to: Stage, due: bool) -> Stage {
     match (to, due) {
@@ -76,6 +94,8 @@ pub struct Perf {
     pub manual: HashSet<String>,
     /// Tabs whose site may show notifications.
     pub notifies: HashSet<String>,
+    /// Tabs whose page records the screen, or asked to. A new page ends it.
+    pub records: HashSet<String>,
     /// Unread messages by the title of a messaging tab, and the rest of that title.
     pub unread: HashMap<String, (u32, String)>,
     /// A permission changed: the open pages are asked again at this many ticks to come, as they hear of it a little later.
@@ -116,6 +136,8 @@ pub struct Pend {
     pub since: Instant,
     pub prev: Stage,
     pub snap: Option<String>,
+    /// Earlier than the set time, because nobody comes back to this website: not with something typed in the page.
+    pub early: bool,
 }
 
 impl Perf {
@@ -130,6 +152,7 @@ impl Perf {
             pending: HashMap::new(),
             manual: HashSet::new(),
             notifies: HashSet::new(),
+            records: HashSet::new(),
             unread: HashMap::new(),
             ask_again: 0,
             woke: false,
@@ -387,13 +410,13 @@ pub const SNAP_JS: &str = r#"(function(){try{
 var MAXV=8192,BUDGET=48000,used=0;
 function css(s){return window.CSS&&CSS.escape?CSS.escape(s):String(s).replace(/[^\w-]/g,'\\$&')}
 function sel(el){var p=[];while(el&&el.nodeType===1&&el!==document.documentElement){if(el.id&&document.querySelectorAll('#'+css(el.id)).length===1){p.unshift('#'+css(el.id));break}var s=el.nodeName.toLowerCase(),i=1,b=el;while((b=b.previousElementSibling))if(b.nodeName===el.nodeName)i++;p.unshift(s+':nth-of-type('+i+')');el=el.parentElement}return p.join('>')}
-var f=[];
+var f=[],ty=0;function off(e){if(e.value&&e.value!==e.defaultValue)ty=1}
 document.querySelectorAll('input,textarea,select').forEach(function(e){
  if(f.length>=200)return;
  var t=(e.type||'').toLowerCase();
- if(/^(password|file|hidden|button|submit|reset|image)$/.test(t))return;
+ if(/^(password|file|hidden|button|submit|reset|image)$/.test(t)){if(t==='password'||t==='file')off(e);return}
  var ac=(e.getAttribute('autocomplete')||'').toLowerCase(),fa=e.form?(e.form.getAttribute('autocomplete')||'').toLowerCase():'';
- if(ac==='off'||fa==='off'||/^(cc-|one-time|new-password|current-password)/.test(ac))return;
+ if(ac==='off'||fa==='off'||/^(cc-|one-time|new-password|current-password)/.test(ac)){off(e);return}
  var o={s:sel(e)};
  if(t==='checkbox'||t==='radio'){if(e.checked===e.defaultChecked)return;o.c=e.checked}
  else if(e.tagName==='SELECT'){var ch=false,v=[];for(var i=0;i<e.options.length;i++){var op=e.options[i];if(op.selected!==op.defaultSelected)ch=true;if(op.selected)v.push(i)}if(!ch)return;o.i=v}
@@ -401,8 +424,9 @@ document.querySelectorAll('input,textarea,select').forEach(function(e){
  var n=JSON.stringify(o).length;if(used+n>BUDGET)return;used+=n;f.push(o)});
 var sc=[],all=document.querySelectorAll('body *'),lim=Math.min(all.length,4000);
 for(var i=0;i<lim&&sc.length<20;i++){var e=all[i];if((e.scrollTop>0||e.scrollLeft>0)&&e.scrollHeight>e.clientHeight)sc.push({s:sel(e),x:Math.round(e.scrollLeft),y:Math.round(e.scrollTop)})}
+document.querySelectorAll('[contenteditable]:not([contenteditable=false])').forEach(function(e){if(e.textContent.trim())ty=1});
 var hs=null;try{if(history.state!=null){var j=JSON.stringify(history.state);if(j&&j.length<=8192)hs=j}}catch(e){}
-return {v:1,url:location.href,sx:Math.round(window.scrollX),sy:Math.round(window.scrollY),sc:sc,f:f,hs:hs,rtc:(typeof window.__dlRtc==='function'?window.__dlRtc():0)}
+return {v:1,url:location.href,sx:Math.round(window.scrollX),sy:Math.round(window.scrollY),sc:sc,f:f,ty:ty,hs:hs,rtc:(typeof window.__dlRtc==='function'?window.__dlRtc():0)}
 }catch(e){return null}})()"#;
 
 /// Script that puts a snapshot back (fields once, scroll again after late layout).
@@ -797,5 +821,37 @@ mod tests {
         assert!(!base.join("Profile s-dead000000/Cache").exists());
         assert!(base.join("Profile s-dead000000/Local Storage").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sharing_has_to_pay() {
+        let tabs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let two = tabs(&[("a.com", "main"), ("a.com", "main"), ("b.com", "main")]);
+        assert!(!worth_sharing(&two, 16_000.0, 8_000.0));
+        assert!(worth_sharing(&two, 8_100.0, 6_000.0), "a small computer");
+        assert!(worth_sharing(&two, 16_000.0, 3_000.0), "little is free");
+        let four = tabs(&[("a.com", "main"); 4]);
+        assert!(worth_sharing(&four, 32_000.0, 20_000.0));
+        // Sessions never share, so there is nothing to win.
+        let apart = tabs(&[
+            ("a.com", "1"),
+            ("a.com", "2"),
+            ("a.com", "3"),
+            ("a.com", "4"),
+        ]);
+        assert!(!worth_sharing(&apart, 8_000.0, 1_000.0));
+        assert!(!worth_sharing(&[], 0.0, 0.0));
+    }
+
+    #[test]
+    fn typed_text_is_seen_in_a_snapshot() {
+        assert!(!snap_typed(r#"{"v":1,"f":[],"ty":0}"#));
+        assert!(snap_typed(r#"{"v":1,"f":[],"ty":1}"#));
+        assert!(snap_typed(r##"{"v":1,"f":[{"s":"#a","v":"x"}]}"##));
+        assert!(snap_typed("damaged"), "when in doubt the page stays");
     }
 }

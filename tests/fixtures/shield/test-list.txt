@@ -5,3 +5,4 @@
 ##.ad-banner
 /ads/frame-ad.js
 /ads/worker-ad.js
+||blocked.localhost^

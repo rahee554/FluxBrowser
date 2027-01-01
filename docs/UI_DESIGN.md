@@ -149,7 +149,7 @@ This file describes the design, not the status of each item.
 - **Start page** (`StartPage.svelte`): search box; bookmarks and most-visited tiles (on by default); recently closed (off by default; hidden in private tabs); clock (off by default; ticks once a minute, only while shown). Look: wallpapers, two-colour gradients and solid colours (`background.ts`), or your own picture with a darken slider (`Customise.svelte`).
 - **Accent colour** (`Customise.svelte`, `theme.ts`): "profile" (the default: the colour of the profile in front), a set of presets, and a custom colour. The accent also colours the logo and the window, notification and shortcut icons (`brand.rs`, OD-034). Main tabs are blue by default.
 - **Dark shade** (`Settings.dark_shade`, OD-034): grey, dark (default) or black. It sets how dark the dark theme is (`theme.ts` `DARK_TINT`).
-- **Error pages** (`ErrorPage.svelte`): offline and connection errors are drawn by the browser with a retry. With reduced motion the animation is hidden.
+- **Error pages** (`ErrorPage.svelte`, all texts in `errors.ts`): offline and connection errors, error statuses without a page of the site, and pages the ad blocker stopped ("Open anyway") are drawn by the browser with a retry. With reduced motion the animation is hidden.
 - **Site permissions** (`SitePermissions.svelte`, Settings): lists the choices WebView2 saved and lets you change or forget them. See [IPC.md](IPC.md) `permissions`.
 - **Downloads button** (`DownloadsButton.svelte`): progress in the top bar, and a list of the downloads of this run (kept in memory, see `downloads.rs`).
 - **Glass notifications** (`Toasts.svelte`): in-app messages use a blurred background.

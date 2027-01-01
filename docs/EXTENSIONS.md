@@ -174,6 +174,19 @@ subdomains too.
 - Agents cannot change the websites. On a private tab or in the secret profile the menu does not offer the website in front, because the
   choice is stored outside of them.
 
+## Copy from Main (OD-049)
+
+`ext_copy_data` (`app/extcopy.rs`) puts what an extension saved in Main into its copy in one other session. Needs the setting `ext_share`.
+
+- A hidden page of the extension (`manifest.json#flux-copy`) in Main's profile reads `storage.local` and `storage.sync`. A second one in the
+  target writes them, removes what is not among them, and starts the extension again. The new values go in first, so a stop halfway loses
+  nothing. The extension is switched on in the target if it was off.
+- Not copied: `storage.session`, IndexedDB, cookies, files. An extension that keeps its sign-in there has to be signed in by hand.
+- It is one copy at one time, not a link: later changes stay where they are made. A service that renews its sign-in key at each use may sign
+  one of the two out.
+- It stops when the target is locked or deleted, its connection changes, its data is cleared, or the switch goes off. 20 s for each step, 32 MB.
+- Test: `data_of_main_goes_where_the_user_sends_it` in `e2e_ext`.
+
 ## UI
 
 - Toolbar: puzzle button (panel of all extensions + Manage) and one icon per pinned extension, right of the Shields button.

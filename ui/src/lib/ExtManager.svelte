@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, newTab } from "./store.svelte";
   import { menuAt } from "./ui.svelte";
-  import { extItems } from "./actions";
+  import { copyExt, copyTargets, extItems } from "./actions";
   import { send } from "./ipc.svelte";
   import { feat } from "./edition";
   import { COMPAT } from "./extcompat";
@@ -13,6 +13,8 @@
   let open = $state<string | null>(null);
   const exts = $derived(app.s.extensions ?? []);
   const accounts = $derived(app.s.sessions.filter((s) => !s.temporary && !s.home && !isLocked(s)));
+  const targets = $derived(copyTargets().map((s) => s.id));
+  const share = $derived(!!app.s.settings.ext_share);
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
   /** What starts it in an isolated session by itself. */
@@ -36,6 +38,11 @@
   <input class="field" placeholder="Or paste a Chrome Web Store link or ID" aria-label="Chrome Web Store link or ID" bind:value={input} />
   <button class="btn" type="submit" disabled={!input.trim()}>Add</button>
 </form>
+
+{#if exts.length && targets.length}
+  <div class="share"><span>Copy from Main<span class="muted">Lets an extension take its sign-in and settings from Main into another profile or session, so you set it up once. You choose each copy yourself, under "Where it works" of the extension.</span></span>
+    <button class="swt" role="switch" aria-checked={share} aria-label="Copy from Main" onclick={() => send({ cmd: "set_settings", settings: { ext_share: !share } })}><i></i></button></div>
+{/if}
 
 {#if !exts.length}
   <div class="none"><Icon name="puzzle" size={32} /><p>No extensions yet.</p></div>
@@ -65,7 +72,7 @@
             {/if}
             {#if accounts.length > 1}
               <fieldset disabled={!e.enabled}><legend>{app.s.sessions.some((s) => s.space) ? "Profiles and sessions it works in" : "Sessions it works in"}</legend>
-                {#each accounts as s (s.id)}<label><input type="checkbox" checked={!e.off_sessions.includes(s.id) && !e.waiting.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">not started yet</span>{/if}</label>{/each}
+                {#each accounts as s (s.id)}<div class="acc"><label><input type="checkbox" checked={!e.off_sessions.includes(s.id) && !e.waiting.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">not started yet</span>{/if}</label>{#if share && targets.includes(s.id)}<button class="btn" aria-label="Copy {e.name} from Main to {s.name}" onclick={() => copyExt(e, s)}>Copy from Main…</button>{/if}</div>{/each}
               </fieldset>
             {/if}
           {/if}
@@ -97,5 +104,7 @@
   .det span { display: grid; } .partial { color: var(--warn); } .limited { color: var(--danger); }
   .why { gap: 4px; margin: 4px 0 0; padding-left: 20px; list-style: disc; font-size: 12px; color: var(--text-muted); }
   fieldset { border: 0; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; } legend { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .share { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; } .share > span { flex: 1; display: grid; gap: 2px; } .share .muted { font-size: 12px; line-height: 1.4; }
+  .acc { display: flex; align-items: center; gap: 12px; min-height: 28px; } .acc label { flex: 1; min-width: 0; } .acc .btn { flex: none; }
   fieldset label { display: flex; align-items: center; gap: 8px; } fieldset i { width: 8px; height: 8px; border-radius: 50%; }
 </style>

@@ -56,6 +56,8 @@ section 5 are carried here with their old numbers.
 | [OD-046](OD-046-links-of-isolated-tabs.md) | Links of an isolated tab stay in its session and stand in a group; the menu can open them in Main | Group named after the session | R32-7 | Requested by the owner 2026-12-31 (chat) |
 | [OD-047](OD-047-memory-on-demand.md) | Use memory only for what is needed: unload old tabs, extensions on demand in isolated tabs, the debugging port for one run, the secret profile at rest | Six ideas and "off means off" | R33-* | Requested by the owner 2026-12-31 (chat) |
 | [OD-048](OD-048-private-pictures-convert-extension-sites.md) | Pictures of private tabs, converting a tab to another session, extensions for certain websites | Hidden by default; the page loads again in its new session; an extension runs only while its website is open | R33-17..19 | Requested by the owner 2026-12-31 (chat) |
+| [OD-049](OD-049-copy-extension-data-from-main.md) | Copy an extension's sign-in and settings from Main into another profile | A switch, off by default; one extension and one session at a time; only from Main | R33-22 | Requested by the owner 2027-01-01 (chat) |
+| [OD-050](OD-050-memory-that-adapts.md) | Shared processes when they pay, habits, stepping aside for full-screen apps; ad blocking stays in Flux | All on by default, each with a setting; habits stay on the computer; the engine's own rules were tried and not built | R33-23 to R33-27 | Requested by the owner 2027-01-01 (chat) |
 
 ## Doc conflicts (fix the lower-authority doc)
 

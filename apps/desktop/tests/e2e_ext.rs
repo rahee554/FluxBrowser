@@ -5,6 +5,7 @@
 //! action popup + options page), checks it in two accounts, per-account and global disable, the popup view,
 //! the options tab and removal.
 //! `update_keeps_data_and_windows_are_windows`: two versions of a made-up package, and a window of its own.
+//! `data_of_main_goes_where_the_user_sends_it`: "Copy from Main" (OD-049).
 //! `a_side_panel_stays_beside_its_tab`: a made-up package with a side panel and tab groups.
 //! `store_ubo_lite_and_dark_reader` needs internet (Chrome Web Store); it only reports what works.
 use serde_json::{json, Value};
@@ -122,6 +123,11 @@ fn listen() -> Arc<Mutex<Vec<String>>> {
 }
 
 fn start(tag: &str) -> (Guard, Api, PathBuf) {
+    start_with(tag, "")
+}
+
+/// `args` go to the engine.
+fn start_with(tag: &str, args: &str) -> (Guard, Api, PathBuf) {
     let dir = std::env::temp_dir().join(format!("flux-e2e-ext-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -139,6 +145,7 @@ fn start(tag: &str) -> (Guard, Api, PathBuf) {
         Command::new(env!("CARGO_BIN_EXE_flux"))
             .env("FLUX_AUTOMATION", "1")
             .env("FLUX_DATA_DIR", &dir)
+            .env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
             .spawn()
             .expect("spawn flux"),
     );
@@ -408,6 +415,156 @@ fn update_keeps_data_and_windows_are_windows() {
         tabs,
         "a tab opened"
     );
+}
+
+const DEBUG: &str = "127.0.0.1:9394";
+
+/// Sends `cmd` as the interface does: the API refuses what only the user may do. A text frame of a WebSocket, as little
+/// of it as this needs.
+fn as_user(cmd: &Value) {
+    let mut s = TcpStream::connect(DEBUG).unwrap();
+    write!(s, "GET /json/list HTTP/1.1\r\nHost: {DEBUG}\r\n\r\n").unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (mut list, mut buf) = (String::new(), [0u8; 4096]);
+    while let Ok(n @ 1..) = s.read(&mut buf) {
+        list.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if list.trim_end().ends_with(']') {
+            break;
+        }
+    }
+    let pages: Value = serde_json::from_str(&list[list.find("\r\n\r\n").unwrap()..]).unwrap();
+    let chrome = pages.as_array().unwrap().iter().find(|p| {
+        let u = p["url"].as_str().unwrap_or("");
+        u.starts_with("flux:") || u.contains("://flux.")
+    });
+    let path = chrome.expect("the interface")["webSocketDebuggerUrl"]
+        .as_str()
+        .and_then(|u| u.split_once(DEBUG))
+        .unwrap()
+        .1
+        .to_string();
+    let mut s = TcpStream::connect(DEBUG).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {DEBUG}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
+    let n = s.read(&mut buf).unwrap();
+    assert!(buf[..n].starts_with(b"HTTP/1.1 101"), "no socket");
+    let js = format!("window.ipc.postMessage({})", json!(cmd.to_string()));
+    let msg = json!({"id":1,"method":"Runtime.evaluate","params":{"expression":js}}).to_string();
+    // Final text frame, masked with zeros.
+    let mut frame = vec![0x81, 0x80 | 126];
+    frame.extend((msg.len() as u16).to_be_bytes());
+    frame.extend([0; 4]);
+    frame.extend(msg.as_bytes());
+    assert!(msg.len() > 125);
+    s.write_all(&frame).unwrap();
+    let n = s.read(&mut buf).unwrap();
+    let said = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert!(
+        said.contains("\"id\":1") && !said.contains("exception"),
+        "{said}"
+    );
+}
+
+/// Its worker says at every start what it has saved, and saves something of its own the first time.
+fn saver(dir: &Path) -> PathBuf {
+    let manifest =
+        json!({"manifest_version":3,"name":"Flux Saver Test","version":"1.0","key":PACKAGE_KEY,
+        "permissions":["storage"],"host_permissions":["http://127.0.0.1/*"],
+        "action":{"default_popup":"w.html"},"background":{"service_worker":"sw.js"}})
+        .to_string();
+    let sw = r#"(async()=>{const s=chrome.storage.local,{who,hard,mine}=await s.get(null);
+if(!who){const me=crypto.randomUUID();await s.set({who:me,['only-'+me]:1,hard:{q:"'\"`\\</script>\u2028é",n:[1,null]}});await chrome.storage.sync.set({sy:me});}
+const a=await s.get(null),y=await chrome.storage.sync.get(null);
+await fetch('http://127.0.0.1:8799/?'+(who?'again':'first')+'='+a.who+'&keys='+Object.keys(a).length+'&own='+(('only-'+a.who) in a)+'&sync='+y.sy+'&hard='+(a.hard.q==="'\"`\\</script>\u2028é"&&a.hard.n[1]===null))})()"#;
+    let files = [
+        ("manifest.json", manifest.as_str()),
+        ("sw.js", sw),
+        ("w.html", "<!doctype html><title>x</title>"),
+    ];
+    pack(dir.join("saver.zip"), &files)
+}
+
+/// What an extension saved in Main replaces what it saved in one other session, and nowhere else. Only with the switch,
+/// only from the interface, never into a private session.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn data_of_main_goes_where_the_user_sends_it() {
+    let beacons = beacon_server();
+    let port = DEBUG.split_once(':').unwrap().1;
+    let (_g, mut api, dir) = start_with("copy", &format!("--remote-debugging-port={port}"));
+    let url = format!("{FIX}/index.html");
+    // The names reported so far by a start of its worker, oldest first.
+    let heard = |kind: &str| -> Vec<String> {
+        let all = beacons.lock().unwrap();
+        let of = all.iter().filter_map(|l| {
+            let rest = l.split_once(&format!("?{kind}="))?.1;
+            Some(rest.split(' ').next()?.to_string())
+        });
+        of.collect()
+    };
+    let who = |l: &str| l.split('&').next().unwrap().to_string();
+    api.call(json!({"cmd":"new_tab","url":url,"mode":"shared"}));
+    let file = saver(&dir);
+    api.call(json!({"cmd":"ext_install_file","path":file.to_str().unwrap()}));
+    let id = confirm(&mut api, "Flux Saver", 20);
+    wait_for("Main has saved", 30, || heard("first").len() == 1);
+    let main = who(&heard("first")[0]);
+    let mut others = vec![];
+    for n in 2..=3 {
+        let t = api.new_tab(&url);
+        others.push(session_of(&mut api, &t));
+        let s = others.last().unwrap().clone();
+        api.call(json!({"cmd":"ext_set_session","id":id,"session_id":s,"enabled":true}));
+        wait_for("another session has saved", 30, || {
+            heard("first").len() == n
+        });
+    }
+    assert_ne!(who(&heard("first")[1]), main, "each has its own");
+
+    let copy = json!({"cmd":"ext_copy_data","id":id,"session_id":others[0]});
+    let mut req = copy.clone();
+    req["token"] = json!(api.token);
+    writeln!(api.w, "{req}").unwrap();
+    let mut l = String::new();
+    api.r.read_line(&mut l).unwrap();
+    assert!(l.contains("only the user"), "{l}");
+    // The switch is off.
+    as_user(&copy);
+    sleep(Duration::from_secs(4));
+    assert!(heard("again").is_empty(), "{:?}", heard("again"));
+
+    as_user(&json!({"cmd":"set_settings","settings":{"ext_share":true}}));
+    wait_for("the switch", 10, || {
+        api.state()["settings"]["ext_share"] == true
+    });
+    let private = api.call(json!({"cmd":"new_tab","url":url,"mode":"temporary"}))["active_tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = session_of(&mut api, &private);
+    as_user(&json!({"cmd":"ext_copy_data","id":id,"session_id":p}));
+    sleep(Duration::from_secs(3));
+    assert!(heard("again").is_empty(), "{:?}", heard("again"));
+
+    as_user(&copy);
+    // Started again with the data of Main: all of it, and nothing of its own left.
+    let want = format!("{main}&keys=3&own=true&sync={main}&hard=true");
+    let end = Instant::now() + Duration::from_secs(12);
+    while !heard("again").contains(&want) {
+        assert!(
+            Instant::now() < end,
+            "wanted {want}, heard {:?}",
+            beacons.lock().unwrap()
+        );
+        sleep(Duration::from_millis(300));
+    }
+    sleep(Duration::from_secs(2));
+    assert_eq!(heard("again"), [want], "only one session started again");
+    assert_eq!(heard("first").len(), 3);
+    // Neither the command nor the data is in the log.
+    let log = std::fs::read_to_string(dir.join("logs/flux.log")).unwrap_or_default();
+    assert!(log.contains("copied from Main"), "where is the log?");
+    assert!(!log.contains(&main), "data in the log");
 }
 
 /// The button of an extension with a side panel opens it beside the tab in front, and only there; the button closes it

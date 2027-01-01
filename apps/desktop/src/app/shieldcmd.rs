@@ -10,7 +10,7 @@ pub struct ShieldState {
     blocked: HashMap<String, u32>,
     total: u64,
     sites_off: Vec<String>,
-    /// Switched off from a tab of the secret profile: until Flux ends, and never written down.
+    /// Switched off from a private tab or one of the secret profile: until Flux ends, and never written down.
     sites_off_secret: Vec<String>,
 }
 
@@ -272,7 +272,7 @@ impl App {
                     return true;
                 };
                 let front = self.b.active_tab_id.as_deref();
-                let secret = front.is_some_and(|t| self.is_secret(t));
+                let secret = front.is_some_and(|t| self.is_private_tab(t));
                 self.shield.sites_off_secret.retain(|x| *x != h);
                 if !enabled && secret {
                     self.shield.sites_off_secret.push(h);

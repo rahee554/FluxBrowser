@@ -34,6 +34,9 @@ pub struct Browser {
     pub deleted_profiles: Vec<String>,
     /// Tab id -> time of its last automatic crash reload (loop guard, not persisted).
     crash_retry: std::collections::HashMap<String, i64>,
+    /// The tab whose links were opened last, and the newest of them. Going to another tab ends it.
+    linked: Option<(String, String)>,
+    pub habits: crate::habits::Habits,
     pub bookmarks: Vec<Bookmark>,
     /// Newest first.
     pub history: Vec<HistoryEntry>,
@@ -72,6 +75,8 @@ impl Default for Browser {
             dirty: true,
             deleted_profiles: vec![],
             crash_retry: Default::default(),
+            linked: None,
+            habits: Default::default(),
             bookmarks: vec![],
             history: vec![],
             history_rev: 0,
@@ -117,6 +122,8 @@ impl Browser {
             dirty: false,
             deleted_profiles: vec![],
             crash_retry: Default::default(),
+            linked: None,
+            habits: Default::default(),
             bookmarks: vec![],
             history: vec![],
             history_rev: 0,
@@ -290,6 +297,8 @@ impl Browser {
             HistoryRange::LastHour => self.history.retain(|h| now - h.at > 3_600_000),
             HistoryRange::LastDay => self.history.retain(|h| now - h.at > 86_400_000),
         }
+        // They know days, not hours.
+        self.forget_habits(None);
         self.history_rev += 1;
         self.dirty = true;
     }
@@ -915,12 +924,49 @@ impl Browser {
             t.workspace_id = ws;
             t.group_id = group;
         }
+        self.put_beside(from, &id);
         if background || !here {
             self.wake(std::slice::from_ref(&id));
         } else {
             self.activate(&id, now);
         }
         Ok(id)
+    }
+
+    /// The new tab `id` stands right after `from`, or after those that `from` opened just before: three links opened behind
+    /// a page stand in the order they were clicked. Never inside a split, among pinned tabs or in a group it is not in.
+    fn put_beside(&mut self, from: &str, id: &str) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let new = self.tabs.remove(i);
+        let near = |t: &Tab| t.workspace_id == new.workspace_id && t.pinned == new.pinned;
+        let last = self.linked.take().filter(|(f, l)| {
+            let same = |t: &Tab| near(t) && t.group_id == new.group_id;
+            f == from && self.tab(l).is_some_and(same)
+        });
+        let anchor = last.map_or(from.to_string(), |(_, l)| l);
+        let at = match self.tab(&anchor) {
+            // After a pinned tab comes the first place that is not pinned.
+            Some(a) if a.pinned => {
+                let own = |t: &Tab| near(t) && new.group_id.is_some() && t.group_id == new.group_id;
+                let first = self.tabs.iter().position(own);
+                first.or_else(|| self.tabs.iter().position(near))
+            }
+            Some(a) => {
+                let group = a
+                    .group_id
+                    .clone()
+                    .filter(|g| new.group_id.as_ref() != Some(g));
+                let split = self.with_split(std::slice::from_ref(&anchor));
+                let beside =
+                    |t: &Tab| split.contains(&t.id) || (group.is_some() && t.group_id == group);
+                self.tabs.iter().rposition(beside).map(|i| i + 1)
+            }
+            None => None,
+        };
+        self.tabs.insert(at.unwrap_or(self.tabs.len()), new);
+        self.linked = Some((from.to_string(), id.to_string()));
     }
 
     /// The session, if it is an isolated one.
@@ -936,7 +982,11 @@ impl Browser {
         if self.isolated(&t.session_id).is_none() {
             return Err("This is not an isolated tab".into());
         }
-        self.open_behind(Some(url), Some(SessionMode::Main), None, None, now)
+        let id = self.open_behind(Some(url), Some(SessionMode::Main), None, None, now)?;
+        if self.tab(from).map(|t| &t.workspace_id) == self.tab(&id).map(|t| &t.workspace_id) {
+            self.put_beside(from, &id);
+        }
+        Ok(id)
     }
 
     /// `new` was opened by a link of the isolated tab `from`: both stand in a group with the name of their session.
@@ -1127,6 +1177,9 @@ impl Browser {
             if p.state == TabState::Active {
                 p.state = TabState::Background;
             }
+        }
+        if self.active_tab_id.as_deref() != Some(id) {
+            self.linked = None;
         }
         let t = self.tab_mut(id).unwrap();
         t.last_active_at = now;
@@ -2297,6 +2350,73 @@ impl Browser {
             .collect();
         cand.sort();
         cand
+    }
+
+    /// Website and session of each tab that was used in the last day of use (`perf::worth_sharing`).
+    pub fn tabs_in_use(&self) -> Vec<(String, String)> {
+        let last = self.tabs.iter().map(|t| t.last_active_at).max();
+        let since = last.unwrap_or(0) - 86_400_000;
+        let used = self.tabs.iter().filter(|t| t.last_active_at >= since);
+        used.filter_map(|t| {
+            let site = crate::site::Site::of(&t.url)?.name;
+            Some((site, t.session_id.clone()))
+        })
+        .collect()
+    }
+
+    /// Forget one website, or all. Its pages that are open now would bring it back at once.
+    pub fn forget_habits(&mut self, site: Option<&crate::site::Site>) {
+        for t in &self.tabs {
+            if site.is_none_or(|s| s.has_url(&t.url)) {
+                self.habits.hush(&t.id, &t.url);
+            }
+        }
+        self.habits.forget(|s| site.is_none_or(|x| x.name == s));
+    }
+
+    /// Nothing is learned from private tabs, the secret profile and the tabs of agents.
+    pub fn habits_tick(&mut self, focused: bool, now: i64) {
+        let mut h = std::mem::take(&mut self.habits);
+        if self.settings.memory_saver.habits {
+            h.closed(|id| self.tab(id).is_some());
+            for t in &self.tabs {
+                let known = self.session(&t.session_id).is_some_and(|s| !s.discreet());
+                // A page that did not load is not in the history either.
+                if known && t.workspace_id != AGENT_SPACE && !self.errors.contains_key(&t.id) {
+                    let looks = self.is_on_screen(&t.id).then_some(focused);
+                    h.tab(&t.id, &t.url, looks, now);
+                }
+            }
+        } else {
+            h.clear();
+        }
+        self.habits = h;
+    }
+
+    /// Seconds until this tab is unloaded, where others are after `usual`. Of a website used daily only the tab used last
+    /// stays: thirty tabs of it would take the memory of all others.
+    pub fn unload_after(&self, id: &str, usual: u32, now: i64) -> Option<u32> {
+        let ms = &self.settings.memory_saver;
+        let learned = ms.habits && ms.mode != crate::model::SaverMode::Custom;
+        let Some(t) = self.tab(id).filter(|_| learned) else {
+            return Some(usual);
+        };
+        let Some(site) = crate::site::Site::of(&t.url) else {
+            return Some(usual);
+        };
+        let after = self.habits.unload(&site.name, usual, now);
+        let newer = |o: &&Tab| {
+            // A tab that is left gets the time of the one that is opened.
+            o.id != t.id
+                && (o.last_active_at > t.last_active_at || self.is_on_screen(&o.id))
+                && o.session_id == t.session_id
+                && o.state.is_live()
+                && site.has_url(&o.url)
+        };
+        match after {
+            None if self.tabs.iter().any(|o| newer(&o)) => Some(usual),
+            a => a,
+        }
     }
 
     /// Background tabs idle longer than `suspend_after_min` (0 = off). Read-only: the caller sleeps each
@@ -3661,6 +3781,120 @@ mod tests {
         assert_eq!(b.lru_overflow(8 * 60_000 + 1, &[]), vec![a.clone()]);
         // overflow only marks the tab for freezing: its state stays live (no destroy, no reload)
         assert_eq!(b.tab(&a).unwrap().state, TabState::Background);
+    }
+
+    #[test]
+    fn a_link_opens_beside_its_tab() {
+        let mut b = Browser::default();
+        let mut open = |n: i64| b.new_tab(Some("a.com"), None, None, None, n).unwrap();
+        let t: Vec<String> = (0..5).map(&mut open).collect();
+        let order = |b: &Browser| -> Vec<String> { b.tabs.iter().map(|t| t.id.clone()).collect() };
+        let at = |b: &Browser, id: &str| b.tabs.iter().position(|t| t.id == id).unwrap();
+        let first = at(&b, &t[0]);
+        b.activate(&t[1], 10);
+        let mut link =
+            |from: &str, back: bool| b.open_linked(from, "https://x.test/", back, 11).unwrap();
+        let (x, y) = (link(&t[1], true), link(&t[1], true));
+        assert_eq!(
+            order(&b)[first..first + 5],
+            [&t[0], &t[1], &x, &y, &t[2]].map(String::clone)
+        );
+        // After a look at another tab the next link stands beside its page again.
+        b.activate(&t[3], 12);
+        b.activate(&t[1], 13);
+        let z = b.open_linked(&t[1], "https://x.test/", false, 14).unwrap();
+        assert_eq!(at(&b, &z), at(&b, &t[1]) + 1);
+        assert_eq!(b.active_tab_id.as_ref(), Some(&z));
+        // From the last one it is the end; from a pinned one the first place after the pinned.
+        let end = b.open_linked(&t[4], "https://x.test/", true, 15).unwrap();
+        assert_eq!(order(&b).last(), Some(&end));
+        b.pin_tabs(&[t[0].clone(), t[2].clone()], true);
+        let p = b.open_linked(&t[2], "https://x.test/", true, 16).unwrap();
+        let loose = b.tabs.iter().filter(|t| !t.pinned);
+        assert_eq!(loose.map(|t| &t.id).next(), Some(&p));
+        let q = b.open_linked(&t[2], "https://x.test/", true, 17).unwrap();
+        assert_eq!(at(&b, &q), at(&b, &p) + 1);
+    }
+
+    #[test]
+    fn a_link_opens_beside_a_split_and_in_its_group() {
+        let mut b = Browser::default();
+        let mut open = |n: i64| b.new_tab(Some("a.com"), None, None, None, n).unwrap();
+        let t: Vec<String> = (0..5).map(&mut open).collect();
+        let at = |b: &Browser, id: &str| b.tabs.iter().position(|t| t.id == id).unwrap();
+        let g = b.create_group("G", "blue", &[t[1].clone(), t[2].clone()]);
+        let n = b.open_linked(&t[1], "https://x.test/", true, 9).unwrap();
+        assert_eq!(b.tab(&n).unwrap().group_id, Some(g));
+        assert_eq!(
+            [at(&b, &n), at(&b, &t[2])],
+            [at(&b, &t[1]) + 1, at(&b, &t[1]) + 2]
+        );
+        // From a pinned tab of a group: to the others of it, not among strangers.
+        let (mut b, t) = (b, t);
+        b.create_group("H", "red", &[t[0].clone(), t[4].clone()]);
+        b.pin_tabs(&t[..1], true);
+        let n = b.open_linked(&t[0], "https://x.test/", true, 10).unwrap();
+        assert_eq!(at(&b, &n) + 1, at(&b, &t[4]));
+    }
+
+    #[test]
+    fn habits_are_learned_from_normal_tabs_only() {
+        let (mut b, min) = (Browser::default(), 60_000);
+        let n = b
+            .new_tab(Some("https://a.com"), None, None, None, 1)
+            .unwrap();
+        b.activate(&n, 1);
+        b.habits_tick(false, 1);
+        assert_eq!(b.habits.json(), "{}", "the user works elsewhere");
+        b.habits_tick(true, 1);
+        assert!(b.habits.json().contains("a.com"));
+        let p = b
+            .new_tab(
+                Some("https://p.com"),
+                Some(SessionMode::Temporary),
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+        b.activate(&p, 2);
+        b.habits_tick(true, 2);
+        b.habits_tick(true, 2 + 11 * min);
+        assert!(!b.habits.json().contains("p.com"));
+        assert_eq!(b.unload_after(&n, 3600, 3), Some(3600));
+        b.activate(&n, 3);
+        b.clear_history(HistoryRange::All, 3);
+        b.habits_tick(true, 4);
+        assert_eq!(
+            b.habits.json(),
+            "{}",
+            "the open page does not bring it back"
+        );
+        b.tab_mut(&n).unwrap().url = "https://a.com/next".into();
+        b.habits_tick(true, 5);
+        assert!(b.habits.json().contains("a.com"));
+        b.clear_site_history(&crate::site::Site::of("https://a.com").unwrap());
+        b.habits_tick(true, 6);
+        assert_eq!(b.habits.json(), "{}");
+        for d in 0..5 {
+            b.habits.seen("a.com", false, d * 1440 * min);
+        }
+        let now = 4 * 1440 * min;
+        assert_eq!(b.unload_after(&n, 3600, now), None, "used daily");
+        let m = b
+            .new_tab(Some("https://a.com/2"), None, None, None, now)
+            .unwrap();
+        b.activate(&m, now);
+        assert_eq!(
+            b.unload_after(&n, 3600, now),
+            Some(3600),
+            "a newer tab of it"
+        );
+        assert_eq!(b.unload_after(&m, 3600, now), None);
+        b.settings.memory_saver.habits = false;
+        b.habits_tick(true, now);
+        assert_eq!(b.habits.json(), "{}");
+        assert_eq!(b.unload_after(&m, 3600, now), Some(3600));
     }
 
     #[test]

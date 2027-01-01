@@ -95,6 +95,20 @@ impl Api {
             sleep(Duration::from_millis(250));
         }
     }
+    /// Wait until `Tab.error` is as asked.
+    fn until_error(&mut self, id: &str, want: fn(&Value) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let st = self.call(json!({"cmd":"get_state"}))["state"].clone();
+            let mut tabs = st["tabs"].as_array().unwrap().iter();
+            let got = tabs.find(|t| t["id"] == id).unwrap()["error"].clone();
+            if want(&got) {
+                return;
+            }
+            assert!(Instant::now() < end, "the error of the tab stays {got}");
+            sleep(Duration::from_millis(250));
+        }
+    }
     fn list(&mut self, id: &str, extra: Value) -> Vec<Value> {
         let mut req = json!({"cmd":"net_list","id":id});
         req.as_object_mut()
@@ -358,6 +372,18 @@ fn shields_block_hide_strip_and_gpc() {
         3,
         "frame/worker blocks not counted"
     );
+
+    // 9c. A whole page that is blocked says so, also with a fragment, and opens once the site is allowed.
+    api.call(
+        json!({"cmd":"navigate","id":tab,"url":"http://blocked.localhost:8795/index.html#part"}),
+    );
+    api.until_error(&tab, |e| e == "blocked");
+    api.call(json!({"cmd":"shield_site","host":"blocked.localhost","enabled":false}));
+    api.call(json!({"cmd":"reload","id":tab}));
+    api.until_error(&tab, |e| e.is_null());
+    api.call(json!({"cmd":"shield_site","host":"blocked.localhost","enabled":true}));
+    api.call(json!({"cmd":"navigate","id":tab,"url":format!("{FIX}/index.html")}));
+    api.until_error(&tab, |e| e.is_null());
 
     // 10. WebRTC does not expose local/public addresses.
     let rtc = "new Promise(res=>{const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.createDataChannel('x');const c=[];pc.onicecandidate=e=>{if(e.candidate)c.push(e.candidate.candidate)};pc.createOffer().then(o=>pc.setLocalDescription(o));setTimeout(()=>{pc.close();res(c.join('|'))},4000)})";

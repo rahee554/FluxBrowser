@@ -15,6 +15,7 @@ mod dns;
 mod downloads;
 mod ext;
 mod fetch;
+mod habits;
 mod ipc;
 mod logins;
 mod model;
@@ -250,6 +251,8 @@ pub enum Ev {
     PageFocus(String, platform::Press),
     /// The main document of a tab failed to load, or a new navigation cleared that.
     LoadError(String, Option<model::LoadError>),
+    /// The network blocks the host of this address, which just failed to load in this tab.
+    NetworkBlocked(String, String),
     /// A navigation began in this tab. What it shows stays until the new document arrives.
     LoadStart(String),
     /// `window.close()` in a page, or an extension closing the tab.
@@ -324,6 +327,12 @@ pub enum Ev {
     Snap(String, String),
     /// The engine did not pause this tab.
     PauseRefused(String),
+    /// The page of this tab records the screen (the user may still say no).
+    Records(String),
+    /// Another program fills the screen (app/aside.rs): time to look whether it still does.
+    AsideLook,
+    /// Asked before a pause (`App::ask_call`): no call runs in this tab.
+    NoCall(String, bool),
     /// Picture (JPEG) of a tab about to sleep; None = there is none. Never on disk: the tab may be private.
     Thumb(String, Option<Vec<u8>>),
     Download(String, i32),
@@ -535,6 +544,18 @@ fn headless_asked() -> bool {
         || std::env::var("FLUX_HEADLESS").as_deref() == Ok("1")
 }
 
+/// Tabs of one website in one process for this run? It is decided here, as the engine takes it only at its start.
+fn share_process(b: &browser::Browser) -> bool {
+    let s = &b.settings.memory_saver;
+    if s.share_process || !s.share_auto || s.timers().is_none() {
+        return s.share_process;
+    }
+    let (total, free) = procs::memory();
+    let yes = perf::worth_sharing(&b.tabs_in_use(), total, free);
+    tracing::info!("tabs of one website share a process: {yes}");
+    yes
+}
+
 fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = root.join("WebView2");
     std::fs::create_dir_all(&data_dir)?;
@@ -563,7 +584,7 @@ fn run(root: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // Browser arguments are environment-wide: set before the first WebView exists.
     shield::init_args(&browser.settings.privacy);
     webviews::SHARE_PROCESS.store(
-        browser.settings.memory_saver.share_process,
+        share_process(&browser),
         std::sync::atomic::Ordering::Relaxed,
     );
     webviews::KEEP_PAGE.store(

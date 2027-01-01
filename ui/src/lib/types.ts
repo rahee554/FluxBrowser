@@ -71,6 +71,7 @@ export interface Settings {
   dns_server?: string | null;      // DNS-over-HTTPS address; null = as Windows says (after a restart)
   devtools_side?: DevtoolsSide;    // where the DevTools of a tab open (default "right")
   devtools_esc?: boolean;          // Esc closes the DevTools that have the keyboard (default on)
+  ext_share?: boolean;             // extensions may take their data from Main into another session (default off)
   isolated_tabs?: boolean;         // isolated tabs without Developer Mode (default off)
   auto_update?: boolean;           // look for new versions of Flux and fetch them (default on)
   show_bookmarks_bar?: boolean;   // Bookmarks bar under the address bar (default on; Ctrl+Shift+B)
@@ -106,13 +107,13 @@ export type DevtoolsSide = "right" | "bottom" | "left" | "window";
 /** A page asks for something: the UI shows the question (docs/IPC.md). */
 export interface SignInAsk { tab: string; provider: string; site: string; sessions: string[] } // the first session is the one of the tab
 export interface PermissionAsk { id: number; tab: string; origin: string; kind: PermissionKind; private: boolean }
-export type LoadError = "offline" | "not_found" | "refused" | "timeout" | "failed";
+export type LoadError = "offline" | "not_found" | "refused" | "timeout" | "failed" | "blocked" | "network_blocked" | `http_${number}`;
 export type PermissionKind = "notifications" | "camera" | "microphone" | "location" | "clipboard" | "downloads" | "files" | "fonts" | "windows" | "midi" | "sensors" | "autoplay" | "other";
 export interface SitePermission { origin: string; kind: PermissionKind; state: "allow" | "block" }
 export interface NamedUa { name: string; ua: string }
 export interface CacheSettings { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean }
 export interface MemorySaverSettings { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number; /** Minutes before a paused tab is unloaded; 0 = never. */ unload_min: number;
-  ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean; share_process: boolean; /** Back and Forward from memory; needs a restart. */ keep_page: boolean } // docs/MEMORY.md
+  ram_cap_mb: number | null; never_freeze: string[]; messengers: boolean; share_process: boolean; /** Shared only when it is worth it. */ share_auto: boolean; habits: boolean; step_aside: boolean; /** Back and Forward from memory; needs a restart. */ keep_page: boolean } // docs/MEMORY.md
 export interface ShieldList { id: string; enabled: boolean; name?: string; last_updated?: number | null; rules?: number; error?: string | null }
 export interface ShieldSettings { enabled: boolean; cosmetic: boolean; lists: ShieldList[] }
 export interface PrivacySettings { block_3p_cookies: boolean; tracking_strict: boolean; https_upgrade: boolean;
@@ -339,6 +340,7 @@ export type Cmd =
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean }
   | { cmd: "ext_set_isolated"; id: string; mode: ExtIsolated }
   | { cmd: "ext_set_sites"; id: string; sites: string[] }
+  | { cmd: "ext_copy_data"; id: string; session_id: string }
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }

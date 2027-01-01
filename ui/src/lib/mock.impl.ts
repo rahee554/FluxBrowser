@@ -52,7 +52,7 @@ const st: State = {
     search_url: "https://duckduckgo.com/?q={q}",
     developer: { responsive_toolbar: true, devtools_shortcut: true, dock: true, network_console_panels: true, isolated_accounts: true, cookie_tools: true, load_unpacked_extensions: true, per_tab_ua: true, per_tab_dns: true, page_tools: true, request_rules: true, interceptor: true, api_client: true, json_view: true, agent_control: false, debug_port: false, debug_port_keep: false },
     cache: { smart_clean: false, keep_minutes: 30, max_mb: 1024, trim_cachestorage: false },
-    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, unload_min: 60, keep_page: true, ram_cap_mb: null, never_freeze: ["mail.example.com"], messengers: true, share_process: false },
+    memory_saver: { mode: "balanced", trim_s: 30, freeze_s: 300, idle_s: 1800, unload_min: 60, keep_page: true, ram_cap_mb: null, never_freeze: ["mail.example.com"], messengers: true, share_process: false, share_auto: true, habits: true, step_aside: true },
     shields: {
       enabled: true, cosmetic: true,
       lists: [
@@ -406,6 +406,7 @@ export function mockHandle(c: Cmd): void {
     case "remove_bookmark": st.bookmarks = st.bookmarks!.filter((b) => b.id !== c.id); break;
     case "ext_set_enabled": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.enabled = c.enabled; break; }
     case "ext_set_sites": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.sites = c.sites; break; }
+    case "ext_copy_data": console.debug("[mock ipc]", c); return;
     case "ext_pin": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.pinned = c.pinned; break; }
     case "ext_remove": st.extensions = st.extensions!.filter((e) => e.id !== c.id); break;
   }

@@ -408,6 +408,18 @@ pub fn sample(prev: &mut HashMap<u32, (u64, Instant)>) -> Sample {
         });
     }
     prev.retain(|pid, _| procs.iter().any(|p| p.pid == *pid));
+    let (total_mb, avail_mb) = memory();
+    Sample {
+        at_ms: crate::model::now_ms(),
+        total_mb,
+        avail_mb,
+        me,
+        procs,
+    }
+}
+
+/// Memory of this computer in MB: all, and what is free. Zero if Windows does not say.
+pub fn memory() -> (f64, f64) {
     let mut ms = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -415,13 +427,8 @@ pub fn sample(prev: &mut HashMap<u32, (u64, Instant)>) -> Sample {
     // SAFETY: `ms` is a local with `dwLength` set to its size, as the API requires, and `&mut ms` is a
     // valid out-pointer. No handle is involved. On failure the zeroed fields are harmless.
     let _ = unsafe { GlobalMemoryStatusEx(&mut ms) };
-    Sample {
-        at_ms: crate::model::now_ms(),
-        total_mb: ms.ullTotalPhys as f64 / 1_048_576.0,
-        avail_mb: ms.ullAvailPhys as f64 / 1_048_576.0,
-        me,
-        procs,
-    }
+    let mb = |n: u64| n as f64 / 1_048_576.0;
+    (mb(ms.ullTotalPhys), mb(ms.ullAvailPhys))
 }
 
 enum Msg {
@@ -550,6 +557,16 @@ pub fn hook_view(view: &WebView, tab: &str, private: bool, proxy: &EventLoopProx
             &windows::core::HSTRING::from(crate::perf::INIT_JS),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
+        if let Ok(w27) = wv.cast::<ICoreWebView2_27>() {
+            let (p, t, mut k) = (proxy.clone(), tab.to_string(), 0i64);
+            let _ = w27.add_ScreenCaptureStarting(
+                &ScreenCaptureStartingEventHandler::create(Box::new(move |_, _| {
+                    let _ = p.send_event(Ev::Records(t.clone()));
+                    Ok(())
+                })),
+                &mut k,
+            );
+        }
         let Ok(w4) = wv.cast::<ICoreWebView2_4>() else {
             return;
         };

@@ -24,9 +24,11 @@ use tao::{
 use wry::WebView;
 
 mod agentcmd;
+mod aside;
 mod askcmd;
 mod cdp;
 mod extcmd;
+mod extcopy;
 mod extpanel;
 mod extwin;
 pub mod guard;
@@ -182,6 +184,7 @@ pub struct App {
     shield: ShieldState,
     xt: extcmd::ExtState,
     perf: crate::perf::Perf,
+    aside: aside::Aside,
     background_rev: u64,
     glass_on: bool,
     /// The local automation API; `None` while agent control is off (docs/MCP.md).
@@ -371,6 +374,7 @@ impl App {
             shield,
             xt,
             perf,
+            aside: Default::default(),
             background_rev: crate::assets::background_rev(),
             glass_on,
             agents: None,
@@ -401,6 +405,7 @@ impl App {
         app.save_pending();
         app.load_tab_sleep();
         app.load_notifies();
+        app.load_habits();
         app.ext_init();
         crate::mark("extensions initialised");
 
@@ -813,6 +818,9 @@ impl App {
         if self.focused != focused {
             self.focused = focused;
             crate::procs::set_focused(focused);
+            if focused {
+                self.aside_check();
+            }
             self.seen();
             self.push_state();
         }
@@ -989,6 +997,9 @@ impl App {
         if std::mem::replace(&mut self.agent_active, active) != active {
             self.b.dirty = true;
         }
+        self.aside_tick(&playing);
+        self.b.habits_tick(self.in_front(), now_ms());
+        self.save_habits();
         self.perf_tick(&playing);
         self.ext_tick();
         // Not in the profile of a test or an agent: those come and go.
@@ -1193,6 +1204,7 @@ impl App {
             tracing::error!("the last save failed: {e}");
         }
         self.save_pending();
+        self.save_habits();
         // All is saved. From here on the engine is asked, which may take its time.
         self.exit_pids = self.browser_pids(); // the views are gone below
         crate::notify::clear_all();
@@ -1329,6 +1341,19 @@ impl App {
                 self.ua_live_end(&t);
             }
             Ev::LoadError(t, e) => {
+                // Our own 403 (shield/webview.rs), not one of the site.
+                let top = self.shield.sh.top_of(&t);
+                let e = match e {
+                    Some(LoadError::Http(403))
+                        if self.shield.sh.should_block(&t, &top, &top, "document") =>
+                    {
+                        Some(LoadError::Blocked)
+                    }
+                    e => e,
+                };
+                if e == Some(LoadError::NotFound) {
+                    self.ask_network(&t, top);
+                }
                 match e {
                     Some(_) => self.b.forget_visit(&t, now_ms()),
                     // The name of a session is in the full state only, not in what is sent for one tab.
@@ -1337,6 +1362,12 @@ impl App {
                 }
                 if self.b.set_error(&t, e) {
                     self.finish(); // the page view hides or comes back
+                }
+            }
+            Ev::NetworkBlocked(t, url) => {
+                let same = self.shield.sh.top_of(&t) == url && self.b.errors.contains_key(&t);
+                if same && self.b.set_error(&t, Some(LoadError::NetworkBlocked)) {
+                    self.finish();
                 }
             }
             Ev::CloseTab(t) => {
@@ -1582,6 +1613,11 @@ impl App {
             Ev::CacheSize(mb, before) => self.cache_size_event(mb, before),
             Ev::Snap(t, raw) => self.snap_event(t, raw),
             Ev::PauseRefused(t) => self.pause_refused(&t),
+            Ev::Records(t) => {
+                self.perf.records.insert(t);
+            }
+            Ev::AsideLook => self.aside_look(),
+            Ev::NoCall(t, no_call) => self.pause_answer(&t, no_call),
             Ev::Thumb(t, jpeg) => self.thumb_jpeg_event(t, jpeg),
             Ev::Download(t, d) => self.download_event(t, d),
             // The UI shows a finished download itself, with buttons to open it.
@@ -2318,6 +2354,11 @@ impl App {
                     bottom: f(bottom),
                 };
                 self.views.relayout();
+                // Hidden because nobody can see it (aside.rs), which says itself when that is over.
+                let front = self.b.active_tab_id.as_deref().unwrap_or_default();
+                if self.aside.rests(front) {
+                    return;
+                }
                 // The first one: the interface is there, and `finish` below shows the page together with it.
                 if !std::mem::take(&mut self.views.held) {
                     return;
@@ -2720,6 +2761,7 @@ impl App {
                 return;
             }
             Cmd::ClearSessionData { id } => {
+                self.ext_copy_stop(&id);
                 let profile = self.b.session(&id).map(|s| s.profile.clone());
                 // Leftovers of this profile in other (non-current) proxy environments go too.
                 if let Some(s) = self.b.session(&id) {
@@ -2839,6 +2881,7 @@ impl App {
             | Cmd::ExtSetSession { .. }
             | Cmd::ExtSetIsolated { .. }
             | Cmd::ExtSetSites { .. }
+            | Cmd::ExtCopyData { .. }
             | Cmd::ExtPin { .. }
             | Cmd::ExtRemove { .. }
             | Cmd::ExtUpdate {}

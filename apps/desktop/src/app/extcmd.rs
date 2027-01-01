@@ -84,7 +84,7 @@ pub struct ExtState {
     pub(super) synced: HashSet<String>,
     /// Ids the user was told about: the engine refused their limited copy.
     told: HashSet<String>,
-    busy: HashSet<String>,
+    pub(super) busy: HashSet<String>,
     /// Account and extension: installed again while the account was being synced, so what that sync reports is old.
     redo: HashSet<(String, String)>,
     dirty: HashSet<String>,
@@ -101,6 +101,8 @@ pub struct ExtState {
     spare: Option<Spare>,
     /// Hidden page that delivers a click on a button without a popup.
     click: Option<Spare>,
+    /// Data of an extension on its way from Main to another session.
+    pub(super) copy: Option<super::extcopy::Copy>,
     /// Counter for popup and spare views, so late events of a closed one are ignored.
     pub(super) pop_n: u64,
     /// A button pressed in an account that has no extensions yet: it opens as soon as they are there.
@@ -174,6 +176,7 @@ impl ExtState {
             wanted: Vec::new(),
             spare: None,
             click: None,
+            copy: None,
             pop_n: 0,
             later: None,
             quiet: HashMap::new(),
@@ -313,7 +316,7 @@ impl App {
         self.xt.quiet.contains_key(profile)
     }
 
-    fn ext_sync_profile(&mut self, profile: &str) {
+    pub(super) fn ext_sync_profile(&mut self, profile: &str) {
         if self.xt.busy.contains(profile) {
             self.xt.dirty.insert(profile.to_string());
             return;
@@ -321,7 +324,8 @@ impl App {
         // Without a page of this account, the popup that is about to open there does as well.
         let spare = self.xt.spare.as_ref().filter(|s| s.profile == profile);
         let view = self.views.for_profile(profile);
-        let Some(view) = view.or(spare.map(|s| &s.view)) else {
+        let copy = self.xt.copy.as_ref().and_then(|c| c.view_of(profile));
+        let Some(view) = view.or(spare.map(|s| &s.view)).or(copy) else {
             return;
         };
         // The engine runs no extension in a private profile, so none is put there.
@@ -808,6 +812,7 @@ impl App {
     pub(super) fn ext_views_lost(&mut self) {
         self.ext_close_popup();
         self.xt.click = None;
+        self.xt.copy = None;
         self.xt.windows.clear();
         self.xt.wanted.clear();
         self.views.panels.clear();
@@ -1083,7 +1088,7 @@ impl App {
         Some((self.b.profile_of(tab)?, env, sid))
     }
 
-    fn ext_after(&self, wait: Duration, ev: ExtEv) {
+    pub(super) fn ext_after(&self, wait: Duration, ev: ExtEv) {
         let px = self.proxy.clone();
         std::thread::spawn(move || {
             std::thread::sleep(wait);
@@ -1506,6 +1511,8 @@ impl App {
                 self.xt.spare.take_if(|s| s.n == n);
                 self.xt.click.take_if(|s| s.n == n);
             }
+            ExtEv::CopyTick(n) => self.ext_copy_tick(n),
+            ExtEv::CopySaid(n, said) => self.ext_copy_said(n, said),
             ExtEv::WindowClose(n) => self.ext_window_close(n),
             ExtEv::Command(id, name, own) => self.ext_command(&id, &name, own),
             ExtEv::Started(tab, names) => {
@@ -1709,6 +1716,7 @@ impl App {
                 }
             }
             Cmd::ExtSetSites { id, sites } => self.ext_set_sites(id, sites),
+            Cmd::ExtCopyData { id, session_id } => self.ext_copy(id, session_id),
             Cmd::ExtPin { id, pinned } => {
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {
                     e.pinned = *pinned;
@@ -1756,7 +1764,7 @@ fn popup_rect(anchor: (f64, f64), size: (f64, f64), win: (f64, f64)) -> wry::Rec
 }
 
 /// Outside the window: WebView2 still lays out and paints the page, which a hidden view would not do.
-fn hidden_rect(size: (f64, f64)) -> wry::Rect {
+pub(super) fn hidden_rect(size: (f64, f64)) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::LogicalPosition::new(-4000.0, 0.0).into(),
         size: wry::dpi::LogicalSize::new(size.0, size.1).into(),

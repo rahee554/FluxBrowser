@@ -4,7 +4,7 @@
 
 | Feature | How | Verified by |
 |---|---|---|
-| Ad and tracker blocking | Brave's `adblock` engine (adblock-rust, MPL-2.0). WebView2 `WebResourceRequested` on every page request (frames included); matches get a synthetic 403. The engine is built once and shared; matching runs on the UI thread in microseconds. | `tests/e2e_shield.rs` (script and pixel blocked, net log flag, counters) |
+| Ad and tracker blocking | Brave's `adblock` engine (adblock-rust, MPL-2.0). WebView2 `WebResourceRequested` on every page request (frames included); matches get a synthetic 403; a whole page that is stopped shows Flux's error page with "Open anyway" (`Tab.error` "blocked"). The engine is built once and shared; matching runs on the UI thread in microseconds. | `tests/e2e_shield.rs` (script and pixel blocked, net log flag, counters) |
 | Cosmetic filtering | Host-specific hide CSS injected at document start; generic class/id rules found by reading the page's classes and ids after DOMContentLoaded and load (Rust drives it with ExecuteScript, pages get no bridge). | e2e (`##.ad-banner` computed `display:none`) |
 | Per-site / global / per-session | `shield_site`, `Settings.shields.enabled`, `Session.shields` (true forces on, false forces off). Shields down also stops parameter stripping. | e2e |
 | Tracking parameter stripping | utm_*, fbclid, gclid, msclkid, mc_eid, igshid and others, removed from top-level navigations. | unit + e2e |
@@ -17,6 +17,13 @@
 
 Microsoft Defender SmartScreen is switched off (`webviews.rs`, `browser_args`): Flux does not warn about known dangerous
 sites or downloads. Task SEC-01 is open. Other browser security features are left on.
+
+## What Flux learns (`habits`, OD-050)
+
+To decide which tabs stay loaded, Flux keeps one line for each website in its local database: the last day it was used, which of the seven days up to
+then, and how often its tabs were left and opened again. No addresses, no times of day, at most 500 websites. Nothing from private tabs, the
+secret profile or agents. It is never sent anywhere. Clearing the history (any range) deletes all of it; clearing one site, or one line of the history,
+deletes that site's line; so does switching it off (Settings, Performance, "Learn which sites you come back to") for all.
 
 ## Filter lists
 

@@ -18,9 +18,19 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
 `frozen` at most (never `idle`) unless snapshot succeeded.
 
 ## Policies (Settings → Performance → Memory saver)
-- **Shared processes** (`share_process`, off by default, needs a restart): `--process-per-site`. Six Wikipedia tabs of one session on 2026-12-31:
+- **Shared processes** (`share_auto`, on by default; `share_process` = always): `--process-per-site`, decided at each start by `perf::worth_sharing`
+  from the tabs used in the last day of use and the memory of the computer (OD-050). While tabs share, hidden ones of the website on screen are
+  trimmed after 5 s and paused after 10 s (`SHARED_TIMERS`, not in Custom): a busy hidden tab took the page in front from 32 to 7 frames a second, paused it
+  was back at 32 (debug build, 2027-01-01). `--renderer-process-limit` had no effect either. Six Wikipedia tabs of one session on 2026-12-31:
   538 and 589 MB apart, 380 and 364 MB shared (private, in memory; 7 against 2 page processes). The gentler
   `ProcessPerSiteUpToMainFrameThreshold` had no effect (558 against 560 MB). Sessions never share: each is a profile.
+- **Habits** (`habits`, on; `habits.rs`, OD-050): in Balanced and Max the tab used last of a website looked at on 4 of the last 7 days is not unloaded
+  by time; a website whose tabs were left for 10 minutes three times or more, with at most one return in ten, is unloaded after 10 minutes. With
+  something typed in the page the usual time counts. Kept in `app_state` key `habits`.
+- **Step aside** (`step_aside`, on; `app/aside.rs`, OD-050): after 8 s with another program's window without a title bar over a whole screen, all tabs
+  pause, pinned ones too, and the one in front if Flux is on that screen or minimised. Not: sound, calls, downloads, screen recordings, messaging
+  sites, "Stay active", a sleep time of its own, agents at work, split view in front. Flux looks every 0.5 s whether the screen is free. An upload by a page waits meanwhile.
+- **Calls**: before every pause by time the page is asked whether a call is connected (`ask_call`); if so, again after 30 s.
 - Off / Balanced (trim 15 s, freeze 2 min) / Max (trim 10 s, freeze 60 s) / Custom (own times, idle included).
   Balanced and Max never idle a tab by time, so pages are kept (`model.rs` `timers`, `idle_timer`).
 - Per tab (tab menu): **Stay active**, sleep after 5 / 15 / 30 min, 1 h, 3 h, or as set in Settings (`tab_sleep`,
@@ -43,7 +53,7 @@ capturing (dev), have an open download, or are in a WebRTC call. Forms with unsa
   `Wakes`: `Everywhere` (blockers, themes), `Logins` (password managers, detected by id in `MANAGERS`), `Sites` (one site),
   `Click` (its button). The setting `Isolated` is `Needed` (default), `Always` or `Click`. Live with Bitwarden: 895 MB in six
   isolated sessions with it, 358 MB while it waits (2026-12-31).
-- **Shared processes** above is the same rule: memory only while it helps, and off by default.
+- **Shared processes** above is the same rule: memory only while it helps.
 
 ## Extensions for certain websites (OD-048)
 

@@ -41,13 +41,34 @@ impl TabState {
 
 /// Why a tab's main document did not load (`Tab.error`); the chrome draws the page for it.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(into = "String")]
 pub enum LoadError {
     Offline,
     NotFound,
     Refused,
     Timeout,
     Failed,
+    /// The server answered with this error status and no page of its own: the engine would show Edge's.
+    Http(u16),
+    /// Stopped by the ad blocker (which answers 403).
+    Blocked,
+    /// The DNS server of the network answers with an address that leads nowhere, as ad blockers in routers do.
+    NetworkBlocked,
+}
+
+impl From<LoadError> for String {
+    fn from(e: LoadError) -> String {
+        match e {
+            LoadError::Offline => "offline".into(),
+            LoadError::NotFound => "not_found".into(),
+            LoadError::Refused => "refused".into(),
+            LoadError::Timeout => "timeout".into(),
+            LoadError::Failed => "failed".into(),
+            LoadError::Http(n) => format!("http_{n}"),
+            LoadError::Blocked => "blocked".into(),
+            LoadError::NetworkBlocked => "network_blocked".into(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -496,6 +517,9 @@ pub struct Settings {
     /// Isolated tabs and sessions without Developer Mode (OD-035).
     #[serde(default)]
     pub isolated_tabs: bool,
+    /// Extensions may take their data from Main into another session, when the user asks (OD-049).
+    #[serde(default)]
+    pub ext_share: bool,
     /// DNS-over-HTTPS server for every page; None = as Windows says. Read at startup (dns.rs).
     #[serde(default)]
     pub dns_server: Option<String>,
@@ -812,6 +836,12 @@ pub struct MemorySaverSettings {
     pub messengers: bool,
     /// Tabs of one website in the same session share a renderer process. Read at the start (browser argument).
     pub share_process: bool,
+    /// The same only when it is worth it: several open tabs of one website, or little memory (`perf::worth_sharing`).
+    pub share_auto: bool,
+    /// Websites used daily stay loaded, those nobody comes back to are unloaded early (habits.rs).
+    pub habits: bool,
+    /// Tabs rest while another program fills the screen (app/aside.rs).
+    pub step_aside: bool,
     /// The page a tab showed last stays in memory, so Back and Forward open at once (OD-043). Read at the start.
     pub keep_page: bool,
     /// Pre-MEMORY.md shape ({enabled, level}); read once, never written.
@@ -833,6 +863,9 @@ impl Default for MemorySaverSettings {
             never_freeze: vec![],
             messengers: true,
             share_process: false,
+            share_auto: true,
+            habits: true,
+            step_aside: true,
             keep_page: true,
             enabled: None,
             level: None,
@@ -896,6 +929,9 @@ pub struct SaverPatch {
     pub never_freeze: Option<Vec<String>>,
     pub messengers: Option<bool>,
     pub share_process: Option<bool>,
+    pub share_auto: Option<bool>,
+    pub habits: Option<bool>,
+    pub step_aside: Option<bool>,
     pub keep_page: Option<bool>,
 }
 
@@ -1171,6 +1207,7 @@ impl Default for Settings {
             devtools_side: default_devtools_side(),
             devtools_esc: true,
             isolated_tabs: false,
+            ext_share: false,
             dns_server: None,
             auto_update: true,
             default_session_mode: "isolated".into(),
@@ -1230,6 +1267,7 @@ pub struct SettingsPatch {
     pub devtools_side: Option<String>,
     pub devtools_esc: Option<bool>,
     pub isolated_tabs: Option<bool>,
+    pub ext_share: Option<bool>,
     /// Absent = unchanged; null or "" = clear.
     #[serde(default, deserialize_with = "crate::ipc::some")]
     pub dns_server: Option<Option<String>>,
@@ -1344,6 +1382,7 @@ impl Settings {
         if let Some(v) = p.devtools_esc {
             self.devtools_esc = v;
         }
+        self.ext_share = p.ext_share.unwrap_or(self.ext_share);
         // Switched off in the list of Developer Mode means off, also without it.
         let off = p.developer.as_ref().and_then(|d| d.isolated_accounts) == Some(false);
         self.isolated_tabs = p.isolated_tabs.unwrap_or(self.isolated_tabs && !off);
@@ -1532,6 +1571,9 @@ impl Settings {
             }
             s.messengers = m.messengers.unwrap_or(s.messengers);
             s.share_process = m.share_process.unwrap_or(s.share_process);
+            s.share_auto = m.share_auto.unwrap_or(s.share_auto);
+            s.habits = m.habits.unwrap_or(s.habits);
+            s.step_aside = m.step_aside.unwrap_or(s.step_aside);
             s.keep_page = m.keep_page.unwrap_or(s.keep_page);
             if let Some(l) = m.never_freeze {
                 s.never_freeze = l

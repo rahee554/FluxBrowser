@@ -124,6 +124,13 @@ private tabs and the secret profile, else the page. A tab whose session is unkno
 "blur" Rust shrinks it to 24 pixels before the interface gets it. A picture that no longer fits the rule is dropped at once. Pictures are made in
 memory; none is written to disk. Agents cannot change either rule.
 
+## Extension data from Main (OD-049)
+
+The one way data goes from a session to another: the user sends what an extension saved in Main to one session, after switching on
+`ext_share` and answering a question. Never out of a profile, never into a private or locked one, never for an agent (command and setting
+are both refused). The data passes through the memory of Flux; it is not written to a file or a log, and neither are script errors. In the secret profile it is
+encrypted with the rest while locked.
+
 ## Page tools and run_script (OD-032)
 
 - **Page tools** (`developer.page_tools`, Developer Mode; refused for locked tabs). `snippet_run` runs the user's own code in

@@ -162,6 +162,71 @@ pub fn in_front(hwnd: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize == hwnd
 }
 
+/// Whether the window in front belongs to another program and fills a whole screen, as a game does.
+/// `Some(true)` = the screen that `hwnd` is on.
+pub fn full_screen_over(hwnd: isize) -> Option<bool> {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+        UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
+            WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        },
+    };
+    let (mut r, mut pid, mut name) = (RECT::default(), 0u32, [0u16; 64]);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: every call only reads facts about a window or a screen. The pointers are to locals that live through the
+    // calls, `mi.cbSize` is set as the API asks, and a window that closes meanwhile makes the calls fail.
+    unsafe {
+        let w = GetForegroundWindow();
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() || !IsWindowVisible(w).as_bool() {
+            return None;
+        }
+        let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+        // A maximised window has a title bar. Tools that draw over the screen, such as for a screenshot, are see-through.
+        if style & WS_CAPTION.0 == WS_CAPTION.0 || ex & (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) != 0
+        {
+            return None;
+        }
+        let screen = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        GetWindowRect(w, &mut r).ok()?;
+        GetMonitorInfoW(screen, &mut mi).ok().ok()?;
+        let m = mi.rcMonitor;
+        if r.left > m.left || r.top > m.top || r.right < m.right || r.bottom < m.bottom {
+            return None;
+        }
+        let n = GetClassNameW(w, &mut name);
+        if of_windows(&String::from_utf16_lossy(&name[..n.max(0) as usize])) {
+            return None;
+        }
+        Some(MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) == screen)
+    }
+}
+
+/// Windows itself: the desktop, the lock screen, Alt+Tab, the start menu.
+fn of_windows(class: &str) -> bool {
+    [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+        "TaskSwitcherWnd",
+        "Windows.UI.Core.CoreWindow",
+        "LockScreenControllerProxyWindow",
+    ]
+    .contains(&class)
+}
+
 /// Whether a dialog that belongs to `hwnd` is open, such as the one that picks a file: Windows disables the owner.
 pub fn has_dialog(hwnd: isize) -> bool {
     let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
@@ -545,15 +610,18 @@ fn same_extension(a: &str, b: &str) -> bool {
 }
 
 /// What a failed main-document navigation means for the tab (`None` = not our error page: cancelled,
-/// certificate errors keep WebView2's interstitial, anything the server answered including downloads).
+/// certificate errors keep WebView2's interstitial, downloads, and error statuses that come with a page of the site).
+/// `empty`: the engine drew its own page for this navigation.
 /// `online` is asked only for a DNS failure.
 pub fn load_error(
     status: COREWEBVIEW2_WEB_ERROR_STATUS,
     http_status: i32,
+    empty: bool,
     online: impl FnOnce() -> bool,
 ) -> Option<LoadError> {
     if http_status != 0 {
-        return None;
+        return (empty && http_status >= 400)
+            .then(|| LoadError::Http(u16::try_from(http_status).unwrap_or(500)));
     }
     Some(match status {
         // Aborted: replaced by another navigation, stopped, or turned into a download.
@@ -592,6 +660,44 @@ fn has_internet() -> bool {
     }
 }
 
+/// Does the DNS server of this computer answer for `host` with an address that leads nowhere (0.0.0.0)?
+/// Ad blockers in routers and in the hosts file do that. The engine only says that the name was not found. May take seconds:
+/// not on the UI thread.
+pub fn sinkholed(host: &str) -> bool {
+    use windows::Win32::NetworkManagement::Dns::*;
+    let mut first = std::ptr::null_mut::<DNS_RECORDA>();
+    // SAFETY: the name is a NUL-terminated HSTRING that outlives the call, `first` a live local. On success it is a list of
+    // records owned by us: read only while it is not freed, the union field picked by `wType`, and freed once.
+    unsafe {
+        let r = DnsQuery_W(
+            &windows_core::HSTRING::from(host),
+            DNS_TYPE_A,
+            DNS_QUERY_STANDARD,
+            None,
+            &mut first,
+            None,
+        );
+        let (mut at, mut ips) = (first, vec![]);
+        while r.is_ok() && !at.is_null() {
+            if (*at).wType == DNS_TYPE_A.0 {
+                // In network order: the first byte of the address comes first in memory.
+                ips.push(std::net::Ipv4Addr::from(
+                    (*at).Data.A.IpAddress.to_ne_bytes(),
+                ));
+            }
+            at = (*at).pNext;
+        }
+        if !first.is_null() {
+            DnsFree(Some(first as *const _), DnsFreeRecordList);
+        }
+        nowhere(&ips)
+    }
+}
+
+fn nowhere(ips: &[std::net::Ipv4Addr]) -> bool {
+    !ips.is_empty() && ips.iter().all(|i| i.is_unspecified())
+}
+
 /// What the end of a navigation does to `Tab.error`: `Some(None)` clears it, `Some(Some(e))` sets it, `None` leaves it.
 /// `landed`: a document came, also one of the engine's own (certificate warning). Without one (Stop, a download) the view
 /// still shows what it had, and after a failed load that is Edge's error page: ours must stay in front of it.
@@ -620,6 +726,7 @@ fn hook_loads(
     // The navigation whose document came last.
     let landed = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let landed3 = landed.clone();
+    let broken2 = broken.clone();
     let mut tk = 0i64;
     // SAFETY: `wv` is a live COM reference on the UI thread; out-params are live locals and the handlers
     // own what they capture (the Rcs are only touched on this thread).
@@ -713,7 +820,7 @@ fn hook_loads(
                     if let Ok(a2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
                         let _ = a2.HttpStatusCode(&mut http);
                     }
-                    failed = load_error(st, http, has_internet);
+                    failed = load_error(st, http, broken2.get() == id, has_internet);
                     if failed.is_some() {
                         tracing::info!("page load failed: status {}", st.0);
                     }
@@ -1960,18 +2067,31 @@ mod tests {
     }
 
     #[test]
+    fn a_blocking_dns_server_is_recognised() {
+        use super::nowhere;
+        let ip = |s: &str| s.parse().unwrap();
+        assert!(nowhere(&[ip("0.0.0.0")]) && nowhere(&[ip("0.0.0.0"), ip("0.0.0.0")]));
+        // A name for development points at this computer.
+        assert!(!nowhere(&[ip("127.0.0.1")]));
+        assert!(!nowhere(&[]) && !nowhere(&[ip("0.0.0.0"), ip("192.0.2.1")]));
+    }
+
+    #[test]
     fn load_errors_map_to_tab_error() {
         use super::load_error;
         use crate::model::LoadError;
         use webview2_com::Microsoft::Web::WebView2::Win32::*;
-        let on = |s| load_error(s, 0, || true);
+        let on = |s| load_error(s, 0, false, || true);
         assert_eq!(
             on(COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED),
             Some(LoadError::Offline)
         );
         let dns = COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED;
         assert_eq!(on(dns), Some(LoadError::NotFound));
-        assert_eq!(load_error(dns, 0, || false), Some(LoadError::Offline));
+        assert_eq!(
+            load_error(dns, 0, false, || false),
+            Some(LoadError::Offline)
+        );
         for s in [
             COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
             COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
@@ -1994,9 +2114,18 @@ mod tests {
             load_error(
                 COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
                 200,
+                false,
                 || true
             ),
             None
+        );
+        // An error status: the page of the site stays, and without one ours comes instead of Edge's.
+        let http = |n, empty| load_error(COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, n, empty, || true);
+        assert_eq!(http(403, false), None);
+        assert_eq!(http(403, true), Some(LoadError::Http(403)));
+        assert_eq!(
+            serde_json::to_value([LoadError::Http(503), LoadError::NotFound]).unwrap(),
+            serde_json::json!(["http_503", "not_found"])
         );
     }
 

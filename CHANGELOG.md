@@ -5,6 +5,32 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
+Links open beside their page, Flux steps aside for games, and tabs take less memory where it does not slow you down.
+
+### New
+- Copy an extension from Main: its sign-in and settings go into another profile or session, so you set it up only once. Switch it on in
+  Settings, Extensions, "Copy from Main". Then right-click the extension in that profile, or open "Where it works". A password manager
+  may still ask for its master password.
+- Flux steps aside while a game or another program fills the screen: its tabs pause, so the program gets the computer. Sound, calls, downloads,
+  screen recordings and messaging sites go on, and your page is back in about half a second. Settings, Performance.
+- Flux learns which sites you come back to. A site you use on most days stays loaded, a site you never come back to is unloaded after 10 minutes.
+  This stays on your computer, leaves out private tabs, and goes away when you clear the history. Settings, Performance.
+
+### Changed
+- "Share memory between tabs of one website" is now Automatic: Flux shares when it saves enough, decided at each start, and pauses the hidden tabs
+  of that site sooner so that they do not slow down the one you see. Always and Never are there too.
+
+### Fixed
+- A link that opens in a new tab opens beside the tab you clicked it in, not at the end. Several links from one page stand in the order you clicked them.
+- A call without sound in a background tab, and a page that records the screen, were paused after two minutes. They now go on.
+- A page that the ad blocker stops, such as apps.admob.com, showed an error page of Microsoft Edge. Flux now shows its own page, says that
+  the ad blocker stopped it, and has a button "Open anyway". Sites that answer with an error and no page get a page of Flux too,
+  with a message for each error code.
+- A site that your network blocks, such as with an ad blocker in the router, was shown as "not found". Flux now says that the network blocks it.
+- Switching the ad blocker off for a site in a private tab is no longer written to disk. It lasts until Flux closes.
+
 ## [0.3.1] - 2027-01-01
 
 Private tabs keep their pictures to themselves, a tab can change its session, and an extension can be kept to a few websites.

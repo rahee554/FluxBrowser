@@ -166,7 +166,7 @@ interface Tab { id: string; workspace_id: string; group_id: string | null; sessi
   thumb?: string | null;         // data URL, idle tabs only, never saved; at most 24 px wide with "blur", none with "hide"
   picture?: TabPicture | null;   // chosen for this tab; null = "show", or `interface.private_picture` in private tabs and the secret profile
   audible: boolean; muted: boolean;
-  error?: null | "offline" | "not_found" | "refused" | "timeout" | "failed"; }
+  error?: null | "offline" | "not_found" | "refused" | "timeout" | "failed" | "blocked" | "network_blocked" | `http_${number}`; }
 interface Group { id: string; workspace_id: string; name: string; color: string; collapsed: boolean; }
 interface Session { site?: string | null; // the website of an isolated session, set by Rust from the first page it opens (OD-039)
   id: string; name: string; profile: string; color: string | null; temporary: boolean;
@@ -183,6 +183,7 @@ interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "d
   mail_links: string;           // mailto: links: "ask" = app of Windows, "off", or an https address with one {url}
   phone_links: "ask" | "off";   // tel: links
   ask_session: boolean;         // ask which session to sign in with (OD-042), default on. Agents can change none of these four
+  ext_share: boolean;           // `ext_copy_data` allowed (OD-049), default off. Agents cannot change it
   isolated_tabs: boolean;       // isolated tabs and sessions without Developer Mode, off by default (OD-035); a patch with
                                 // developer.isolated_accounts = false turns it off too
   developer_mode: boolean;      // Developer Mode master switch, off by default (OD-019)
@@ -201,7 +202,7 @@ interface Settings { theme: "system" | "light" | "dark"; dark_shade: "grey" | "d
   shields: object; privacy: object;     // see "Shields and privacy"
   cache: { smart_clean: boolean; keep_minutes: number; max_mb: number; trim_cachestorage: boolean };
   memory_saver: { mode: "off" | "balanced" | "max" | "custom"; trim_s: number; freeze_s: number; idle_s: number;
-    ram_cap_mb: number | null; unload_min: number /* minutes until a paused tab is unloaded in "balanced" and "max"; 0 = never */; never_freeze: string[]; messengers: boolean; share_process: boolean /* tabs of one site and session share a process; needs a restart */; keep_page: boolean /* Back and Forward from memory, one page kept per tab (OD-043); read at start, needs a restart */ }; } // docs/MEMORY.md
+    ram_cap_mb: number | null; unload_min: number /* minutes until a paused tab is unloaded in "balanced" and "max"; 0 = never */; never_freeze: string[]; messengers: boolean; share_process: boolean /* tabs of one site and session share a process; needs a restart */; share_auto: boolean /* shared only when it is worth it, decided at start; share_process wins */; habits: boolean /* learn which sites are used daily or never again */; step_aside: boolean /* tabs rest while another program fills the screen */; keep_page: boolean /* Back and Forward from memory, one page kept per tab (OD-043); read at start, needs a restart */ }; } // docs/MEMORY.md
 interface InterfaceSettings { corners: "square" | "soft" | "round"; density: "compact" | "normal" | "roomy";
   tab_width: number;            // 120-360 px, default 240
   motion: "full" | "always" | "less"; // full = as Windows says
@@ -249,7 +250,9 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
 interface Download { id: number; kind: "file" | "extension"; name: string; host: string; received: number; total: number | null;
   state: "in_progress" | "paused" | "completed" | "cancelled" | "failed"; at: number; }
 // Tab additions: audible: boolean; muted: boolean. State.window addition: fullscreen: boolean.
-// Tab.error: null | "offline" | "not_found" | "refused" | "timeout" | "failed": the main document did not load. The chrome draws
+// Tab.error: null | "offline" | "not_found" | "refused" | "timeout" | "failed": the main document did not load. "http_403" and so on: an
+// error status without a page of the site (the engine would show Edge's). "blocked": stopped by the ad blocker.
+// "network_blocked": the DNS server of the network sends the name nowhere (0.0.0.0); comes a moment after "not_found". The chrome draws
 // its own page and the native view is hidden until another document arrives, so the error stays while a retry is loading. Certificate errors keep WebView2's own page (null).
 // Settings.glass?: boolean (default true): liquid glass look. State.glass_on: Windows draws it (11 22H2 or later).
 // Settings additions: startup: "restore" | "new_tab"; accent: "default" | "#rrggbb";
@@ -548,6 +551,7 @@ type ExtCmd =
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean } // per-account switch
   | { cmd: "ext_set_isolated"; id: string; mode: "needed" | "always" | "click" } // also makes it wait again where it was only started on demand. Refused over the automation API (automation.rs): only the user chooses where extensions run
   | { cmd: "ext_set_sites"; id: string; sites: string[] }     // the only websites it works on, subdomains included; [] = all. Addresses are cut down to their host, at most 100. Refused over automation
+  | { cmd: "ext_copy_data"; id: string; session_id: string } // what it saved in Main (`storage.local` and `storage.sync`) replaces what it saved in this session; turned on there if it was off, then started again. Needs the setting `ext_share`. Refused for Main, private sessions and a locked profile; refused over automation. Result: a toast
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
   | { cmd: "ext_update" }                                    // check the Web Store now

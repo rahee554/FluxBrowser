@@ -45,6 +45,10 @@ pub enum ExtEv {
     /// window.open / target=_blank inside popup `.0`: open in a tab of the same account. Its worker is reported the same
     /// way while the account has no page.
     OpenTab(u64, String, Option<crate::Ask>),
+    /// Look whether the page that copies data (`app/extcopy.rs`) is ready; `.0` = the step.
+    CopyTick(u64),
+    /// What that page answered: may hold the data itself, so never to be logged.
+    CopySaid(u64, String),
     /// The page in window `.0` closed itself, or the extension closed it.
     WindowClose(u64),
     /// The shortcut `.1` of extension `.0`, and what Flux does with that key where the extension does not run.
@@ -306,7 +310,7 @@ draw()})"#;
 /// otherwise). `openOptionsPage` would open a window Flux does not manage;
 /// a normal link becomes a tab.
 pub const POPUP_JS: &str = r#"(()=>{const c=window.chrome,T=c&&c.tabs;if(!T||location.protocol!=='chrome-extension:'||window!==top)return;
-if(location.pathname==='/manifest.json'){const h=location.hash,m=/^#flux-command=([^&]+)/.exec(h);navigator.serviceWorker.ready.then(r=>{r.active.postMessage([m?'flux-command':'flux-click',m?decodeURIComponent(m[1]):'',h.endsWith('&none')])});return}
+if(location.pathname==='/manifest.json'){const h=location.hash;if(h==='#flux-copy')return;const m=/^#flux-command=([^&]+)/.exec(h);navigator.serviceWorker.ready.then(r=>{r.active.postMessage([m?'flux-command':'flux-click',m?decodeURIComponent(m[1]):'',h.endsWith('&none')])});return}
 const q=T.query.bind(T),me=T.getCurrent.bind(T)().catch(()=>null),set=(o,k,f)=>{try{Object.defineProperty(o,k,{value:f,configurable:true,writable:true})}catch{}};
 const pages=async f=>{const m=await me,own=location.origin;return(await q(f)).filter(t=>t.id!==(m&&m.id)&&t.url!=='about:blank'&&!(t.url||'').startsWith(own+'/')).sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0))};
 const find=async o=>{o={...o};const m=await me,cur=o.currentWindow||o.lastFocusedWindow||o.windowId===-2||(m&&o.windowId===m.windowId);

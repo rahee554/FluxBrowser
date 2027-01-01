@@ -162,6 +162,12 @@ Numbers from the owner's live runs reported by the main session. No benchmark fi
   (PERF-3).
 - Rows: [REGISTRY](tasks/REGISTRY.md) R33-1, R33-4, R33-5, R33-9, R33-12.
 
+### Shared processes, full-screen apps and the blocker (2027-01-01)
+
+- Six Wikipedia tabs, debug build: 996 MB in 7 page processes apart, 639 MB in 2 shared.
+- Step aside: the page in front ran again 434 ms after the full-screen window had closed (one run).
+- Block lists as rules of the engine: numbers and the reason not to build it in [OD-050](decisions/OD-050-memory-that-adapts.md).
+
 ### Back and Forward from memory (`keep_page`)
 
 Five public sites, 15 Backs, medians (live runs, 2026-12-31; no benchmark file stored yet):
