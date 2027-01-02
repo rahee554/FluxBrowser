@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { app, hostOf, iconFails, isBusy, isChromePage, siteIcon, tabTitle } from "./store.svelte";
+  import { app, hostOf, iconFails, isBusy, isChromePage, pageIcon, siteIcon, tabTitle } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import { openMenu } from "./ui.svelte";
   import { tabMenu } from "./actions";
@@ -86,7 +86,7 @@
       <section class="tile" class:on data-tile={t.id} aria-label={tabTitle(t)} onpointerdown={() => front(t)}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <header style:height="{BAR}px" onpointerdown={(e) => carry(e, t)} oncontextmenu={(e) => { e.preventDefault(); openMenu(tabMenu(t), e.clientX, e.clientY); }}>
-          <span class="ic" class:busy={isBusy(t)}>{#if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" width="14" height="14" onerror={iconFails} draggable="false" />{:else}<Icon name={t.url === "about:settings" ? "gear" : "globe"} size={14} />{/if}</span>
+          <span class="ic" class:busy={isBusy(t)}>{#if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" width="14" height="14" onerror={iconFails} draggable="false" />{:else}<Icon name={pageIcon(t.url)} size={14} />{/if}</span>
           {#if !isChromePage(t.url)}<b class="truncate">{hostOf(t.url)}</b>{/if}<span class="name truncate">{tabTitle(t)}</span>
           {#if on}<button class="icon-btn" aria-label="Ready layouts" title="Ready layouts" aria-haspopup="dialog" onclick={(e) => { e.stopPropagation(); pickLayout(e.currentTarget); }}><Icon name="splitmain" size={14} /></button>{/if}
           <button class="icon-btn" aria-label="Take out of the split" title={count > 2 ? "Take this tab out of the split" : "End split view"} onclick={(e) => { e.stopPropagation(); send({ cmd: "split_take_out", tab: t.id }); }}><Icon name="x" size={14} /></button>

@@ -647,8 +647,23 @@ pub enum Cmd {
         id: String,
         sites: Vec<String>,
     },
+    /// Another key for a shortcut of an extension: "Ctrl+Shift+Y", "" = none.
+    ExtSetKey {
+        id: String,
+        name: String,
+        key: String,
+    },
+    /// The settings page waits for the keys of a shortcut, so they do nothing else.
+    ExtAskKey {
+        on: bool,
+    },
     /// What it saved in Main replaces what it saved in this session (OD-049). Only with the setting `ext_share`.
     ExtCopyData {
+        id: String,
+        session_id: String,
+    },
+    /// What it saved in this session goes, where that came from Main. Main keeps its own.
+    ExtRevokeData {
         id: String,
         session_id: String,
     },

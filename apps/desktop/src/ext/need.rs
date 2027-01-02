@@ -1,11 +1,11 @@
-//! Which extensions run in isolated sessions (OD-047). Each session runs copies of its own, so there they start only
+//! Which extensions run in isolated sessions and in profiles (OD-047). Each of them runs copies of its own, so there they start only
 //! when something needs them.
 use super::Ext;
 use crate::model::Session;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// What the user chose for isolated sessions.
+/// What the user chose for isolated sessions and profiles.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Isolated {
@@ -124,7 +124,7 @@ impl Ext {
             && !listed(&self.off_sessions)
     }
 
-    /// Whether it runs in session `sid`. `isolated` = that session, if it is an isolated one.
+    /// Whether it runs in session `sid`. `isolated` = that session, if it is an isolated one or a profile (`Browser::apart`).
     pub fn runs_in(&self, sid: &str, isolated: Option<&Session>) -> bool {
         self.enabled
             && !self.removed
@@ -138,6 +138,8 @@ impl Ext {
         (self.enabled, self.pinned, self.isolated) = (old.enabled, old.pinned, old.isolated);
         self.off_sessions.clone_from(&old.off_sessions);
         self.on_sessions.clone_from(&old.on_sessions);
+        self.copied.clone_from(&old.copied);
+        self.keys.clone_from(&old.keys);
         self.sites.clone_from(&old.sites);
         self.here.clone_from(&old.here);
     }

@@ -80,7 +80,9 @@ pub fn acquire(root: &Path, quiet: bool, link: Option<&str>) -> Start {
                 if find_window(&name) != Some(w) {
                     continue;
                 }
-                crate::error_box("Flux is open but does not answer, so the link may not open.");
+                crate::error_box(
+                    "Flux is open but does not answer, so it may not open what you asked for.",
+                );
             }
             if !quiet {
                 activate(w);

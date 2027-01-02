@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
-  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, isolatedOf, isolatedSessions, lists, newTab, openSettings, sessionOf, siteUrl } from "./store.svelte";
+  import { app, activeTab, agentMark, AGENT_NOTE, isChromePage, tabTitle, visibleTabs, hostOf, isolatedOf, isolatedSessions, lists, newTab, openSettings, pageIcon, sessionOf, siteUrl } from "./store.svelte";
   import { ui, dl, menuAt, toast, type MenuItem } from "./ui.svelte";
   import { copyText, cutout, send } from "./ipc.svelte";
   import type { PermissionKind } from "./types";
@@ -76,7 +76,7 @@
     return [row("Normal"), { sep: true }, ...(own.length ? [...own.map((x) => row(x.name, x.ua)), { sep: true }] : []),
       ...uaGroups().map((g): MenuItem => ({ label: g.name, sub: g.list.map((x) => row(x.label, x.ua)) })), { sep: true }, { label: "All sites…", icon: "gear", run: () => openSettings("Privacy and security") }];
   }
-  const icon = $derived(!web ? (url ? "gear" : "search") : secure ? "lock" : local ? "info" : scheme ? "warn" : source ? "code" : "puzzle");
+  const icon = $derived(!web ? (url ? pageIcon(url) : "search") : secure ? "lock" : local ? "info" : scheme ? "warn" : source ? "code" : url.startsWith("file:") ? "file" : "puzzle");
   function siteMenu(e: MouseEvent) {
     e.preventDefault();
     if (!web || !tab) { input?.focus(); return; }

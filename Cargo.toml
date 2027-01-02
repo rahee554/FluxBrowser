@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/desktop", "crates/flux-mcp"]
+members = ["apps/desktop", "crates/flux-mcp", "crates/flux-shell"]
 resolver = "3"
 
 [profile.release]

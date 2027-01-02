@@ -119,7 +119,7 @@ extension system every Flux view is one tab in its own window of type `popup`.
 | Tab groups; `windows.*` as normal windows | Every native window is a `popup`. For MV3 installs with the worker wrapper, `windows.*` reports `normal`; tab groups work only inside the extension that makes them and are not shown in the tab bar (OD-038). |
 | Omnibox keywords, new-tab override | No Flux UI is wired to them. |
 | `tabs.duplicate` from an extension page or popup (stray window) | Only the worker wrapper replaces it. |
-| `chrome://settings`, `chrome://extensions` and addresses of programs (`claude://`) | Flux does not open them for an extension. |
+| `chrome://settings` and addresses of programs (`claude://`) | Flux does not open them for an extension. `chrome://extensions` and `chrome://extensions/shortcuts` open Settings, Extensions. |
 | Bookmarks and history APIs | They work on the WebView2 profile's data, not Flux's. |
 
 Unverified: native-messaging round trip, anything behind a sign-in.
@@ -139,7 +139,9 @@ IPC; `ExtPanel.svelte` keeps the room for it. The page holds a Web Lock named af
 without a tab, as in Chrome.
 
 Shortcuts: `ext/keys.rs` holds the keys of the extensions that run in the tab in front. A key goes to the worker the way a press of the
-toolbar button does.
+toolbar button does. The user can choose another key or none in Settings, Extensions (`ext_set_key`); keys of Flux and of other extensions are refused.
+The engine knows of no keys, so Flux writes them to `flux-keys.json` beside the files of the extension, and `commands.getAll` is answered from there
+(`base::KEYS_JS`; not for unpacked folders, which Flux does not change).
 
 ## Isolated sessions: extensions on demand (OD-047, 0.3.0)
 
@@ -171,6 +173,8 @@ subdomains too.
   reaches every page while it runs.
 - **Not narrowed.** Rules of a blocker (`declarativeNetRequest`) count for every page of the account while it runs. Permissions that name no
   website stay as well: with `tabs` it can read the addresses and titles of the other open tabs of the account while it runs.
+- **Only when needed.** The choice "In profiles and isolated tabs" (`Ext.isolated`, `ext/need.rs`) counts for profiles too (`Browser::apart`). In a profile
+  "needed" ends when the profile closes: after the next start of Flux, or after the lock has closed its pages, it waits again (`App::ext_rest`).
 - **Profiles.** `off_sessions` wins: switched off in a profile, it does not start there whatever is open. New profiles get every
   extension until it is unticked.
 - In isolated sessions "When it is needed" means: when one of its websites is open. "When I click it" still waits for the click.
@@ -189,12 +193,19 @@ its scripts again when they are reloaded. In the menu of its icon and in Setting
 
 - A hidden page of the extension (`manifest.json#flux-copy`) in Main's profile reads `storage.local` and `storage.sync`. A second one in the
   target writes them, removes what is not among them, and starts the extension again. The new values go in first, so a stop halfway loses
-  nothing. The extension is switched on in the target if it was off.
+  nothing.
 - Not copied: `storage.session`, IndexedDB, cookies, files. An extension that keeps its sign-in there has to be signed in by hand.
 - It is one copy at one time, not a link: later changes stay where they are made. A service that renews its sign-in key at each use may sign
   one of the two out.
 - It stops when the target is locked or deleted, its connection changes, its data is cleared, or the switch goes off. 20 s for each step, 32 MB.
-- Test: `data_of_main_goes_where_the_user_sends_it` in `e2e_ext`.
+- **Revoke** (`ext_revoke_data`): `Ext.copied` names the sessions that got data of Main. Revoking empties `storage.local` and `storage.sync` there and
+  starts the extension again. Main is not touched, and the service is not told: to end the sign-in everywhere, do it at the service.
+- Where the extension does not run, it is started only for the writing and then switched off again. That is kept in memory, so a stop halfway
+  changes none of the user's choices. A copy into an isolated session leaves it on there; where it is switched off nothing is copied.
+- `copied` also names the folder of the connection: each proxy or DNS server has its own. The row in Settings is about the one in use: with another one set it offers
+  "Copy from Main" again, and "Revoke" returns with the old one. The record goes when that folder is deleted.
+  Copies made before `copied` existed (0.3.2, 0.3.3) show "Revoke" only after copying again.
+- Tests: `data_of_main_goes_where_the_user_sends_it` and `in_a_profile_it_starts_only_when_needed` in `e2e_ext`.
 
 ## UI
 

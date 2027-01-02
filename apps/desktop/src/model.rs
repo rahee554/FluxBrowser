@@ -1370,6 +1370,17 @@ impl Settings {
         self.memory_saver.migrate();
         self.cache.migrate();
         self.interface.migrate();
+        // Up to 0.3.3 these were duller.
+        for (was, now) in [
+            ("#7c5cdb", "#8b5cf6"),
+            ("#c2478f", "#e5408f"),
+            ("#c9503c", "#e5303c"),
+            ("#3c8a4c", "#25a854"),
+        ] {
+            if self.accent == was {
+                self.accent = now.into();
+            }
+        }
     }
 
     /// Apply a patch; a perf preset sets the two numbers first, explicit numbers in the same patch win.
@@ -1798,6 +1809,9 @@ mod background_tests {
         o.remove("new_tab");
         let old: Settings = serde_json::from_value(old).unwrap();
         assert_eq!(old.accent, "default");
+        s.accent = "#3c8a4c".into();
+        s.migrate();
+        assert_eq!(s.accent, "#25a854");
         assert_eq!(old.new_tab, Default::default());
     }
 }
@@ -1908,6 +1922,9 @@ pub struct State {
     /// The debugging port that is open in this run (OD-022).
     #[serde(default)]
     pub debug_port: Option<u16>,
+    /// A changed setting counts only after Flux starts again (`AtStart`).
+    #[serde(default)]
+    pub restart: bool,
     /// The version, and a newer one on its way (update.rs).
     #[serde(skip_deserializing)]
     pub update: Option<crate::update::View>,
@@ -1920,6 +1937,53 @@ pub struct State {
     /// The present version of Firefox, for the user agents one can choose (`ua.rs`).
     #[serde(default)]
     pub ua_firefox: u32,
+}
+
+/// The settings that are read once, at the start of Flux. Whoever changes one is told that a restart is needed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtStart {
+    proxy: Option<String>,
+    dns: Option<String>,
+    cache_mb: u32,
+    keep_page: bool,
+    block_3p_cookies: bool,
+    /// Animations on websites although Windows shows none.
+    motion: bool,
+    /// Tabs of one website share a process: yes, no, or decided at the start.
+    share: Option<bool>,
+    debug_port: bool,
+}
+
+impl AtStart {
+    pub fn of(s: &Settings) -> Self {
+        let m = &s.memory_saver;
+        Self {
+            proxy: s.proxy.clone(),
+            dns: s.dns_server.clone(),
+            cache_mb: s.cache.max_mb,
+            keep_page: m.keep_page,
+            block_3p_cookies: s.privacy.block_3p_cookies,
+            motion: s.interface.motion == "always",
+            share: match m.share_process || !m.share_auto || m.timers().is_none() {
+                true => Some(m.share_process),
+                false => None,
+            },
+            debug_port: s.effective().debug_port,
+        }
+    }
+
+    /// Does something only a restart brings wait? `shared` and `port_open`: how this run really is.
+    pub fn stale(&self, now: &Settings, shared: bool, port_open: bool) -> bool {
+        let mut n = Self::of(now);
+        // The port closes its own switch at the start, and stays open until the end.
+        let port = (n.debug_port && !port_open && !self.debug_port)
+            || (port_open && self.debug_port && !now.developer_mode);
+        n.debug_port = self.debug_port;
+        if n.share == Some(shared) {
+            n.share = self.share;
+        }
+        port || n != *self
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1950,6 +2014,49 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn a_restart_is_asked_for_only_while_it_changes_something() {
+        let mut s = Settings::default();
+        let at = AtStart::of(&s);
+        assert!(!at.stale(&s, false, false));
+        s.theme = "dark".into();
+        s.interface.motion = "less".into(); // counts at once
+        assert!(!at.stale(&s, false, false));
+        let change: [fn(&mut Settings); 7] = [
+            |s| s.proxy = Some("http://127.0.0.1:1".into()),
+            |s| s.dns_server = Some("https://dns.example/q".into()),
+            |s| s.cache.max_mb += 1,
+            |s| s.memory_saver.keep_page = !s.memory_saver.keep_page,
+            |s| s.privacy.block_3p_cookies = !s.privacy.block_3p_cookies,
+            |s| s.interface.motion = "always".into(),
+            |s| s.memory_saver.share_process = true,
+        ];
+        for (i, f) in change.iter().enumerate() {
+            let mut c = s.clone();
+            f(&mut c);
+            assert!(at.stale(&c, false, false), "{i}");
+        }
+        assert!(!at.stale(&s, false, false), "changed back");
+        // Automatic had already decided the same.
+        s.memory_saver.share_auto = false;
+        assert!(!at.stale(&s, false, false));
+        assert!(at.stale(&s, true, false));
+    }
+
+    #[test]
+    fn the_debugging_port_asks_for_a_restart_until_it_is_as_wanted() {
+        let mut s = Settings::default();
+        let without = AtStart::of(&s);
+        s.developer_mode = true;
+        s.developer.debug_port = true;
+        assert!(without.stale(&s, false, false));
+        let with = AtStart::of(&s);
+        s.developer.debug_port = false; // for one run: it closed its own switch
+        assert!(!with.stale(&s, false, true));
+        s.developer_mode = false;
+        assert!(with.stale(&s, false, true), "still open");
+    }
 
     #[test]
     fn cache_and_saver_defaults_and_patch() {

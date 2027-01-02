@@ -450,13 +450,14 @@ fn as_user(cmd: &Value) {
     let n = s.read(&mut buf).unwrap();
     assert!(buf[..n].starts_with(b"HTTP/1.1 101"), "no socket");
     let js = format!("window.ipc.postMessage({})", json!(cmd.to_string()));
-    let msg = json!({"id":1,"method":"Runtime.evaluate","params":{"expression":js}}).to_string();
+    let msg = json!({"id":1,"method":"Runtime.evaluate","params":{"expression":js}});
+    // Padded, because shorter messages need another kind of frame.
+    let msg = format!("{:<130}", msg.to_string());
     // Final text frame, masked with zeros.
     let mut frame = vec![0x81, 0x80 | 126];
     frame.extend((msg.len() as u16).to_be_bytes());
     frame.extend([0; 4]);
     frame.extend(msg.as_bytes());
-    assert!(msg.len() > 125);
     s.write_all(&frame).unwrap();
     let n = s.read(&mut buf).unwrap();
     let said = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -600,6 +601,150 @@ fn data_of_main_goes_where_the_user_sends_it() {
     api.call(json!({"cmd":"new_tab","url":url,"mode":"existing","session_id":at}));
     // One of them is the session that has the data of Main.
     wait_for("Main has it again", 20, || starts() >= before + 2);
+
+    // Taken back: nothing of Main is left there, and Main keeps its own. The switch may be off by now.
+    let copied = |api: &mut Api| api.state()["extensions"][0]["copied"].clone();
+    assert_eq!(copied(&mut api), json!([others[0]]));
+    as_user(&json!({"cmd":"set_settings","settings":{"ext_share":false}}));
+    let revoke = json!({"cmd":"ext_revoke_data","id":id,"session_id":others[0]});
+    let mut req = revoke.clone();
+    req["token"] = json!(api.token);
+    writeln!(api.w, "{req}").unwrap();
+    let mut l = String::new();
+    api.r.read_line(&mut l).unwrap();
+    assert!(l.contains("only the user"), "{l}");
+    as_user(&revoke);
+    wait_for("it begins anew there", 20, || heard("first").len() == 4);
+    assert_ne!(who(&heard("first")[3]), main);
+    assert_eq!(copied(&mut api), json!([]));
+    sleep(Duration::from_secs(2));
+    let before = starts();
+    as_user(&json!({"cmd":"ext_reload","id":id}));
+    wait_for("Main has its own", 20, || starts() > before);
+    sleep(Duration::from_secs(2));
+    assert_eq!(starts(), before + 1, "only Main has the data of Main");
+}
+
+/// In a profile an extension rests until a page calls for it. A copy from Main starts it only for the writing.
+/// Behind the lock a tab that brings messages goes on, if the user wants that: after the PIN it is the same page.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn in_a_profile_it_starts_only_when_needed() {
+    let beacons = beacon_server();
+    let port = DEBUG.split_once(':').unwrap().1;
+    let (_g, mut api, dir) = start_with("profile", &format!("--remote-debugging-port={port} --host-resolver-rules=\"MAP web.snapchat.com 127.0.0.1\""));
+    let url = format!("{FIX}/index.html");
+    let heard = |kind: &str| -> Vec<String> {
+        let all = beacons.lock().unwrap();
+        let of = all.iter().filter_map(|l| {
+            let rest = l.split_once(&format!("?{kind}="))?.1;
+            Some(rest.split('&').next()?.to_string())
+        });
+        of.collect()
+    };
+    api.call(json!({"cmd":"new_tab","url":url,"mode":"shared"}));
+    let file = saver(&dir);
+    api.call(json!({"cmd":"ext_install_file","path":file.to_str().unwrap()}));
+    let id = confirm(&mut api, "Flux Saver", 20);
+    wait_for("Main has saved", 30, || heard("first").len() == 1);
+    let main = heard("first")[0].clone();
+    as_user(&json!({"cmd":"set_settings","settings":{"ext_share":true}}));
+    as_user(
+        &json!({"cmd":"profile_create","name":"Work","color":null,"user_agent":null,"ua_fixed":false,"notify":true,"avatar":null}),
+    );
+    let mut work = String::new();
+    wait_for("the profile", 20, || {
+        let st = api.state();
+        let s = st["sessions"].as_array().unwrap().iter();
+        let mut s = s.filter(|s| s["name"] == "Work").map(|s| s["id"].clone());
+        work = s
+            .next_back()
+            .map_or(String::new(), |s| s.as_str().unwrap().into());
+        !work.is_empty()
+    });
+    let waits = |api: &mut Api| {
+        let e = api.state()["extensions"][0].clone();
+        e["waiting"].as_array().unwrap().iter().any(|s| *s == *work)
+    };
+    sleep(Duration::from_secs(3));
+    assert!(waits(&mut api));
+    assert_eq!(heard("first").len(), 1, "it does not run there");
+
+    as_user(&json!({"cmd":"ext_copy_data","id":id,"session_id":work}));
+    wait_for("the data of Main is there", 25, || {
+        heard("again").contains(&main)
+    });
+    // Its worker ends when the copy is over. Opened sooner, the page would find it still running.
+    sleep(Duration::from_secs(5));
+    assert!(waits(&mut api));
+    assert_eq!(api.state()["extensions"][0]["copied"], json!([work]));
+    let before = heard("again").len();
+    // A page it is made for.
+    as_user(&json!({"cmd":"new_tab","url":url,"mode":"existing","session_id":work}));
+    wait_for("it starts", 25, || heard("again").len() > before);
+    assert!(!waits(&mut api));
+    assert!(heard("again").iter().all(|w| *w == main));
+    // Switched off there it can still be revoked, and it is off afterwards.
+    api.call(json!({"cmd":"ext_set_session","id":id,"session_id":work,"enabled":false}));
+    sleep(Duration::from_secs(2));
+    // It may have started once, empty, before the data of Main was written.
+    let fresh = heard("first").len();
+    as_user(&json!({"cmd":"ext_revoke_data","id":id,"session_id":work}));
+    wait_for("it begins anew", 20, || heard("first").len() > fresh);
+    sleep(Duration::from_secs(4));
+    let e = api.state()["extensions"][0].clone();
+    assert_eq!(
+        (&e["copied"], &e["off_sessions"]),
+        (&json!([]), &json!([work]))
+    );
+    let (again, tab) = (
+        heard("again").len(),
+        json!({"cmd":"new_tab","url":url,"mode":"existing","session_id":work}),
+    );
+    as_user(&tab);
+    sleep(Duration::from_secs(4));
+    assert_eq!(
+        (heard("first").len(), heard("again").len()),
+        (fresh + 1, again)
+    );
+
+    // The secret profile, with a page of a messaging site.
+    as_user(
+        &json!({"cmd":"profile_create","name":"Hidden","color":null,"user_agent":null,"ua_fixed":false,"notify":true,"avatar":null,
+        "secret":{"password":"4711","notify_locked":true,"lock_after_min":0}}),
+    );
+    let log = || std::fs::read_to_string(dir.join("logs/flux.log")).unwrap_or_default();
+    let count = |what: &str| log().matches(what).count();
+    sleep(Duration::from_secs(3));
+    as_user(&json!({"cmd":"new_tab","url":"http://web.snapchat.com:8788/index.html"}));
+    sleep(Duration::from_secs(6));
+    let mut made = count("webview created");
+    for (n, keep) in [true, false].into_iter().enumerate() {
+        let synced = count("ext synced s-");
+        as_user(&json!({"cmd":"profile_lock"}));
+        wait_for("locked", 10, || count("secret profile locked") == n + 1);
+        sleep(Duration::from_secs(4));
+        as_user(&json!({"cmd":"profile_unlock","password":"4711","open":true}));
+        sleep(Duration::from_secs(6));
+        let now = count("webview created");
+        assert_eq!(now == made, keep, "{made} pages before, {now} after");
+        made = now;
+        // Behind the lock what was started goes to rest, so the account is looked at again.
+        assert!(keep || count("ext synced s-") > synced);
+        if keep {
+            let st = log();
+            assert!(
+                !st.contains("secret profile encrypted: true"),
+                "a page runs"
+            );
+            // Agents do not see this profile, so its id comes from the file.
+            let db = rusqlite::Connection::open(dir.join("flux.db")).unwrap();
+            let sql = "SELECT id FROM sessions WHERE name = 'Hidden'";
+            let hidden: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+            as_user(&json!({"cmd":"profile_update","id":hidden,"notify_locked":false}));
+            sleep(Duration::from_secs(1));
+        }
+    }
 }
 
 /// The button of an extension with a side panel opens it beside the tab in front, and only there; the button closes it

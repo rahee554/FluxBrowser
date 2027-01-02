@@ -21,13 +21,17 @@ if (-not $iscc) {
 }
 
 Step 'ui build'; Run 'npm' @('run', 'build') (Join-Path $Root 'ui')
-Step 'cargo build --release'; Run 'cargo' @('build', '--release', '-p', 'flux', '--bin', 'flux')
+Step 'cargo build --release'; Run 'cargo' @('build', '--release', '-p', 'flux', '--bin', 'flux', '-p', 'flux-shell', '--lib')
 
 $stage = Join-Path $dist 'stage'
 Step "stage $ver -> $stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'ui') | Out-Null
 Copy-Item (Join-Path $tgt 'release\flux.exe') (Join-Path $stage 'flux.exe')
+# Previews and icons of PDF and SVG files. Only the installer can tell Windows about them, so not in the portable zip.
+$shell = 'flux-shell.dll', 'file-pdf.ico', 'file-svg.ico'
+Copy-Item (Join-Path $tgt 'release\flux_shell.dll') (Join-Path $stage $shell[0])
+$shell[1..2] | ForEach-Object { Copy-Item (Join-Path $Root "assets\brand\$_") $stage }
 Copy-Item (Join-Path $Root 'ui\dist') (Join-Path $stage 'ui\dist') -Recurse
 Copy-Item (Join-Path $Root 'assets\brand\app-icon.ico') $stage
 foreach ($l in 'MIT', 'APACHE') { Copy-Item (Join-Path $Root "LICENSE-$l") (Join-Path $stage "LICENSE-$l.txt") }
@@ -40,7 +44,7 @@ if (Test-Path $zip) { Remove-Item $zip -Force }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try {
-    foreach ($f in Get-ChildItem $stage -Recurse -File) {
+    foreach ($f in Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -notin $shell }) {
         # Compress-Archive of PowerShell 5.1 writes backslashes, which are not folders everywhere.
         $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, "Flux Browser/$rel", 'Optimal')

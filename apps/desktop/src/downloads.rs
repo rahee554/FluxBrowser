@@ -152,8 +152,12 @@ pub fn begin(
                 op.State(&mut st)?;
                 let _ = op.InterruptReason(&mut why);
                 let ph = phase(st, why);
+                // A small file is done before its progress was ever told.
+                let mut got = 0i64;
+                let _ = op.BytesReceived(&mut got);
                 update(id, |i| {
                     i.view.state = ph;
+                    i.view.received = i.view.received.max(got);
                     if ph.ended() {
                         i.op = None;
                     }

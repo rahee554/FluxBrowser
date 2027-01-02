@@ -163,3 +163,96 @@ fn trim_frees_cache_but_keeps_logins() {
     assert!(st["state"]["metrics"]["cache_mb"].is_number(), "{st}");
     println!("metrics: {}", st["state"]["metrics"]);
 }
+
+/// Every file here may be kept for a year. `/late.js` is asked for after the page has loaded.
+#[test]
+#[ignore = "needs a desktop session + WebView2; run with --ignored"]
+fn a_hard_reload_and_localhost_leave_out_the_cache_and_websites_keep_it() {
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+    };
+    let asked = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let a = asked.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let a = a.clone();
+            // The engine opens connections ahead that say nothing.
+            std::thread::spawn(move || {
+                let (mut s, mut line) = (s, String::new());
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut h = String::new();
+                while r.read_line(&mut h).is_ok_and(|n| n > 2) {
+                    h.clear();
+                }
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                let (kind, body) = match path.as_str() {
+                    "/a.css" => ("text/css", "h1{color:red}"),
+                    "/a.js" => ("text/javascript", "setTimeout(()=>import('/late.js'),300)"),
+                    "/late.js" => ("text/javascript", "window.late=true"),
+                    _ => ("text/html", "<!doctype html><link rel=stylesheet href=/a.css><h1>x</h1><script src=/a.js></script>"),
+                };
+                a.lock().unwrap().insert(path);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: public, max-age=31536000, immutable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("flux-e2e-fresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let g = Guard(vec![Command::new(env!("CARGO_BIN_EXE_flux"))
+        .env("FLUX_AUTOMATION", "1")
+        .env("FLUX_DATA_DIR", &dir)
+        .env(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--host-resolver-rules=\"MAP site.test 127.0.0.1\"",
+        )
+        .spawn()
+        .expect("spawn flux")]);
+    let mut api = Api::connect(&dir);
+    let site = format!("http://site.test:{port}/");
+    let local = format!("http://localhost:{port}/");
+    // Another tab has localhost open already: both may share a process, and what it has in memory.
+    let other = api.call(json!({"cmd":"new_tab","url":local,"mode":"shared"}))["active_tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_for("the other tab", 30, || {
+        api.eval(&other, "window.late===true") == json!(true)
+    });
+    let id = api.call(json!({"cmd":"new_tab","url":site,"mode":"shared"}))["active_tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut load = |req: Option<Value>| {
+        if let Some(req) = req {
+            // A page that is still there must not count as the new one.
+            api.eval(&id, "window.late=false");
+            asked.lock().unwrap().clear();
+            api.call(req);
+        }
+        wait_for("the page and its late file", 30, || {
+            api.eval(&id, "window.late===true") == json!(true)
+        });
+        asked.lock().unwrap().remove("/favicon.ico");
+        asked.lock().unwrap().iter().cloned().collect::<Vec<_>>()
+    };
+    let go = |url: &str| Some(json!({"cmd":"navigate","id":id,"url":url}));
+    let hard = || Some(json!({"cmd":"reload","id":id,"hard":true}));
+    let all = ["/", "/a.css", "/a.js", "/late.js"];
+    load(None);
+    assert!(load(go(&site)).is_empty(), "a website is kept");
+    for what in ["first", "second"] {
+        assert_eq!(load(go(&local)), all, "{what} visit to localhost");
+    }
+    assert!(load(go(&site)).is_empty(), "a website after localhost");
+    assert_eq!(load(hard()), all, "hard reload");
+    assert!(load(go(&site)).is_empty(), "a website after a hard reload");
+    drop(g);
+    let _ = std::fs::remove_dir_all(&dir);
+}

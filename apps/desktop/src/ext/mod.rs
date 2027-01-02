@@ -63,6 +63,19 @@ pub enum ExtEv {
     OwnPage(u64, String, Option<crate::Ask>),
 }
 
+/// What Flux has instead of a page of Chrome about extensions.
+pub fn chrome_page(url: &str) -> Option<&'static str> {
+    let at = url
+        .strip_prefix("chrome://")
+        .or(url.strip_prefix("edge://"))?;
+    match at.trim_end_matches('/') {
+        "extensions/shortcuts" => Some("ext_shortcuts"),
+        "extensions" => Some("extensions"),
+        at if at.starts_with("extensions/?") => Some("extensions"),
+        _ => None,
+    }
+}
+
 /// One installed extension (persisted as JSON in app_state "extensions").
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Ext {
@@ -88,6 +101,11 @@ pub struct Ext {
     /// Name and suggested key of its shortcuts (`keys`).
     #[serde(default)]
     pub commands: Vec<(String, String)>,
+    /// What they do, and the keys that the user chose instead; empty = none.
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub keys: BTreeMap<String, String>,
     /// `manifest::RULES` that `compat`, `reasons` and `commands` were made with.
     #[serde(default)]
     pub rules: u8,
@@ -102,6 +120,10 @@ pub struct Ext {
     pub isolated: need::Isolated,
     #[serde(default)]
     pub on_sessions: Vec<String>,
+    /// Sessions that got what it saved in Main (`app/extcopy.rs`), until that is taken back, and the folder of their
+    /// connection (`Env::dir`).
+    #[serde(default)]
+    pub copied: Vec<(String, String)>,
     /// The only websites it works on; empty = all (`sites`).
     #[serde(default)]
     pub sites: Vec<String>,
@@ -158,12 +180,16 @@ pub struct ExtView {
     pub enabled: bool,
     pub pinned: bool,
     pub off_sessions: Vec<String>,
+    /// Sessions that got what it saved in Main.
+    #[serde(default)]
+    pub copied: Vec<String>,
     pub isolated: need::Isolated,
     /// What starts it there by itself.
     pub wakes: need::Wakes,
     /// Isolated sessions where it has not started yet.
     pub waiting: Vec<String>,
     pub sites: Vec<String>,
+    pub shortcuts: Vec<keys::Shortcut>,
     pub compat: Compat,
     pub reasons: Vec<String>,
     pub native_messaging: bool,
@@ -428,6 +454,8 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         page_key: String::new(),
         options: m.options.clone(),
         commands: m.commands(),
+        titles: m.titles.clone(),
+        keys: BTreeMap::new(),
         rules: manifest::RULES,
         enabled: true,
         pinned: true,
@@ -436,6 +464,7 @@ fn make_ext(m: &Manifest, id: String, source: &str, dir: &Path) -> Ext {
         sites: vec![],
         here: Default::default(),
         on_sessions: vec![],
+        copied: vec![],
         applied: BTreeMap::new(),
         greeted: false,
         compat,
@@ -585,6 +614,7 @@ pub fn settle(data_root: &Path, e: &mut Ext) -> bool {
         (m.click, m.keyed) = (e.click, !e.page_key.is_empty());
         (e.compat, e.reasons) = m.compat();
         e.commands = m.commands();
+        e.titles = m.titles.clone();
         e.rules = manifest::RULES;
         judged = true;
     }
@@ -745,6 +775,20 @@ pub fn icon_uri_at(e: &Ext, base: Option<&Path>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pages_of_chrome_about_extensions() {
+        let to = chrome_page;
+        assert_eq!(to("chrome://extensions/shortcuts"), Some("ext_shortcuts"));
+        assert_eq!(to("chrome://extensions/?id=abc"), Some("extensions"));
+        for other in [
+            "chrome://settings/",
+            "chrome://extensionsx",
+            "https://extensions/",
+        ] {
+            assert_eq!(to(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_large_icon_is_made_small() {
         let file = |w: u32, h: u32, color, px: &[u8]| {
             let mut out = vec![];
@@ -815,7 +859,10 @@ mod tests {
         assert!(settle(&root, &mut e), "stored before there were rules");
         assert_eq!(e.compat, Compat::Full);
         assert!(e.click && !e.reasons.iter().any(|r| r.contains("side panel")));
-        assert_eq!(e.commands, [("go".to_string(), "Ctrl+E".to_string())]);
+        assert_eq!(
+            e.commands,
+            [("go", "Ctrl+E"), ("x", "")].map(|(a, b)| (a.to_string(), b.to_string()))
+        );
         assert!(!settle(&root, &mut e));
         // Without a key its panel cannot open.
         let mut e = ext("");

@@ -3,6 +3,7 @@
 //! an isolated world answers one pending `Runtime.evaluate` and is asked again (login_page.js).
 //! Nothing here logs an origin, a username or a password.
 use super::*;
+use crate::browser::on_this_computer;
 use crate::logins::{self, origin_of, Password, Seal};
 use crate::vault::{Private, Public, Record};
 use serde::{Deserialize, Serialize};
@@ -103,17 +104,6 @@ fn in_window(css: [f64; 4], zoom: f64, corner: (f64, f64)) -> Spot {
         y: corner.1 + y,
         w,
         h,
-    }
-}
-
-/// What goes there does not leave this computer.
-fn on_this_computer(origin: &str) -> bool {
-    let host = url::Url::parse(origin).ok();
-    match host.as_ref().and_then(|u| u.host()) {
-        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
     }
 }
 

@@ -170,6 +170,20 @@ pub fn hook(
                 let Some(args) = args else { return Ok(()) };
                 let req = args.Request()?;
                 let uri = pwstr(|o| req.Uri(o))?;
+                // A drawing of the computer may show pictures beside it, and nothing else of the computer. One on a server
+                // is never asked for: Windows would sign in there as the user.
+                let mut what = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                args.ResourceContext(&mut what)?;
+                let image = what == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE;
+                if crate::links::shut(&uri, image) {
+                    let resp = env.CreateWebResourceResponse(
+                        None::<&IStream>,
+                        403,
+                        w!("Blocked"),
+                        w!(""),
+                    )?;
+                    return args.SetResponse(&resp);
+                }
                 if !(uri.starts_with("http://")
                     || uri.starts_with("https://")
                     || uri.starts_with("ws://")
@@ -182,6 +196,11 @@ pub fn hook(
                 }
                 if let Some(ua) = crate::ua::late(&t) {
                     req.Headers()?.SetHeader(w!("User-Agent"), &ua)?;
+                }
+                if crate::cachefree::wanted(&t, &uri) {
+                    let h = req.Headers()?;
+                    h.SetHeader(w!("Cache-Control"), w!("no-cache"))?;
+                    h.SetHeader(w!("Pragma"), w!("no-cache"))?;
                 }
                 if !s.wait_engine() {
                     return Ok(());

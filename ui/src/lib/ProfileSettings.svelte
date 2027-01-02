@@ -44,7 +44,7 @@
   </section>
 {/if}
 
-<section data-k="secret hidden pin password lock private notifications"><h2>Secret profile</h2>
+<section data-k="secret hidden pin password lock private notifications reload whatsapp messages"><h2>Secret profile</h2>
   {#if !p || !sec}
     <div class="set"><span class="ic"><Icon name="lock" size={18} /></span><span class="tx"><span>Tabs behind a PIN</span><span class="note">It keeps no history and starts locked every time. Its tabs show nothing until you enter the PIN.</span></span><button class="btn primary" onclick={() => (ui.profileEdit = { secret: true })}>Set up…</button></div>
   {:else}
@@ -54,8 +54,8 @@
         {#if open}<button class="btn" onclick={() => (ui.profileEdit = { id: p.id })}>Edit…</button><button class="btn primary" onclick={() => send({ cmd: "profile_lock" })}>Lock now</button>
         {:else}<button class="btn primary" onclick={() => (ui.pin = { what: "unlock" })}>Unlock…</button>{/if}</div>
       {@render sw("Notifications", "Sites in it may show them.", !!p.space?.notify, (v) => change({ notify: v }), !open)}
-      {@render sw("Notifications while it is locked", "They only say that something is new, not what or from which site, and the picture of the profile gets a dot. Tabs that bring messages keep running with little memory, all others close. While one runs, the files of the profile are not encrypted. After Flux starts, nothing arrives until you unlock it once.", !!p.space?.notify && sec.notify_locked, (v) => change({ notify_locked: v }), !open || !p.space?.notify)}
-      <label class="set" class:off={!open}><span class="tx"><span>Lock by itself</span><span class="note">Counted from when you last used it. Its tabs close and give their memory back, except those set to “Stay active”.</span></span>
+      {@render sw("Keep messages running while it is locked", "WhatsApp, Snapchat and other tabs that bring messages stay open behind the lock, so they do not load again after the PIN. All other tabs close. You are only told that something is new, not what or from which site. While one runs, the files of the profile are not encrypted. After Flux starts, nothing arrives until you unlock it once.", !!p.space?.notify && sec.notify_locked, (v) => change({ notify_locked: v }), !open || !p.space?.notify)}
+      <label class="set" class:off={!open}><span class="tx"><span>Lock by itself</span><span class="note">Counted from when you last used it. Its tabs close and load again after the PIN, except those set to “Stay active” and those that “Keep messages running” keeps.</span></span>
         <select class="field w" disabled={!open} value={sec.lock_after_min} onchange={(e) => change({ lock_after_min: +e.currentTarget.value })}>{#each LOCK_AFTER as [v, l]}<option value={v}>{l}</option>{/each}{#if !LOCK_AFTER.some(([v]) => v === sec.lock_after_min)}<option value={sec.lock_after_min}>After {sec.lock_after_min} minutes</option>{/if}</select></label>
       <div class="set"><span class="tx"><span>PIN or password</span><span class="note">{PIN_NOTE}</span></span><button class="btn" onclick={() => (ui.pin = { what: "change" })}>Change…</button></div>
     {/if}

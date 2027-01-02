@@ -147,11 +147,16 @@ Commands and messages: [IPC.md](IPC.md#tools-for-agents-and-people-od-033-agent-
 This file describes the design, not the status of each item.
 
 - **Start page** (`StartPage.svelte`): search box; bookmarks and most-visited tiles (on by default); recently closed (off by default; hidden in private tabs); clock (off by default; ticks once a minute, only while shown). Look: wallpapers, two-colour gradients and solid colours (`background.ts`), or your own picture with a darken slider (`Customise.svelte`).
-- **Accent colour** (`Customise.svelte`, `theme.ts`): "profile" (the default: the colour of the profile in front), a set of presets, and a custom colour. The accent also colours the logo and the window, notification and shortcut icons (`brand.rs`, OD-034). Main tabs are blue by default.
+- **Accent colour** (`Customise.svelte`, `theme.ts`): "profile" (the default: the colour of the profile in front), a set of presets, and a custom colour. The accent also colours the logo and the window, notification and shortcut icons (`brand.rs`, OD-034). Main tabs are blue by default. In another colour the mark is made as bright as the orange one where it would be too dark (blue, violet); `recolour` in `theme.ts` and `brand.rs` must stay the same.
 - **Dark shade** (`Settings.dark_shade`, OD-034): grey, dark (default) or black. It sets how dark the dark theme is (`theme.ts` `DARK_TINT`).
 - **Error pages** (`ErrorPage.svelte`, all texts in `errors.ts`): offline and connection errors, error statuses without a page of the site, and pages the ad blocker stopped ("Open anyway") are drawn by the browser with a retry. With reduced motion the animation is hidden.
 - **Site permissions** (`SitePermissions.svelte`, Settings): lists the choices WebView2 saved and lets you change or forget them. See [IPC.md](IPC.md) `permissions`.
 - **Downloads button** (`DownloadsButton.svelte`): progress in the top bar, and a list of the downloads of this run (kept in memory, see `downloads.rs`).
+- **Pages of Flux** (`OWN` in `store.svelte.ts`, `own_page` in `browser.rs`): Settings, Downloads (Ctrl+J) and Sessions are tabs, one column of 680 px (`.own-page` in `app.css`).
+  `DownloadRow.svelte` is the row of both the panel and the page. Sessions lists Main, profiles, isolated websites and private tabs with their tabs; a locked profile shows no tabs.
+- **Dot on the main menu**: an update is ready, or `State.restart`. The first entry of the menu is then "Update now" or "Restart now". A new setting that is read only at the start
+  belongs in `AtStart` (`model.rs`).
+- **Device button**: also first in the header of docked DevTools; in the toolbar while the DevTools are in a window of their own, even when hidden there.
 - **Glass notifications** (`Toasts.svelte`): in-app messages use a blurred background.
 - **Tab animation** (`TabStrip.svelte`): tabs animate on open and close. Off with reduced motion (`prefers-reduced-motion`).
 - **Alt+Enter** (`AddressBar.svelte`): opens the typed address in a new tab.

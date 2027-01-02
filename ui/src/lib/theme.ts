@@ -1,6 +1,6 @@
 // Accent colour (Settings.accent). Any colour the user picks is made darker for the light theme and lighter for the
 // dark one until text and icons in it are readable, and the window's own surfaces take a light tint of it.
-export const ACCENTS: [string, string][] = [["default", "Colour of the profile"], ["#4f7fe0", "Blue"], ["#7c5cdb", "Violet"], ["#c2478f", "Pink"], ["#c9503c", "Red"], ["#b06f12", "Amber"], ["#3c8a4c", "Green"], ["#1f8580", "Teal"], ["#6b7482", "Grey"]];
+export const ACCENTS: [string, string][] = [["default", "Colour of the profile"], ["#4f7fe0", "Blue"], ["#8b5cf6", "Violet"], ["#e5408f", "Pink"], ["#e5303c", "Red"], ["#25a854", "Green"], ["#6b7482", "Grey"]];
 
 const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const hex = (c: number[]) => "#" + c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
@@ -40,6 +40,12 @@ function fromHsl([h, s, l]: number[]): number[] {
 /** A colour of the orange mark, turned to `to` ("#rrggbb"). */
 export function recolour(from: string, to: string): string {
   if (!/^#[0-9a-f]{6}$/i.test(to)) return from;
-  const [h, s] = hsl(rgb(to)), [h0, s0, l0] = hsl(rgb(from));
-  return hex(fromHsl([(h0 - 21 + h + 360) % 360, Math.min(1, s0 * s), l0]));
+  const [h, s] = hsl(rgb(to)), c = rgb(from), [h0, s0, l0] = hsl(c), d = h0 - 21;
+  // The light parts of a blue mark go towards the sky; blue and violet get most of the brightness of the orange, the others a
+  // little. Green is strong enough as it is. Red and pink stay clear of orange.
+  const [hue, share] = h >= 180 && h < 250 ? [h - 12 - d, 0.75] : h >= 250 && h < 300 ? [h + d, 0.75] : h >= 80 && h < 180 ? [h + d, 0] : h >= 10 && h < 80 ? [h + d, 0.3] : [h + d * 0.5, 0.3];
+  const more = h >= 80 && h < 180 ? 0.95 : 1.25, at = (l: number) => fromHsl([(hue + 360) % 360, Math.min(1, s0 * s * more), l]);
+  let lo = l0, hi = 1;
+  for (let i = 0; i < 12; i++) { const m = (lo + hi) / 2; if (lum(at(m)) < lum(c)) lo = m; else hi = m; }
+  return hex(at(l0 + (lo - l0) * share));
 }

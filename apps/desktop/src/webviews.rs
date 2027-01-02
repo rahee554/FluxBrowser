@@ -180,7 +180,7 @@ pub fn bg(dark: bool, shade: &str) -> (u8, u8, u8, u8) {
     }
 }
 
-/// Pages may load http(s) and about:blank. The chrome host (flux.ui) is never a page.
+/// Pages may load http(s), about:blank and a file the user opened with Flux. The chrome host (flux.ui) is never a page.
 pub fn allowed_nav(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     if let Some(page) = u.strip_prefix("view-source:") {
@@ -205,6 +205,7 @@ pub fn allowed_nav(url: &str) -> bool {
         None => {
             u == "about:blank"
                 || u.starts_with("blob:")
+                || u.starts_with("file:") && crate::links::is_open_file(url)
                 // The built-in new-tab page only (see newtab.rs); other data: URLs stay blocked.
                 || crate::newtab::is_start_page(url)
         }
@@ -214,6 +215,8 @@ pub fn allowed_nav(url: &str) -> bool {
 /// `MemorySaverSettings::share_process`, set once before any view exists. Tabs of different sessions never share a
 /// process: each session is a profile of its own.
 pub static SHARE_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `motion` "always" in Settings: websites are told that animations are welcome, whatever Windows says. Read at the start.
+pub static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `MemorySaverSettings::keep_page`, likewise.
 pub static KEEP_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -242,6 +245,9 @@ fn browser_args(proxy: Option<&str>, cache_mb: u32, port: Option<u16>) -> String
     }
     if SHARE_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
         a.push_str(" --process-per-site");
+    }
+    if MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+        a.push_str(" --force-prefers-no-reduced-motion");
     }
     // WebView2 leaves this cache off. One page per tab: the engine's six cost 300 MB in a tab that is used much
     // (measured, docs/PERFORMANCE.md). Another `--enable-features` anywhere would replace this one.
@@ -714,6 +720,7 @@ impl Views {
             .with_visible(false)
             // Does nothing on a website. An extension's page in a tab must not move itself out of sight.
             .with_initialization_script(crate::ext::base::FRAME_JS)
+            .with_initialization_script(crate::ext::base::KEYS_JS)
             .with_initialization_script(NO_LINK_CLAIM)
             .with_devtools(false) // enabled at runtime by `platform::set_devtools_view` (Developer Mode)
             // NO ipc handler on page views.
@@ -877,6 +884,7 @@ impl Views {
             })
             .with_visible(false)
             .with_initialization_script(crate::ext::base::PANEL_JS)
+            .with_initialization_script(crate::ext::base::KEYS_JS)
             .with_initialization_script(crate::ext::POPUP_JS)
             .build_as_child(win)?;
         platform::no_messages(&view);
@@ -924,12 +932,12 @@ impl Views {
         self.scale = win.scale_factor();
         self.map.retain(|id, _| {
             b.tab(id)
-                .is_some_and(|t| t.state.is_live() && t.url != crate::browser::SETTINGS)
+                .is_some_and(|t| t.state.is_live() && crate::browser::own_page(&t.url).is_none())
         });
         self.real
             .retain(|id| b.tab(id).is_some_and(|t| is_chrome_page(&t.url)));
         for t in b.tabs.iter().filter(|t| t.state.is_live()) {
-            // Settings and new-tab pages are drawn by the chrome: they never get a native webview.
+            // Settings, Downloads, Sessions and new-tab pages are drawn by the chrome: they never get a native webview.
             let drawn = is_chrome_page(&t.url) && !self.real.contains(&t.id);
             if self.map.contains_key(&t.id) || drawn {
                 continue;
@@ -1121,6 +1129,19 @@ pub fn env_entry(profile: &str, env: &str) -> String {
     format!("{profile}@{env}")
 }
 
+/// Whether this account still has a folder in environment `env`. What lies behind the lock cannot be seen: it counts
+/// as there.
+pub fn profile_there(data_dir: &Path, profile: &str, env: &str) -> bool {
+    if !env.is_empty() && !env.starts_with("proxy-") {
+        return true;
+    }
+    let Ok(rd) = std::fs::read_dir(data_dir.join(env).join("EBWebView")) else {
+        return false;
+    };
+    rd.flatten()
+        .any(|e| folder_is(&e.file_name().to_string_lossy(), profile))
+}
+
 /// Remove on-disk profile folders (under <udf>/EBWebView) named for a pending profile id.
 /// Entries are `<id>` (all environments) or `<id>@<env>` (see `env_entry`).
 /// Returns the entries that could not be removed yet (locked) so they are retried next start.
@@ -1292,7 +1313,11 @@ mod tests {
         for env in ["", "proxy-aa"] {
             std::fs::create_dir_all(d.join(env).join("EBWebView").join(id)).unwrap();
         }
+        assert!(profile_there(&d, id, "") && profile_there(&d, id, "proxy-aa"));
+        assert!(!profile_there(&d, id, "proxy-bb") && !profile_there(&d, "s-0987654321", ""));
+        assert!(profile_there(&d, id, "secret-1/main"), "cannot be seen");
         assert!(sweep_profiles(&d, &[env_entry(id, "proxy-aa")]).is_empty());
+        assert!(!profile_there(&d, id, "proxy-aa"));
         assert!(d.join("EBWebView").join(id).exists());
         assert!(!d.join("proxy-aa").join("EBWebView").join(id).exists());
         assert!(sweep_profiles(&d, &[id.to_string()]).is_empty());

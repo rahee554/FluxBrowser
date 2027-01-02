@@ -255,7 +255,10 @@ impl App {
             .to_path_buf()
     }
 
-    fn ext_save(&self) {
+    pub(super) fn ext_save(&self) {
+        for e in self.xt.list.iter().filter(|e| !e.removed) {
+            ext::keys::tell(e);
+        }
         let j = serde_json::to_string(&self.xt.list).unwrap_or_default();
         if let Err(e) = self.store.kv_set(KEY, &j) {
             tracing::warn!("saving extensions failed: {e}");
@@ -283,14 +286,22 @@ impl App {
                 enabled: e.enabled,
                 pinned: e.pinned,
                 off_sessions: e.off_sessions.clone(),
+                copied: {
+                    // Under another proxy or DNS server the account has other data, which came from nobody.
+                    let here = |c: &&(String, String)| {
+                        self.ext_copy_place(&c.0).is_some_and(|now| now.1 == c.1)
+                    };
+                    e.copied.iter().filter(here).map(|c| c.0.clone()).collect()
+                },
                 isolated: e.isolated,
                 wakes: e.wakes(),
                 waiting: {
-                    let of = |s: &&Session| e.waits_in(self.b.isolated(&self.b.account(&s.id)));
+                    let of = |s: &&Session| e.waits_in(self.b.apart(&self.b.account(&s.id)));
                     let it = self.b.sessions.iter().filter(of);
                     it.map(|s| s.id.clone()).collect()
                 },
                 sites: e.sites.clone(),
+                shortcuts: ext::keys::list(e),
                 compat: e.compat,
                 reasons: e.reasons.clone(),
                 native_messaging: e.native_messaging,
@@ -362,13 +373,16 @@ impl App {
         }
         let sid = self.ext_session_of(profile).map(|s| s.id.clone());
         let sid = self.b.account(&sid.unwrap_or_default());
-        let isolated = self.b.isolated(&sid);
+        let isolated = self.b.apart(&sid);
         // A reload is two rounds: off in the first, on in the second.
         let off = |e: &Ext| {
             let key = (profile.to_string(), e.id.clone());
             matches!(self.xt.again.get(&key), Some(Again::Asked | Again::Off))
         };
-        let runs = |e: &Ext| e.runs_in(&sid, isolated) && !off(e);
+        let copy = self.xt.copy.as_ref();
+        let runs = |e: &Ext| {
+            e.runs_in(&sid, isolated) && !off(e) || copy.is_some_and(|c| c.starts(&e.id, profile))
+        };
         let missing = self
             .xt
             .list
@@ -428,7 +442,7 @@ impl App {
     }
 
     /// Re-apply the registry to every live profile; others sync when their first view appears.
-    fn ext_resync(&mut self) {
+    pub(super) fn ext_resync(&mut self) {
         self.xt.synced.clear();
         self.ext_load_icons();
         let mut profiles: Vec<String> = self
@@ -545,6 +559,7 @@ impl App {
             e.applied.retain(|p, _| live.contains(p.as_str()));
             e.on_sessions.retain(|s| self.b.session(s).is_some());
             e.off_sessions.retain(|s| self.b.session(s).is_some());
+            e.copied.retain(|c| self.b.session(&c.0).is_some());
         }
         self.xt
             .list
@@ -653,7 +668,7 @@ impl App {
                 if e.here.insert(sid.clone(), now).is_none() {
                     started.insert(sid);
                 }
-                if started.contains(sid.as_str()) && e.runs_in(sid, self.b.isolated(sid)) {
+                if started.contains(sid.as_str()) && e.runs_in(sid, self.b.apart(sid)) {
                     // Its page came up without it.
                     wait_for(&mut self.xt.woke, profile, tab, vec![e.id.clone()]);
                 }
@@ -682,12 +697,36 @@ impl App {
         }
     }
 
+    fn ext_set_key(&mut self, id: &str, name: &str, k: &str) -> Result<(), String> {
+        let known = |e: &&mut Ext| e.id == id && e.commands.iter().any(|c| c.0 == name);
+        if !k.is_empty() {
+            let want = ext::keys::parse(k)
+                .ok_or("Use Ctrl or Alt with another key. The keys for editing text stay free.")?;
+            if !crate::platform::free_for_ext(want) {
+                return Err(format!("Flux uses {k} itself"));
+            }
+            for e in self.xt.list.iter().filter(|e| !e.removed) {
+                for s in ext::keys::list(e) {
+                    if (e.id.as_str(), s.name.as_str()) != (id, name)
+                        && ext::keys::parse(&s.key) == Some(want)
+                    {
+                        return Err(format!("{} has {k} for “{}”", e.name, s.title));
+                    }
+                }
+            }
+        }
+        let e = self.xt.list.iter_mut().find(known);
+        let e = e.ok_or("Unknown shortcut")?;
+        e.keys.insert(name.into(), k.into());
+        Ok(())
+    }
+
     fn ext_set_sites(&mut self, id: &str, typed: &[String]) {
         // Pages that have it already are not loaded again for it: the accounts it runs in now.
         let runs = |s: &&Session| {
             let sid = self.b.account(&s.id);
             let e = self.xt.list.iter().find(|e| e.id == id);
-            !s.temporary && e.is_some_and(|e| e.runs_in(&sid, self.b.isolated(&s.id)))
+            !s.temporary && e.is_some_and(|e| e.runs_in(&sid, self.b.apart(&s.id)))
         };
         let ran = self.b.sessions.iter().filter(runs);
         let ran: Vec<String> = ran.map(|s| self.b.account(&s.id)).collect();
@@ -733,14 +772,36 @@ impl App {
         self.ext_resync();
     }
 
-    /// Extensions that wait in the isolated session of this tab (`ext::need`).
+    /// Extensions that wait in the isolated session or profile of this tab (`ext::need`).
     fn ext_waiting(&self, tab: &str) -> Vec<&Ext> {
         let sid = self.b.tab(tab).map(|t| self.b.account(&t.session_id));
-        let Some(s) = sid.and_then(|s| self.b.isolated(&s)) else {
+        let Some(s) = sid.and_then(|s| self.b.apart(&s)) else {
             return vec![];
         };
         let l = self.xt.list.iter();
         l.filter(|e| e.waits_in(Some(s))).collect()
+    }
+
+    /// In a profile "needed" holds until the profile closes: at the next start, or behind the lock, they wait again.
+    /// `None` = every profile.
+    pub(super) fn ext_rest(&mut self, profile: Option<&str>) {
+        let b = &self.b;
+        let goes = |s: &String| {
+            profile.is_none_or(|p| p == s) && b.session(s).is_some_and(|s| s.space.is_some())
+        };
+        let mut changed = false;
+        for e in &mut self.xt.list {
+            let n = e.on_sessions.len();
+            e.on_sessions.retain(|s| !goes(s));
+            changed |= n != e.on_sessions.len();
+        }
+        // The engine still has it switched on there: the next page of the account switches it off.
+        for s in self.b.sessions.iter().filter(|s| goes(&s.id)) {
+            self.xt.synced.remove(&s.profile);
+        }
+        if changed {
+            self.ext_save();
+        }
     }
 
     /// Ask the page whether somebody signs in there, or whether it can load again without losing what was typed.
@@ -752,7 +813,7 @@ impl App {
         });
     }
 
-    /// The page of an isolated tab is there: start what it calls for.
+    /// The page of a tab in an isolated session or a profile is there: start what it calls for.
     pub(super) fn ext_need(&mut self, tab: &str) {
         let Some(page) = self.b.tab(tab).and_then(|t| url::Url::parse(&t.url).ok()) else {
             return;
@@ -772,7 +833,7 @@ impl App {
         self.ext_wake(tab, made);
     }
 
-    /// Start these in the isolated session of this tab, for good. The page gets them by loading again.
+    /// Start these in the isolated session of this tab, for good, or in its profile, until that closes (`ext_rest`). The page gets them by loading again.
     fn ext_wake(&mut self, tab: &str, ids: Vec<String>) {
         let sid = self.b.tab(tab).map(|t| self.b.account(&t.session_id));
         let (Some(sid), Some(profile)) = (sid, self.b.profile_of(tab)) else {
@@ -786,10 +847,7 @@ impl App {
         if woken.is_empty() {
             return;
         }
-        tracing::info!(
-            "{} extension(s) started in an isolated session",
-            woken.len()
-        );
+        tracing::info!("{} extension(s) started where they are needed", woken.len());
         self.ext_save();
         self.xt.synced.remove(&profile);
         wait_for(&mut self.xt.woke, &profile, tab, woken);
@@ -822,7 +880,7 @@ impl App {
         let is = if names.len() > 1 { "are" } else { "is" };
         if typed {
             let it = if names.len() > 1 { "them" } else { "it" };
-            let say = format!("{who} {is} on in this session now. Reload the page to use {it}.");
+            let say = format!("{who} {is} on here now. Reload the page to use {it}.");
             return self.toast("info", &say);
         }
         tracing::debug!("page loaded again for an extension");
@@ -832,7 +890,7 @@ impl App {
         if self.xt.list.iter().any(limited) {
             return;
         }
-        self.toast("info", &format!("{who} {is} on in this session now."));
+        self.toast("info", &format!("{who} {is} on here now."));
     }
 
     /// The extensions could not be put into this account: the button that waits for them says so.
@@ -853,7 +911,7 @@ impl App {
                 continue;
             };
             let sid = self.b.account(&t.session_id);
-            let runs = e.applied.contains_key(&p) && e.runs_in(&sid, self.b.isolated(&sid));
+            let runs = e.applied.contains_key(&p) && e.runs_in(&sid, self.b.apart(&sid));
             if runs && !at.contains(&p) {
                 at.push(p);
             }
@@ -941,6 +999,7 @@ impl App {
 
     pub(super) fn ext_init(&mut self) {
         ext::clean_staging(&self.ext_root());
+        self.ext_rest(None);
         self.ext_load_icons();
     }
 
@@ -1738,6 +1797,9 @@ impl App {
                 }
                 let (clean, worker) = ext::worker::from_worker(&url);
                 let url = clean.to_string();
+                if let Some(action) = ext::chrome_page(&url) {
+                    return self.send(&Msg::Shortcut { action });
+                }
                 // The worker of an account without a page, through the empty view it was added with or clicked in.
                 let is = |s: &&Spare| s.view_n == n;
                 let (spare, click) = (self.xt.spare.as_ref(), self.xt.click.as_ref());
@@ -1746,7 +1808,7 @@ impl App {
                 if let Some(profile) = profile {
                     let sid = self.ext_session_of(&profile).map(|s| s.id.clone());
                     let sid = sid.map(|s| self.b.account(&s));
-                    let isolated = sid.as_ref().and_then(|s| self.b.isolated(s));
+                    let isolated = sid.as_ref().and_then(|s| self.b.apart(s));
                     let key = |id: &str| self.xt.page_key(id);
                     let on = |id: &str| {
                         let e = self.xt.list.iter().find(|e| e.id == id);
@@ -1899,7 +1961,13 @@ impl App {
                 }
             }
             Cmd::ExtSetSites { id, sites } => self.ext_set_sites(id, sites),
+            Cmd::ExtSetKey { id, name, key } => match self.ext_set_key(id, name, key) {
+                Ok(()) => self.ext_save(),
+                Err(e) => self.toast("error", &e),
+            },
+            Cmd::ExtAskKey { on } => ext::keys::ASKING.store(*on, Ordering::Relaxed),
             Cmd::ExtCopyData { id, session_id } => self.ext_copy(id, session_id),
+            Cmd::ExtRevokeData { id, session_id } => self.ext_revoke(id, session_id),
             Cmd::ExtReload { id } => self.ext_reload(id),
             Cmd::ExtPin { id, pinned } => {
                 if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == *id) {

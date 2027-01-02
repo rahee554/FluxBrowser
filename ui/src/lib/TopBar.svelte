@@ -1,6 +1,6 @@
 <script lang="ts">
   import { netTip } from "./netopts";
-  import { app, activeTab, isolatedOf, isBusy, isChromePage, newTab, openSettings } from "./store.svelte";
+  import { app, activeTab, isolatedOf, isBusy, isChromePage, newTab, openOwn, openSettings } from "./store.svelte";
   import { ui, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
   import { barMenu, sessionMenu } from "./actions";
@@ -21,11 +21,17 @@
   const iso = $derived(tab ? isolatedOf(tab) : undefined);
   const loading = $derived(isBusy(tab));
   const fresh = $derived(app.s.update?.state === "ready");
+  /** What the dot on the main menu says. */
+  const waits = $derived(fresh ? "An update is ready" : app.s.restart ? "Restart Flux to apply your changes" : "");
+
+  /** DevTools in a window of their own have no room for the device button, so it is in the toolbar meanwhile. */
+  const alone = $derived(app.s.settings.devtools_side === "window" && !!tab && !!app.s.devtools?.includes(tab.id));
 
   const go = (id: string, label: string, icon?: string, more: Partial<MenuItem> = {}): MenuItem => ({ label, icon, hint: hint(id), run: () => runShortcut(id), ...more });
   function mainMenu(el: Element) {
     menuAt(el, [
-      ...(fresh ? [{ label: `Restart to update to ${app.s.update?.version}`, icon: "reload", run: () => send({ cmd: "update_install" }) }, { sep: true }] : []),
+      ...(fresh ? [{ label: "Update now", icon: "reload", hint: `Version ${app.s.update?.version}`, run: () => send({ cmd: "update_install" }) }, { sep: true }]
+        : app.s.restart ? [{ label: "Restart now", icon: "reload", hint: "To apply your changes", run: () => send({ cmd: "restart" }) }, { sep: true }] : []),
       go("new_tab", "New tab", "plus"),
       go("new_temp", "New private tab", "private"),
       go("reopen_closed", "Reopen closed tab", "undo", { disabled: !app.s.recently_closed.length }),
@@ -34,6 +40,7 @@
       go("bookmarks", "Bookmarks", "star"),
       go("history", "History", "history"),
       go("downloads", "Downloads", "download"),
+      { label: "Sessions", icon: "layers", run: () => openOwn("about:sessions") },
       { label: "Passwords", icon: "key", run: () => openSettings("Passwords") },
       { label: "Extensions", icon: "puzzle", run: () => openSettings("Extensions") },
       go("clear_data", "Clear browsing data…", "eraser"),
@@ -104,7 +111,7 @@
       <Icon name="down" size={14} />
     </button>
   {/if}
-  {#if feat("responsive_toolbar") && shows("device")}
+  {#if feat("responsive_toolbar") && (shows("device") || alone)}
     <button class="icon-btn" class:on={ui.device} aria-pressed={ui.device} aria-label="Device mode" title={withHint("Device mode", "device_mode")} disabled={!web} onclick={() => runShortcut("device_mode")}><Icon name="device" /></button>
   {/if}
   {#each tools as t (t.id)}<button class="icon-btn pin" class:on={showing(t.id)} aria-pressed={t.id === "devtools" ? undefined : showing(t.id)} aria-label={t.label} title={t.id === "devtools" ? withHint(t.label, "devtools") : t.label} disabled={t.id === "devtools" && !web} onclick={() => use(t.id)}><Icon name={t.icon} /></button>{/each}
@@ -113,7 +120,7 @@
       oncontextmenu={(e) => { e.preventDefault(); menuAt(e.currentTarget, devItems()); }}><Icon name="dock" /></button>
   {/if}
   <ProfileButton />
-  <button id="main-menu" class="icon-btn" class:held={fresh} aria-label={fresh ? "Main menu, an update is ready" : "Main menu"} title={fresh ? "An update is ready" : withHint("Main menu", "menu")} aria-haspopup="menu" aria-expanded={!!ui.menu} onclick={(e) => mainMenu(e.currentTarget)}><Icon name="menu" /></button>
+  <button id="main-menu" class="icon-btn" class:held={!!waits} aria-label={waits ? `Main menu. ${waits}` : "Main menu"} title={waits || withHint("Main menu", "menu")} aria-haspopup="menu" aria-expanded={!!ui.menu} onclick={(e) => mainMenu(e.currentTarget)}><Icon name="menu" /></button>
 </header>
 
 <style>

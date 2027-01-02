@@ -115,8 +115,8 @@ pub fn new_tab(url: String) -> String {
 }
 
 fn shim_js(suffix: &str) -> String {
-    use super::base::{BASE_JS, FRAME_JS, START_JS};
-    format!("{FRAME_JS}{START_JS}{BASE_JS}{JS}")
+    use super::base::{BASE_JS, FRAME_JS, KEYS_JS, START_JS};
+    format!("{FRAME_JS}{START_JS}{KEYS_JS}{BASE_JS}{JS}")
         .replace("@KEY@", suffix)
         .replace("@BEHIND@", BEHIND)
         .replace("@START@", crate::newtab::TITLE)

@@ -7,6 +7,7 @@ mod assets;
 mod automation;
 mod brand;
 mod browser;
+mod cachefree;
 mod compare;
 mod cookie;
 mod crypt;
@@ -585,6 +586,10 @@ fn run(root: std::path::PathBuf, link: Option<String>) -> Result<(), Box<dyn std
     mark("state loaded");
     let mut browser = browser.unwrap_or_default();
     browser.settings.migrate();
+    // The files that were open the last time.
+    for t in &browser.tabs {
+        crate::links::open_file(&t.url);
+    }
     if agent_profile(&root) {
         browser.settings.developer_mode = true;
         browser.settings.developer = model::DeveloperSettings::all();
@@ -606,6 +611,10 @@ fn run(root: std::path::PathBuf, link: Option<String>) -> Result<(), Box<dyn std
     shield::init_args(&browser.settings.privacy);
     webviews::SHARE_PROCESS.store(
         share_process(&browser),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    webviews::MOTION.store(
+        browser.settings.interface.motion == "always",
         std::sync::atomic::Ordering::Relaxed,
     );
     webviews::KEEP_PAGE.store(

@@ -3,7 +3,7 @@
   import { dev, feat, look, pinned, shows, acct, calm } from "./edition";
   import { uaName } from "./uas";
   import { dnsName } from "./dns";
-  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf, iconFails, iconPlate, isolatedOf, siteIcon } from "./store.svelte";
+  import { app, newTab, visibleTabs, sessionOf, groupOf, tabTitle, isBusy, agentMark, agentSays, isChromePage, hostOf, iconFails, iconPlate, isolatedOf, ownPage, pageIcon, siteIcon } from "./store.svelte";
   import { ui, toggleSidebar, openMenu, menuAt, type MenuItem } from "./ui.svelte";
   import { cutout, send } from "./ipc.svelte";
   import { uaItems, dnsItems, barMenu, groupMenu, pickTab, tabMenu, targetIds, closeWithUndo, newIsolated, newTabModeItems } from "./actions";
@@ -330,8 +330,12 @@
     known = new Set(ids);
   });
   $effect(() => { if (tabs.length) setTimeout(() => (live = true), 400); });
+  let swapped = 0;
+  $effect.pre(() => { void app.s.active_workspace_id; swapped = performance.now(); });
   function grow(node: HTMLElement, _?: unknown, { direction }: { direction?: "in" | "out" | "both" } = {}) {
-    if (!live || calm()) return { duration: 0 };
+    // `|global`, because each tab stands in an {#if} of its own, where Svelte plays no others. That also covers what
+    // should not move: the strip itself coming and going, and the tabs of another profile taking its place.
+    if (!live || calm() || performance.now() - swapped < 150 || (direction === "out" && tabs.some((t) => t.id === node.dataset.id))) return { duration: 0 };
     const w = node.getBoundingClientRect().width;
     return {
       duration: direction === "out" ? 140 : 200,
@@ -394,9 +398,9 @@
         {@const grp = held ? groupOf(app.s, into) : it.g}
         {@const iso = isolatedOf(t)}
         {@const small = mode === "dots" || t.pinned || !!t.icon_only}
-        {@const ring = !!iso && small && !mark && !isBusy(t) && t.state !== "crashed" && t.state !== "error" && !(t.favicon && !isChromePage(t.url)) && t.url !== "about:settings"}<!-- no room for the mark at the right -->
+        {@const ring = !!iso && small && !mark && !isBusy(t) && t.state !== "crashed" && t.state !== "error" && !(t.favicon && !isChromePage(t.url)) && !ownPage(t.url)}<!-- no room for the mark at the right -->
         <div
-          in:grow out:grow
+          in:grow|global out:grow|global
           class="tab {mode}" class:pinned={t.pinned} class:thin={small} class:active={t.id === app.s.active_tab_id} class:selected={ui.selection.includes(t.id)} class:flip={chosen?.id === t.id}
           class:grp={!!grp} class:last={!!it.g && it.last} class:lift={held} class:landing={held && landing} class:dropped={dropped === t.id && !held} class:url-target={urlTab === t.id}
           class:join={!!it.join} class:first={it.join === "first"} class:end={it.join === "end"} class:front={it.front}
@@ -418,7 +422,7 @@
               {:else if t.state === "crashed" || t.state === "error"}<span class="ic bad"><Icon name="warn" size={15} /></span>
               {:else if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" onerror={iconFails} width="16" height="16" draggable="false" style={iconPlate(t)} />
               {:else if ring}<span class="ic" style:color={iso?.color}><Icon name="isolated" size={15} /></span>
-              {:else}<span class="ic"><Icon name={t.url === "about:settings" ? "gear" : isPrivate(t) && small ? "private" : "globe"} size={15} /></span>{/if}
+              {:else}<span class="ic"><Icon name={isPrivate(t) && small && !ownPage(t.url) ? "private" : pageIcon(t.url)} size={15} /></span>{/if}
               {#if !t.locked && (guest(t) || iso) && !ring}<i class="who" class:alt={iso && !small} style:background={guest(t)?.color ?? iso?.color ?? "var(--dot-neutral)"} aria-hidden="true"></i>{/if}
               {#if t.news}<i class="flag news" title="New messages"></i>
               {:else if dev.on && (slowed(t) || (small && (t.user_agent || dnsOf(t))))}<i class="flag" title={slowed(t) ? "Network conditions active" : "Another user agent or DNS server"}></i>

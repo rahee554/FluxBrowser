@@ -1,6 +1,9 @@
 //! Keyboard shortcuts that extensions suggest (`commands` in the manifest). WebView2 has no such thing for us, so Flux
 //! listens for them itself and tells the extension. Flux's own shortcuts come first, see `platform::hook_keys`.
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Key {
@@ -8,6 +11,14 @@ pub struct Key {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+}
+
+/// The settings page waits for the new keys of a shortcut: they go to it and do nothing else meanwhile.
+pub static ASKING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the settings page gets this key. Not Alt+F4 or the modifiers themselves.
+pub fn asked(key: Key) -> bool {
+    ASKING.load(Ordering::Relaxed) && (key.ctrl || key.alt) && !(key.alt && key.vk == 0x73)
 }
 
 /// Key, extension and command, for every extension that is on.
@@ -67,8 +78,68 @@ fn of(e: &super::Ext) -> Vec<(Key, String, String)> {
         false => !e.page_key.is_empty(),
     };
     let all = e.commands.iter().filter(|(name, _)| heard(name));
-    all.filter_map(|(name, key)| Some((parse(key)?, e.id.clone(), name.clone())))
-        .collect()
+    all.filter_map(|(name, _)| {
+        Some((
+            parse(key(e, name)).filter(|k| crate::platform::free_for_ext(*k))?,
+            e.id.clone(),
+            name.clone(),
+        ))
+    })
+    .collect()
+}
+
+/// The key of a shortcut: what the user chose, or else what the extension suggests. Empty = none.
+pub fn key<'a>(e: &'a super::Ext, name: &str) -> &'a str {
+    let first = || e.commands.iter().find(|c| c.0 == name).map(|c| &c.1);
+    e.keys.get(name).or_else(first).map_or("", |k| k)
+}
+
+/// Every shortcut with its name, what it does and its key. Only those that can work.
+pub fn list(e: &super::Ext) -> Vec<Shortcut> {
+    let works = of(e);
+    let one = |(name, _): &(String, String)| Shortcut {
+        name: name.clone(),
+        title: match (e.titles.get(name), name.starts_with("_execute_")) {
+            (Some(t), _) => t.clone(),
+            (None, true) => "Press its button".into(),
+            (None, false) => name.clone(),
+        },
+        key: match works.iter().any(|w| w.2 == *name) {
+            true => key(e, name).replace(' ', ""),
+            false => String::new(),
+        },
+    };
+    let can = |(name, _): &&(String, String)| match name.starts_with("_execute_") {
+        true => e.popup.is_some() || e.click,
+        false => !e.page_key.is_empty(),
+    };
+    e.commands.iter().filter(can).map(one).collect()
+}
+
+/// For the settings page.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub name: String,
+    pub title: String,
+    pub key: String,
+}
+
+/// Beside the files of the extension: its keys, for `commands.getAll` (`base::KEYS_JS`). The engine knows of none.
+const FILE: &str = "flux-keys.json";
+
+/// Write down the keys for the extension itself. A folder of the user's stays as it is.
+pub fn tell(e: &super::Ext) {
+    if e.source == "unpacked" || e.commands.is_empty() {
+        return;
+    }
+    let all = list(e).into_iter().map(|s| (s.name, s.key.into()));
+    let text = serde_json::Value::Object(all.collect()).to_string();
+    let at = std::path::Path::new(&e.dir).join(FILE);
+    if std::fs::read_to_string(&at).ok().as_deref() != Some(&text)
+        && let Err(err) = std::fs::write(&at, text)
+    {
+        tracing::warn!("keys of {} not written: {err}", e.name);
+    }
 }
 
 /// Extension and command of a key.
@@ -125,5 +196,16 @@ mod tests {
         assert_eq!(names(ext("k", Some("p.html"))), ["_execute_action", "go"]);
         assert_eq!(names(ext("", Some("p.html"))), ["_execute_action"]);
         assert!(names(ext("", None)).is_empty(), "its button does nothing");
+        // The user's own choice counts, "none" too, and a key that is not taken is not shown.
+        let mut e = ext("k", Some("p.html"));
+        e.keys.insert("go".into(), "Alt+Shift+G".into());
+        e.keys.insert("_execute_action".into(), String::new());
+        let all: Vec<_> = list(&e).into_iter().map(|s| (s.name, s.key)).collect();
+        let want = [
+            ("_execute_action", ""),
+            ("go", "Alt+Shift+G"),
+            ("paste", ""),
+        ];
+        assert_eq!(all, want.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 }

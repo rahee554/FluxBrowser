@@ -1,11 +1,11 @@
 <script lang="ts">
   import { app, newTab } from "./store.svelte";
   import { menuAt } from "./ui.svelte";
-  import { copyExt, copyTargets, extItems } from "./actions";
+  import { copyExt, copyTargets, extItems, revokeExt } from "./actions";
   import { send } from "./ipc.svelte";
   import { feat } from "./edition";
   import { COMPAT } from "./extcompat";
-  import type { ExtInfo, ExtIsolated } from "./types";
+  import type { ExtInfo, ExtIsolated, Session } from "./types";
   import { isLocked } from "./profiles.svelte";
   import Icon from "./Icon.svelte";
 
@@ -18,11 +18,27 @@
   function add() { const v = input.trim(); if (v) { send({ cmd: "ext_install_store", input: v }); input = ""; } }
   const SRC = { store: "Chrome Web Store", file: "from a file", unpacked: "from a folder" } as const;
   /** What starts it in an isolated session by itself. */
-  const WAKES = { everywhere: "It works on every page, so it runs in every isolated session. Each one starts its own copy, which uses memory.", logins: "Starts in a session when one of its pages asks you to sign in, or when you click its button.", sites: "Starts in a session when you open a site it is made for, or when you click its button.", click: "Starts in a session after you click its button there." };
+  const WAKES = { everywhere: "It works on every page, so it runs in every profile and isolated session. Each one starts its own copy, which uses memory.", logins: "Starts when a page there asks you to sign in, or when you click its button. Until then it uses no memory.", sites: "Starts when you open a site there that it is made for, or when you click its button. Until then it uses no memory.", click: "Starts after you click its button there. Until then it uses no memory." };
   /** Another website for it, as typed. Rust cuts an address down to its website and says when it is none. */
   function addSite(e: ExtInfo, form: HTMLFormElement) {
     const f = form.elements[0] as HTMLInputElement, v = f.value.split(/[\s,]+/).filter(Boolean);
     if (v.length) { send({ cmd: "ext_set_sites", id: e.id, sites: [...e.sites, ...v] }); f.value = ""; }
+  }
+  /** In a profile it may run unless it is unticked; an isolated session gets it once something there calls for it. */
+  const on = (e: ExtInfo, s: Session) => !e.off_sessions.includes(s.id) && (!!s.space || !e.waiting.includes(s.id));
+  const keyed = $derived(exts.filter((e) => e.enabled && e.shortcuts.length));
+  let asks = $state("");
+  const ask = (id: string) => { asks = id; send({ cmd: "ext_ask_key", on: !!id }); };
+  const KEYS: Record<string, string> = { ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", Comma: "Comma", Period: "Period", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Space: "Space", Insert: "Insert", Delete: "Delete" };
+  /** The keys that were pressed for a shortcut. Rust says when they cannot be used. Tab, Enter and Escape work as ever. */
+  function pressed(ev: KeyboardEvent, id: string, name: string) {
+    if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); return ask(""); }
+    if (!ev.ctrlKey && !ev.altKey) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const k = KEYS[ev.code] ?? /^(?:Key|Digit)(.)$/.exec(ev.code)?.[1];
+    if (!k) return;
+    send({ cmd: "ext_set_key", id, name, key: (ev.ctrlKey ? "Ctrl+" : "") + (ev.altKey ? "Alt+" : "") + (ev.shiftKey ? "Shift+" : "") + k });
+    ask("");
   }
   // This is already the page to manage them.
   const more = (e: ExtInfo) => extItems(e).filter((i) => i.label !== "Manage extensions");
@@ -67,22 +83,42 @@
               {#if e.sites.length}<div class="chips">{#each e.sites as s (s)}<span class="chip">{s}<button aria-label="Remove {s}" title="Remove" onclick={() => send({ cmd: "ext_set_sites", id: e.id, sites: e.sites.filter((x) => x !== s) })}><Icon name="x" size={12} /></button></span>{/each}</div>{/if}
               <form onsubmit={(ev) => { ev.preventDefault(); addSite(e, ev.currentTarget); }}><input class="field" placeholder="example.com" aria-label="Another website for {e.name}" spellcheck="false" autocomplete="off" /><button class="btn" type="submit">Add</button></form>
             </div>
-            {#if feat("isolated_accounts") && e.enabled}
-              <label class="iso"><span>In isolated tabs<span class="muted">{e.isolated === "needed" ? (e.sites.length ? "Starts in a session when one of its websites is open there." : WAKES[e.wakes]) : e.isolated === "always" ? "Runs in every isolated session" + (e.sites.length ? " where one of its websites is open." : ". Each one starts its own copy, which uses memory.") : "Starts in a session after you click its button there."}</span></span>
+            {#if e.enabled && (feat("isolated_accounts") || accounts.length > 1)}
+              <label class="iso"><span>In profiles and isolated tabs<span class="muted">{e.isolated === "needed" ? (e.sites.length ? "Starts when one of its websites is open there." : WAKES[e.wakes]) : e.isolated === "always" ? "Runs in every profile and isolated session" + (e.sites.length ? " where one of its websites is open." : ". Each one starts its own copy, which uses memory.") : "Starts after you click its button there. Until then it uses no memory."}</span></span>
                 <select class="field" value={e.isolated} onchange={(ev) => send({ cmd: "ext_set_isolated", id: e.id, mode: ev.currentTarget.value as ExtIsolated })}><option value="needed">When it is needed</option><option value="always">Always</option><option value="click">When I click it</option></select></label>
             {/if}
             {#if accounts.length > 1}
               <fieldset disabled={!e.enabled}><legend>{app.s.sessions.some((s) => s.space) ? "Profiles and sessions it works in" : "Sessions it works in"}</legend>
-                {#each accounts as s (s.id)}<div class="acc"><label><input type="checkbox" checked={!e.off_sessions.includes(s.id) && !e.waiting.includes(s.id)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">not started yet</span>{/if}</label>{#if share && targets.includes(s.id)}<button class="btn" aria-label="Copy {e.name} from Main to {s.name}" onclick={() => copyExt(e, s)}>Copy from Main…</button>{/if}</div>{/each}
+                {#each accounts as s (s.id)}<div class="acc"><label><input type="checkbox" checked={on(e, s)} onchange={(ev) => send({ cmd: "ext_set_session", id: e.id, session_id: s.id, enabled: ev.currentTarget.checked })} /><i style:background={s.color ?? "var(--dot-neutral)"}></i>{s.name}{#if e.waiting.includes(s.id)}<span class="muted">{!s.space ? "not started yet" : e.isolated === "click" || e.wakes === "click" ? "starts when you click it" : "starts when needed"}</span>{/if}</label>{#if e.copied.includes(s.id)}<button class="btn" aria-label="Revoke the copy of {e.name} in {s.name}" onclick={() => revokeExt(e, s)}>Revoke…</button>{:else if share && targets.includes(s.id) && on(e, s)}<button class="btn" aria-label="Copy {e.name} from Main to {s.name}" onclick={() => copyExt(e, s)}>Copy from Main…</button>{/if}</div>{/each}
               </fieldset>
             {/if}
           {/if}
       </li>
     {/each}
   </ul>
+  {#if keyed.length}
+    <h2>Keyboard shortcuts</h2>
+    <p class="muted how">Click a shortcut, then press its keys: Ctrl or Alt with another key. They work where the extension runs.</p>
+    <ul>
+      {#each keyed as e (e.id)}
+        <li class="keys">
+          <div class="top">{#if e.icon}<img src={e.icon} alt="" width="20" height="20" />{/if}<b class="truncate">{e.name}</b></div>
+          {#each e.shortcuts as k (k.name)}{@const me = e.id + k.name}
+            <div class="key"><span>{k.title}</span>
+              <button class="btn" class:asks={asks === me} aria-label="{k.title}: {asks === me ? 'press the keys' : k.key || 'not set'}" onclick={() => ask(asks === me ? "" : me)} onblur={() => { if (asks === me) ask(""); }} onkeydown={(ev) => { if (asks === me) pressed(ev, e.id, k.name); }}>{asks === me ? "Press the keys" : k.key || "Not set"}</button>
+              <button class="icon-btn" class:gone={!k.key} disabled={!k.key} aria-label="Remove the keys of {k.title}" title="Remove" onclick={() => send({ cmd: "ext_set_key", id: e.id, name: k.name, key: "" })}><Icon name="x" size={14} /></button></div>
+          {/each}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 {/if}
 
 <style>
+  h2 { margin: 28px 0 4px; font-size: 13px; font-weight: 600; } .how { margin: 0 0 12px; }
+  .keys { display: grid; gap: 4px; } .keys .top { margin-bottom: 4px; }
+  .key { display: flex; align-items: center; gap: 8px; min-height: 34px; } .key > span { flex: 1; min-width: 0; } .key .btn { min-width: 130px; flex: none; } .key .gone { visibility: hidden; }
+  .asks { border-color: var(--accent); color: var(--accent); }
   .acts, .link { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .link { margin-bottom: 20px; }
   .link .field { flex: 1; }

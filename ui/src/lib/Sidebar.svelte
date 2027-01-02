@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, groupOf, iconFails, iconPlate, isChromePage, isolatedSessions, PALETTE, siteIcon, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
+  import { app, groupOf, iconFails, iconPlate, isChromePage, isolatedSessions, PALETTE, pageIcon, siteIcon, sessionOf, tabTitle, visibleTabs } from "./store.svelte";
   import { ui, confirmDialog, menuAt, openMenu, toggleSidebar, type MenuItem } from "./ui.svelte";
   import { send } from "./ipc.svelte";
   import { closeWithUndo, deleteSessions, groupMenu, newIsolated, normalMenu, openSession, pickTab, sessionMenu, tabMenu, targetIds } from "./actions";
@@ -65,7 +65,7 @@
 {#snippet tabRow(t: Tab)}{@const x = sessionOf(s, t.session_id)}
   <li class="row" class:cur={t.id === s.active_tab_id} class:picked={ui.selection.includes(t.id)} class:rest={["idle", "suspended", "unloaded", "frozen"].includes(t.state)}>
     <button class="go" title={isChromePage(t.url) ? undefined : t.url} aria-current={t.id === s.active_tab_id ? "true" : undefined} onclick={(e) => pickTab(e, t, found)} oncontextmenu={(e) => ctx(e, tabMenu(t))} onauxclick={(e) => e.button === 1 && closeWithUndo(targetIds(t))}>
-      <span class="fv">{#if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" onerror={iconFails} width="16" height="16" draggable="false" style={iconPlate(t)} />{:else}<Icon name={t.locked ? "lock" : t.url === "about:settings" ? "gear" : "globe"} size={15} />{/if}</span>
+      <span class="fv">{#if siteIcon(t.favicon) && !isChromePage(t.url)}<img src={t.favicon} alt="" onerror={iconFails} width="16" height="16" draggable="false" style={iconPlate(t)} />{:else}<Icon name={t.locked ? "lock" : pageIcon(t.url)} size={15} />{/if}</span>
       <span class="truncate">{tabTitle(t)}</span>
       {#if many && t.session_id !== main && !only}<span class="tag truncate" style:--c={x?.color ?? "var(--dot-neutral)"}>{x?.name ?? ""}</span>{/if}
       {#if dev.on && t.user_agent}<span class="muted has" title="User agent: {uaName(t.user_agent, s.settings.user_agents)}"><Icon name="idcard" size={14} /></span>{/if}

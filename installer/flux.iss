@@ -1,7 +1,7 @@
 ; Flux Browser per-user installer. Build: scripts/build-release.ps1 (passes /DAppVersion and /DStageDir).
 ; Flux runs it silently to update itself (apps/desktop/src/update.rs) with /WAITPID=<process> and /RELAUNCH=1.
 #ifndef AppVersion
-  #define AppVersion "0.3.3"
+  #define AppVersion "0.3.4"
 #endif
 #define AppTitle "Flux Browser"
 ; Never change AppGuid: upgrades find the installed copy by it.
@@ -16,6 +16,9 @@
 #define Aumid "Flux.Browser"
 ; The name of our links for Windows (apps/desktop/src/links.rs). Never change it: the choice of the user is kept under it.
 #define ProgId "FluxHTML"
+; Previews of files in Explorer. The id is the one in crates/flux-shell/src/lib.rs. Never change it.
+#define ShellDll "flux-shell.dll"
+#define ShellId "{{2F5B7C1E-8A43-4D6B-9E17-5C0D1A7BE352}"
 #define Client "Software\Clients\StartMenuInternet\" + AppTitle
 #ifndef StageDir
   #define StageDir "..\dist\stage"
@@ -87,6 +90,39 @@ Root: HKCU; Subkey: "{#Client}\Capabilities"; ValueType: string; ValueName: "App
 Root: HKCU; Subkey: "{#Client}\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "{#AppTitle}"
 Root: HKCU; Subkey: "{#Client}\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "{#ProgId}"
 Root: HKCU; Subkey: "{#Client}\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "{#ProgId}"
+; PDF and SVG files (OD-052): Flux is among "Open with", and Windows offers it as their program. Explorer shows their
+; content through flux-shell.dll (crates/flux-shell) for those whose files open in Flux; files of other programs stay as they are.
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#ShellId}"; ValueType: string; ValueData: "Flux file previews"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#ShellId}\InprocServer32"; ValueType: string; ValueData: "{app}\{#ShellDll}"
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#ShellId}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppTitle}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#Exe}"" --open-file ""%1"""
+Root: HKCU; Subkey: "Software\Classes\FluxPDF"; ValueType: string; ValueData: "PDF Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\FluxPDF"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+; The mark in the corner of a preview.
+Root: HKCU; Subkey: "Software\Classes\FluxPDF"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppTitle}"
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\Application"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\DefaultIcon"; ValueType: string; ValueData: "{app}\file-pdf.ico"
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\shell\open\command"; ValueType: string; ValueData: """{app}\{#Exe}"" --open-file ""%1"""
+Root: HKCU; Subkey: "Software\Classes\FluxPDF\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#ShellId}"
+Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "FluxPDF"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
+Root: HKCU; Subkey: "{#Client}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "FluxPDF"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG"; ValueType: string; ValueData: "SVG Drawing"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\FluxSVG"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+; The mark in the corner of a preview.
+Root: HKCU; Subkey: "Software\Classes\FluxSVG"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppTitle}"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#Exe},0"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\Application"; ValueType: string; ValueName: "AppUserModelId"; ValueData: "{#Aumid}"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\DefaultIcon"; ValueType: string; ValueData: "{app}\file-svg.ico"
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\shell\open\command"; ValueType: string; ValueData: """{app}\{#Exe}"" --open-file ""%1"""
+Root: HKCU; Subkey: "Software\Classes\FluxSVG\shellex\{{e357fccd-a995-4576-b01f-234630154e96}"; ValueType: string; ValueData: "{#ShellId}"
+Root: HKCU; Subkey: "Software\Classes\.svg\OpenWithProgids"; ValueType: string; ValueName: "FluxSVG"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\SupportedTypes"; ValueType: string; ValueName: ".svg"; ValueData: ""
+Root: HKCU; Subkey: "{#Client}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "FluxSVG"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppTitle}"; ValueData: "{#Client}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
@@ -102,7 +138,7 @@ const
   SYNCHRONIZE = $00100000;
 
 var
-  ExePath, UiPath, OldExe, OldUi: String;
+  ExePath, UiPath, DllPath, OldExe, OldUi, OldDll: String;
   Done: Boolean;
 
 function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
@@ -148,6 +184,7 @@ begin
   Result := '';
   ExePath := ExpandConstant('{app}\{#Exe}');
   UiPath := ExpandConstant('{app}\ui');
+  DllPath := ExpandConstant('{app}\{#ShellDll}');
   { An update waits for the Flux that started it to be gone. }
   pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
   if pid > 0 then begin
@@ -185,12 +222,15 @@ begin
     if FileExists(ExePath) then begin
       OldExe := PutAside(ExePath);
       if DirExists(UiPath) then OldUi := PutAside(UiPath);
+      { Windows may have it loaded for a preview. }
+      if FileExists(DllPath) then OldDll := PutAside(DllPath);
     end;
   end;
   if s = ssPostInstall then begin
     Done := True;
     if OldExe <> '' then DeleteFile(OldExe);
     if OldUi <> '' then DelTree(OldUi, True, True, True);
+    if OldDll <> '' then DeleteFile(OldDll);
   end;
 end;
 
@@ -201,6 +241,10 @@ begin
   if OldUi <> '' then begin
     DelTree(UiPath, True, True, True);
     RenameFile(OldUi, UiPath);
+  end;
+  if OldDll <> '' then begin
+    DeleteFile(DllPath);
+    RenameFile(OldDll, DllPath);
   end;
   if OldExe <> '' then begin
     DeleteFile(ExePath);

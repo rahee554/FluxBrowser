@@ -59,6 +59,7 @@ section 5 are carried here with their old numbers.
 | [OD-049](OD-049-copy-extension-data-from-main.md) | Copy an extension's sign-in and settings from Main into another profile | A switch, off by default; one extension and one session at a time; only from Main | R33-22 | Requested by the owner 2027-01-01 (chat) |
 | [OD-050](OD-050-memory-that-adapts.md) | Shared processes when they pay, habits, stepping aside for full-screen apps; ad blocking stays in Flux | All on by default, each with a setting; habits stay on the computer; the engine's own rules were tried and not built | R33-23 to R33-27 | Requested by the owner 2027-01-01 (chat) |
 | [OD-051](OD-051-default-browser.md) | Flux is registered with Windows as a browser; links of other programs open in Main | Installed copies only; the user chooses the default; no files |
+| [OD-052](OD-052-pdf-and-svg-files.md) | Flux opens PDF and SVG files and shows their content in Explorer | Only files that Windows hands over; previews by a small DLL of our own, no new library; open: previews of SVG files with texts |
 
 ## Doc conflicts (fix the lower-authority doc)
 

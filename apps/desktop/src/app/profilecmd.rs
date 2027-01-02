@@ -714,6 +714,7 @@ impl App {
         if !self.views.close_own(&id, &profile) {
             return; // a page still runs behind the lock
         }
+        self.ext_rest(Some(&id));
         if !vault::exposed(&dir) {
             self.lock.sealed = true;
             return;

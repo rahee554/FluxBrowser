@@ -109,6 +109,10 @@ impl App {
                     // Fail visible: a view without the hook would load unfiltered.
                     tracing::error!("shield hook failed for tab {id}: {e}");
                     self.shield.views.remove(id);
+                    // A file of the computer could then ask for others (OD-052): it does not open at all.
+                    if let Some(t) = self.b.tabs.iter().find(|t| &t.id == id) {
+                        crate::links::close_file(&t.url);
+                    }
                     let _ = self.proxy.send_event(Ev::Toast(
                         "error",
                         "Shields could not attach to a tab; it is not protected.".into(),
@@ -206,9 +210,8 @@ impl App {
             v.apply(p);
             v.reset_cosmetic();
         }
-        if p.block_3p_cookies != old.1.block_3p_cookies || p.webrtc_protect != old.1.webrtc_protect
-        {
-            self.toast("info", "Restart Flux to apply this privacy setting.");
+        if p.webrtc_protect != old.1.webrtc_protect {
+            self.toast("info", "Reload open pages to apply this privacy setting.");
         }
     }
 

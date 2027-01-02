@@ -2,6 +2,7 @@
   import { app, activeTab, newTab, hostOf, lists } from "./store.svelte";
   import { cutout, leaveRow, modal, send } from "./ipc.svelte";
   import { ui, openMenu } from "./ui.svelte";
+  import { dayOf as day, timeOf as time } from "./days";
   import Icon from "./Icon.svelte";
 
   let q = $state("");
@@ -17,11 +18,6 @@
     const all: Row[] = isB ? lists.bookmarks.map((b) => ({ id: b.id, url: b.url, title: b.title, icon: b.favicon })) : lists.history;
     return n ? all.filter((h) => h.title.toLowerCase().includes(n) || h.url.toLowerCase().includes(n)) : all;
   });
-  const day = (at: number) => {
-    const d = new Date(at), now = new Date(), days = Math.round((new Date(now.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 864e5);
-    return days === 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-  };
-  const time = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 
   function open(e: MouseEvent, url: string) {
     if (e.ctrlKey || e.button === 1) return newTab(url); // the list stays open

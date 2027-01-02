@@ -229,7 +229,7 @@ impl App {
         // Nothing of a locked profile is on the screen.
         let open = self.b.session(sid).is_some_and(|s| !s.locked());
         let sid = self.b.account(sid);
-        let isolated = self.b.isolated(&sid);
+        let isolated = self.b.apart(&sid);
         let mut list = self.xt.list.iter();
         open && list.any(|e| e.id == id && e.runs_in(&sid, isolated))
     }

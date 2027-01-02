@@ -94,6 +94,18 @@ Only `http` and `https` addresses of at most 32,000 characters count, without th
 profile, a private tab or behind the lock. Nothing that follows the address on the command line is read, so an address cannot bring `--mcp` or
 `--headless` along. No address is logged. The address type of Flux (`FluxHTML`) is not a protocol of its own, so a website cannot start it by name.
 
+## Files of this computer (OD-052)
+
+- **Which:** a `.pdf` or `.svg` file that Windows hands over (`--open-file`, or the same `WM_COPYDATA` message) and the files that were open the last time.
+  `links.rs` keeps the list; `allowed_nav` lets a tab go to a `file:` address only if it is on it. Websites, typed addresses, extensions, agents and imported
+  session files add nothing to it.
+- **What such a page can load:** pictures in its own folder and the folders there, and nothing else of the computer. The request hook (`shield/webview.rs`, `links::shut`) answers every other `file:`
+  request with an empty 403, and every one to a server, pictures too: Windows would sign in there as the user. Frames to files are cancelled (`platform.rs`).
+  Without the hook a file does not open.
+- **Flux as administrator** takes no file on a server from another program.
+- **Previews** (`crates/flux-shell`): Windows runs the DLL in a `dllhost.exe` and hands it the bytes. It opens no file and no address. Files above 64 MB get
+  the icon; at most four are drawn at once, and Explorer waits 8 seconds.
+
 ## Encryption at rest (OD-030)
 
 | Data | How | Who can read it |

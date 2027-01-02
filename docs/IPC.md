@@ -48,7 +48,7 @@ type Cmd =
   | { cmd: "activate_tab"; id: string }
   | { cmd: "navigate"; id: string; url: string }      // raw address-bar text; Rust normalizes (search vs URL)
   | { cmd: "back" | "forward" | "stop"; id: string }
-  | { cmd: "reload"; id: string; hard?: boolean }      // hard = ignore the cache
+  | { cmd: "reload"; id: string; hard?: boolean }      // hard = ignore the cache, until the next navigation of the tab
   | { cmd: "save_page"; id: string }                   // the system "Save as" dialog
   | { cmd: "mute_tabs"; ids: string[]; muted: boolean }
   | { cmd: "clear_browsing_data"; range: "last_hour" | "last_day" | "all";
@@ -231,6 +231,7 @@ interface State { workspaces: Workspace[]; active_workspace_id: string;
   settings: Settings;
   agent?: { exe: string; active: boolean; tabs: Record<string, "working" | "paused">; names?: Record<string, string> /* tab -> name of its agent, only for the UI */ } | null; // tabs under an agent's control, or taken over by the user // set while AI Agent Control is on: exe = this program (setup command); active = an agent sent a command in the last 5 s
   debug_port?: number | null; // the debugging port open in this run; null = none
+  restart?: boolean;          // a changed setting counts only after Flux starts again (model.rs `AtStart`): dot on the main menu, "Restart now" at its top
   devtools: string[];         // ids of tabs whose DevTools are docked beside the page; with devtools_side "window", of tabs with an open DevTools window
   window: { maximized: boolean; focused: boolean; fullscreen: boolean };
   net_rules: object[];        // docs/NETWORK.md
@@ -273,7 +274,7 @@ settles every open question with the same tab, origin and kind.
 **Page cutouts.** Page views are native windows above the chrome. Instead of hiding a page while a menu, panel, toast or
 find bar is open, the UI sends the rectangles it draws over the page and Rust removes them from the page window's region
 (`SetWindowRgn`). The page keeps running and stays visible around them, and clicks inside a cutout reach the chrome.
-`about:blank` (start page) and `about:settings` are drawn by the chrome; their tabs show no native view.
+`about:blank` (start page), `about:settings`, `about:downloads` and `about:sessions` (browser.rs `own_page`) are drawn by the chrome; their tabs show no native view.
 
 Timestamps: unix ms. IDs: UUID v4 strings. Colors: `#rrggbb`.
 
@@ -537,9 +538,10 @@ or list ids are rejected. Changing the enabled lists triggers a background rebui
 
 ```ts
 // State.extensions: ExtInfo[]   { id, name, version, description, mv, source: "store"|"file"|"unpacked", icon (data: URI|null),
-//                                 has_popup, has_click (button without a popup whose click reaches the extension), has_options, enabled, pinned, off_sessions: session_id[],
-//                                 isolated: "needed"|"always"|"click" (when it runs in isolated sessions, OD-047), wakes: "everywhere"|"logins"|"sites"|"click" (what starts it there by itself), waiting: session_id[] (isolated sessions where it has not started),
+//                                 has_popup, has_click (button without a popup whose click reaches the extension), has_options, enabled, pinned, off_sessions: session_id[], copied: session_id[] (sessions that got what it saved in Main, until `ext_revoke_data`),
+//                                 isolated: "needed"|"always"|"click" (when it runs in isolated sessions and profiles, OD-047), wakes: "everywhere"|"logins"|"sites"|"click" (what starts it there by itself), waiting: session_id[] (isolated sessions and profiles where it has not started),
 //                                 sites: string[] (works on these websites only, and runs in a session only while one of them is open there; [] = all),
+//                                 shortcuts: { name, title, key }[] (key "" = none),
 //                                 compat: "full"|"partial"|"limited", reasons: string[], native_messaging }
 // State.ext_prompt: ExtPrompt | null  review of a package waiting for confirmation
 //                                 { key, name, version, source, update, icon, permissions, hosts, compat, reasons, native_messaging }
@@ -553,7 +555,10 @@ type ExtCmd =
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean } // per-account switch
   | { cmd: "ext_set_isolated"; id: string; mode: "needed" | "always" | "click" } // also makes it wait again where it was only started on demand. Refused over the automation API (automation.rs): only the user chooses where extensions run
   | { cmd: "ext_set_sites"; id: string; sites: string[] }     // the only websites it works on, subdomains included; [] = all. Addresses are cut down to their host, at most 100. Refused over automation
-  | { cmd: "ext_copy_data"; id: string; session_id: string } // what it saved in Main (`storage.local` and `storage.sync`) replaces what it saved in this session; turned on there if it was off, then started again. Needs the setting `ext_share`. Refused for Main, private sessions and a locked profile; refused over automation. Result: a toast
+  | { cmd: "ext_set_key"; id: string; name: string; key: string } // keys of a shortcut, "Ctrl+Shift+Y"; "" = none. Refused with a message when Flux or another extension has them, and over automation
+  | { cmd: "ext_ask_key"; on: boolean }                      // the page waits for the keys of a shortcut: they reach it and do nothing else. Refused over automation
+  | { cmd: "ext_copy_data"; id: string; session_id: string } // what it saved in Main (`storage.local` and `storage.sync`) replaces what it saved in this session, then it is started again; refused where it is switched off. Needs the setting `ext_share`. Refused for Main, private sessions and a locked profile; refused over automation. Result: a toast
+  | { cmd: "ext_revoke_data"; id: string; session_id: string } // empties what it saved in a session of `copied`; Main keeps its own. Works with `ext_share` off. Refused over automation. Result: a toast
   | { cmd: "ext_reload"; id: string }                        // off and on again in every account where it runs now. What it saved stays, what it keeps in memory goes. Result: a toast
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }
@@ -589,7 +594,7 @@ Native page-focused accelerators are marked handled (the page does not see them)
 | Handled | Actions |
 |---|---|
 | In Rust | `new_tab` (then sends `focus_address`), `close_tab`, `reopen_closed`, `next_tab`, `prev_tab`, `tab_1..tab_9`, `reload`, `hard_reload`, `back`, `forward`, `home`, `zoom_in`, `zoom_out`, `zoom_reset`, `print`, `save_page`, `view_source`, `bookmark` (Ctrl+D), `duplicate` (Ctrl+Shift+K), `pin` (Ctrl+Shift+P), `mute` (Ctrl+M), `toggle_bookmarks_bar` (Ctrl+Shift+B), `fullscreen`, `close_window` |
-| Sent to the UI as `{ type: "shortcut", action }`, chrome focused | `profiles` (Ctrl+Shift+U), `flip_next` / `flip_prev` (Ctrl+Tab / Ctrl+Shift+Tab, once per press; with `tab_switch` "off" Rust runs `next_tab` / `prev_tab` instead), `flip_done` (Ctrl is let go), `new_temp` (Ctrl+Shift+N), `new_same` (Ctrl+Shift+S), `move_left` / `move_right` (Ctrl+Shift+PageUp / PageDown), `group_tabs` (Ctrl+G), `new_group` (Ctrl+Shift+G), `search_tabs` (Ctrl+Shift+A), `focus_address`, `focus_search` (Ctrl+K / Ctrl+E), `cycle_focus` (F6), `find`, `find_next`, `find_prev`, `bookmarks`, `history`, `downloads`, `clear_data`, `task_manager`, `menu`, `settings` (Ctrl+,), `shortcuts` (Ctrl+/, F1), `toggle_dock` (Ctrl+Shift+E), `device_mode` (Ctrl+Shift+M) |
+| Sent to the UI as `{ type: "shortcut", action }`, chrome focused | `profiles` (Ctrl+Shift+U), `flip_next` / `flip_prev` (Ctrl+Tab / Ctrl+Shift+Tab, once per press; with `tab_switch` "off" Rust runs `next_tab` / `prev_tab` instead), `flip_done` (Ctrl is let go), `new_temp` (Ctrl+Shift+N), `new_same` (Ctrl+Shift+S), `move_left` / `move_right` (Ctrl+Shift+PageUp / PageDown), `group_tabs` (Ctrl+G), `new_group` (Ctrl+Shift+G), `search_tabs` (Ctrl+Shift+A), `focus_address`, `focus_search` (Ctrl+K / Ctrl+E), `cycle_focus` (F6), `find`, `find_next`, `find_prev`, `bookmarks`, `history`, `downloads`, `clear_data`, `task_manager`, `menu`, `settings` (Ctrl+,), `shortcuts` (Ctrl+/, F1), `toggle_dock` (Ctrl+Shift+E), `device_mode` (Ctrl+Shift+M); without a key: `ext_shortcuts`, `extensions` (an extension asked for that page of Chrome) |
 
 ## Memory and task manager (docs/MEMORY.md)
 UI -> Rust: `tab_lifecycle {ids, action: trim|freeze|idle|wake}`, `keep_awake {id, on}`, `free_memory_now`, `end_process {pid}`,

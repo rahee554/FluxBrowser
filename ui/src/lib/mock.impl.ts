@@ -71,8 +71,8 @@ const st: State = {
   bookmarks: ["GitHub", "Inbox", "Wikipedia"].map((title, i) => ({ id: `bm${i}`, title, url: ["https://github.com/", "https://mail.example.com/", "https://wikipedia.org/"][i], created_at: now })),
   history: Array.from({ length: 40 }, (_, i) => ({ id: `h${i}`, url: `https://${["news.example.org", "docs.example.com", "wikipedia.org", "shop.example.net"][i % 4]}/page/${i}`, title: `Visited page ${i}`, at: now - i * 45 * 6e4 })),
   extensions: [
-    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], compat: "full", reasons: [], native_messaging: false },
-    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
+    { id: "a".repeat(32), name: "Dark Reader", version: "4.9.99", description: "Dark theme for every website.", mv: 3, source: "store", icon: null, has_popup: true, has_options: true, enabled: true, pinned: true, off_sessions: [], copied: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], shortcuts: [{ name: "toggle", title: "Toggle the current website", key: "Alt+Shift+A" }, { name: "addSite", title: "Toggle dark theme for this page", key: "" }], compat: "full", reasons: [], native_messaging: false },
+    { id: "b".repeat(32), name: "Tab Helper", version: "1.2", description: "Moves tabs around.", mv: 3, source: "file", icon: null, has_popup: true, has_options: false, enabled: true, pinned: false, off_sessions: [], copied: [], isolated: "needed", wakes: "everywhere", waiting: [], sites: [], shortcuts: [], compat: "partial", reasons: ["It uses chrome.tabs, which works only in part."], native_messaging: false },
   ],
   metrics: { app_mem_mb: 212, browser_mem_mb: 640, total_mem_mb: 420, live_webviews: 4, cache_mb: 318, cache_freed_mb: 1240 },
   net_rules: DEV ? structuredClone(MOCK_RULES) : [],
@@ -406,7 +406,9 @@ export function mockHandle(c: Cmd): void {
     case "remove_bookmark": st.bookmarks = st.bookmarks!.filter((b) => b.id !== c.id); break;
     case "ext_set_enabled": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.enabled = c.enabled; break; }
     case "ext_set_sites": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.sites = c.sites; break; }
-    case "ext_reload": case "ext_copy_data": console.debug("[mock ipc]", c); return;
+    case "ext_set_key": { const k = st.extensions!.find((x) => x.id === c.id)?.shortcuts.find((x) => x.name === c.name); if (k) k.key = c.key; break; }
+    case "ext_ask_key": case "ext_reload": console.debug("[mock ipc]", c); return;
+    case "ext_copy_data": case "ext_revoke_data": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.copied = [...e.copied.filter((x) => x !== c.session_id), ...(c.cmd === "ext_copy_data" ? [c.session_id] : [])]; break; }
     case "ext_pin": { const e = st.extensions!.find((x) => x.id === c.id); if (e) e.pinned = c.pinned; break; }
     case "ext_remove": st.extensions = st.extensions!.filter((e) => e.id !== c.id); break;
   }

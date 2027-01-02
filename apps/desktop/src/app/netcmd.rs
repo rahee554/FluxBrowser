@@ -408,6 +408,10 @@ impl App {
         let capture = net_on && self.net.tabs.get(tab).is_some_and(|t| t.capture);
         let c = self.net.conds.get(tab).cloned().filter(|_| net_on);
         let need = capture || c.as_ref().is_some_and(|c| c.throttled() || c.disable_cache);
+        crate::cachefree::engine(
+            tab,
+            need.then(|| c.as_ref().is_some_and(|c| c.disable_cache)),
+        );
         let mut v: Vec<(String, Value)> = vec![];
         let mut add = |m: &str, p: Value| v.push((m.to_string(), p));
         if need {
@@ -676,6 +680,7 @@ impl App {
         self.net.conds.retain(|id, _| b.tab(id).is_some());
         self.net.icpt.retain(|id| b.tab(id).is_some());
         crate::ua::retain(|id| b.tab(id).is_some());
+        crate::cachefree::retain(|id| b.tab(id).is_some());
         crate::compare::retain(|id| b.tab(id).is_some());
         // A boot whose view is gone (closed, suspended, dropped) can never finish.
         let views = &self.views;

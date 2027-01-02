@@ -19,7 +19,7 @@ const ICO: &[u8] = include_bytes!("../../../assets/brand/app-icon.ico");
 /// The hue the files are drawn in (degrees).
 const HUE: f32 = 21.0;
 /// Raise when the drawing changes: Windows keeps a picture for as long as its file has the same name.
-const DRAWING: u32 = 2;
+const DRAWING: u32 = 3;
 
 fn hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
     let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
@@ -51,17 +51,61 @@ fn parse(hex: &str) -> Option<[f32; 3]> {
     Some([v >> 16, v >> 8 & 255, v & 255].map(|c| c as f32 / 255.0))
 }
 
+/// How bright a colour looks (WCAG).
+fn bright(c: [f32; 3]) -> f32 {
+    let [r, g, b] = c.map(|v| match v {
+        v if v <= 0.04045 => v / 12.92,
+        v => ((v + 0.055) / 1.055).powf(2.4),
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// A colour of the orange mark, turned to the hue and strength of the accent. Blue and violet look darker than orange does
+/// with the same lightness, too dark for a dark taskbar: they get most of the brightness back. The others get a little,
+/// or red would become salmon, and green is strong enough as it is.
+fn turned([h, s]: [f32; 2], c: [f32; 3]) -> [f32; 3] {
+    let [h0, s0, l0] = hsl(c);
+    let d = h0 - HUE;
+    let (to, share) = match h {
+        // The light parts of a blue mark go towards the sky, not towards violet.
+        h if (180.0..250.0).contains(&h) => (h - 12.0 - d, 0.75),
+        h if (250.0..300.0).contains(&h) => (h + d, 0.75),
+        h if (80.0..180.0).contains(&h) => (h + d, 0.0),
+        // Red and pink stay clear of orange.
+        h if (10.0..80.0).contains(&h) => (h + d, 0.3),
+        h => (h + d * 0.5, 0.3),
+    };
+    let more = if (80.0..180.0).contains(&h) {
+        0.95
+    } else {
+        1.25
+    };
+    let at = |l: f32| rgb([to.rem_euclid(360.0), (s0 * s * more).min(1.0), l]);
+    let (mut lo, mut hi) = (l0, 1.0);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if bright(at(mid)) < bright(c) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(l0 + (lo - l0) * share)
+}
+
 /// Turn the orange of the mark into `to` ("#rrggbb"); its light and dark parts and white stay light, dark and white.
 fn recolour(rgba: &mut [u8], to: &str) {
     let Some([h, s, _]) = parse(to).map(hsl) else {
         return;
     };
+    // A drawing has few colours and many points.
+    let mut seen = std::collections::HashMap::new();
     for p in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] > 0) {
-        let [h0, s0, l0] = hsl([p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0));
-        let new = rgb([(h0 - HUE + h).rem_euclid(360.0), (s0 * s).min(1.0), l0]);
-        for (c, n) in p.iter_mut().zip(new) {
-            *c = (n * 255.0).round() as u8;
-        }
+        let was = [p[0], p[1], p[2]];
+        let new = *seen.entry(was).or_insert_with(|| {
+            turned([h, s], was.map(|c| f32::from(c) / 255.0)).map(|n| (n * 255.0).round() as u8)
+        });
+        p[..3].copy_from_slice(&new);
     }
 }
 
@@ -245,7 +289,7 @@ fn set(lnk: &Path, icon: &Path) -> windows::core::Result<()> {
 mod tests {
     use super::*;
 
-    fn turned(c: [u8; 3], to: &str) -> [u8; 3] {
+    fn point(c: [u8; 3], to: &str) -> [u8; 3] {
         let mut p = [c[0], c[1], c[2], 200];
         recolour(&mut p, to);
         assert_eq!(p[3], 200);
@@ -254,14 +298,22 @@ mod tests {
 
     #[test]
     fn the_mark_takes_the_colour_and_white_stays() {
-        assert_eq!(turned([255, 255, 255], "#4f7fe0"), [255, 255, 255]);
-        let [r, g, b] = turned([255, 106, 28], "#4f7fe0");
+        assert_eq!(point([255, 255, 255], "#4f7fe0"), [255, 255, 255]);
+        let [r, g, b] = point([255, 106, 28], "#4f7fe0");
         assert!(b > g && g > r, "{r} {g} {b}");
-        let [r, g, b] = turned([255, 106, 28], "#808080");
+        // As easy to see on a dark taskbar as most of the orange.
+        let see = |c: [u8; 3]| bright(c.map(|v| f32::from(v) / 255.0));
+        for to in [
+            "#4f7fe0", "#8b5cf6", "#e5408f", "#e5303c", "#25a854", "#6b7482",
+        ] {
+            let (new, old) = (see(point([255, 106, 28], to)), see([255, 106, 28]));
+            assert!(new > old * 0.6 && new < old * 1.6, "{to}: {new} {old}");
+        }
+        let [r, g, b] = point([255, 106, 28], "#808080");
         assert!(r == g && g == b);
-        assert_eq!(turned([255, 106, 28], "blue"), [255, 106, 28]);
+        assert_eq!(point([255, 106, 28], "blue"), [255, 106, 28]);
         // Its own orange changes it only a little.
-        let [r, g, b] = turned([255, 106, 28], "#f26b21");
+        let [r, g, b] = point([255, 106, 28], "#f26b21");
         assert!(
             r.abs_diff(255) < 20 && g.abs_diff(106) < 20 && b.abs_diff(28) < 30,
             "{r} {g} {b}"

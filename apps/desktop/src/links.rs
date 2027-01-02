@@ -2,9 +2,17 @@
 //! this one. The installer tells Windows that Flux is a browser (installer/flux.iss); only the user can make it the default
 //! one, in the settings of Windows.
 //!
-//! Anybody can send an address here, so nothing but a web address counts, and nothing else of the command line does.
+//! Files (OD-052): `flux.exe --open-file "<path>"` opens a PDF or SVG file the same way. Only the very files that came in like
+//! this may open: no website, link, typed address or agent gets to another file of the computer.
+//!
+//! Anybody can send an address here, so nothing but a web address or such a file counts, and nothing else of the command
+//! line does.
 use crate::Ev;
-use std::sync::{Mutex, OnceLock};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, Prefix},
+    sync::{Mutex, OnceLock, RwLock},
+};
 use tao::event_loop::EventLoopProxy;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::{
@@ -12,7 +20,8 @@ use windows::Win32::{
     System::DataExchange::COPYDATASTRUCT,
     UI::{
         Shell::{
-            AssocQueryStringW, DefSubclassProc, SetWindowSubclass, ASSOCF_NONE, ASSOCSTR_PROGID,
+            AssocQueryStringW, DefSubclassProc, IsUserAnAdmin, SetWindowSubclass, ASSOCF_NONE,
+            ASSOCSTR_PROGID,
         },
         WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, SendMessageTimeoutW, MSGFLT_ALLOW, SMTO_ABORTIFHUNG,
@@ -22,6 +31,9 @@ use windows::Win32::{
 };
 
 const FLAG: &str = "--open-link";
+const FILE_FLAG: &str = "--open-file";
+/// The kinds of files installer/flux.iss registers.
+const KINDS: [&str; 2] = ["pdf", "svg"];
 /// The name installer/flux.iss registers for web addresses.
 const PROG_ID: &str = "FluxHTML";
 const MAX: usize = 32_000;
@@ -40,18 +52,87 @@ pub fn web(address: &str) -> Option<String> {
     (ok && crate::webviews::allowed_nav(&u)).then_some(u)
 }
 
+/// The address of a PDF or SVG file on a drive or a network share. Whether it is there shows when it opens.
+fn file(path: &str) -> Option<String> {
+    if path.len() > MAX || path.chars().any(char::is_control) {
+        return None;
+    }
+    let p = Path::new(path);
+    let kind = p.extension()?.to_str()?.to_ascii_lowercase();
+    let on = match p.components().next()? {
+        Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_) | Prefix::UNC(..)),
+        _ => false,
+    };
+    // A second colon names a hidden stream of a file, not a file.
+    let plain = !path.get(2..)?.contains(':');
+    (KINDS.contains(&kind.as_str()) && on && plain && p.is_absolute())
+        .then(|| url::Url::from_file_path(p).ok().map(String::from))?
+}
+
+/// The same for an address made by `file`.
+fn file_url(address: &str) -> Option<String> {
+    let u = url::Url::parse(address).ok()?;
+    (u.scheme() == "file").then(|| file(u.to_file_path().ok()?.to_str()?))?
+}
+
+static OPENED: RwLock<Option<HashSet<String>>> = RwLock::new(None);
+
+/// From now on a tab may show this file. Only for what another program sent, and for the tabs of the last time.
+pub fn open_file(address: &str) -> Option<String> {
+    let u = file_url(address)?;
+    let mut m = OPENED.write().unwrap_or_else(|e| e.into_inner());
+    m.get_or_insert_default().insert(u.clone());
+    Some(u)
+}
+
+/// No tab may show this file any more.
+pub fn close_file(address: &str) {
+    let u = address.split('#').next().unwrap_or("");
+    let mut m = OPENED.write().unwrap_or_else(|e| e.into_inner());
+    m.get_or_insert_default().remove(u);
+}
+
+/// This is the address of a file that came in through `open_file`. A place in it (`#page=2`) does not matter.
+pub fn is_open_file(address: &str) -> bool {
+    let u = address.split('#').next().unwrap_or("");
+    let m = OPENED.read().unwrap_or_else(|e| e.into_inner());
+    m.as_ref().is_some_and(|m| m.contains(u))
+}
+
+/// The address of a file that no page may load: every one the user did not open, other than a picture beside one that is
+/// open or in a folder there.
+pub fn shut(address: &str, image: bool) -> bool {
+    let beside = || {
+        // A coded slash would lead out of the folder.
+        let low = address.to_ascii_lowercase();
+        let m = OPENED.read().unwrap_or_else(|e| e.into_inner());
+        let dir = |f: &String| f.rfind('/').is_some_and(|i| address.starts_with(&f[..=i]));
+        !low.contains("%5c")
+            && !low.contains("%2f")
+            && m.as_ref().is_some_and(|m| m.iter().any(dir))
+    };
+    let Ok(u) = url::Url::parse(address) else {
+        return address
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    };
+    let here = u.host_str().is_none_or(str::is_empty);
+    u.scheme() == "file" && !is_open_file(address) && !(image && here && beside())
+}
+
 /// What another program wants opened. Nothing that follows the address is read: it could carry a switch of its own.
 pub fn asked(args: &[String]) -> Option<String> {
     match args {
         [flag, address, ..] if flag == FLAG => web(address),
-        [address, ..] => web(address),
+        [flag, path, ..] if flag == FILE_FLAG => file(path),
+        [address, ..] => web(address).or_else(|| file(address)),
         [] => None,
     }
 }
 
 /// This start is for a link, whether it can be opened or not: the other switches do not count.
 pub fn is_link_start(args: &[String]) -> bool {
-    args.first().is_some_and(|a| a == FLAG) || asked(args).is_some()
+    args.first().is_some_and(|a| a == FLAG || a == FILE_FLAG) || asked(args).is_some()
 }
 
 /// Hand the address to the window of the Flux that runs. False = it did not take it.
@@ -112,7 +193,14 @@ unsafe extern "system" fn taken(
         };
         let url = bytes
             .and_then(|b| std::str::from_utf8(b).ok())
-            .and_then(web);
+            .and_then(|a| web(a).or_else(|| file_url(a)))
+            // An administrator signs in to no server for a program with fewer rights.
+            // SAFETY: asks about our own process.
+            .filter(|u| {
+                !u.starts_with("file:")
+                    || u.starts_with("file:///")
+                    || !unsafe { IsUserAnAdmin() }.as_bool()
+            });
         let to = TO.get().and_then(|p| p.lock().ok());
         // Opened later, not inside this message (see `Views::may_build`).
         let sent = url
@@ -208,6 +296,7 @@ mod tests {
             "data:text/html,x",
             "chrome-extension://abc/x.html",
             "about:settings",
+            "about:sessions",
             "view-source:https://a.b",
             "flux://ui/",
             "https://flux.ui/",
@@ -221,6 +310,48 @@ mod tests {
     }
 
     #[test]
+    fn only_pdf_and_svg_files_come_in_and_each_by_itself() {
+        let pdf = file(r"C:\Files\My plan #1.PDF").unwrap();
+        assert_eq!(pdf, "file:///C:/Files/My%20plan%20%231.PDF");
+        assert_eq!(file_url(&pdf).as_deref(), Some(pdf.as_str()));
+        assert!(file(r"\\server\share\a.svg").is_some());
+        for bad in [
+            r"C:\a.html",
+            r"C:\a.pdf.exe",
+            r"C:\a",
+            r"a.pdf",
+            r"\a.pdf",
+            r"C:a.pdf",
+            r"C:\a.txt:b.pdf",
+            r"\\.\pipe\a.pdf",
+            r"\\?\C:\a.pdf",
+            "C:\\a\n.pdf",
+            "https://a.b/x.pdf",
+            "--headless",
+        ] {
+            assert_eq!(file(bad), None, "{bad}");
+        }
+        for bad in ["file:///C:/x.html", "https://a.b/x.pdf", "file:///C:/"] {
+            assert_eq!(file_url(bad), None, "{bad}");
+        }
+        let other = "file:///C:/Files/other.pdf";
+        assert!(shut("file://server/share/a.png", true) && shut("FILE://1.2.3.4/a", true));
+        assert!(shut(other, false) && shut(other, true) && !shut("https://a.b/", false));
+        assert!(!crate::webviews::allowed_nav(&pdf));
+        assert_eq!(open_file(&pdf).as_deref(), Some(pdf.as_str()));
+        let dir = &pdf[..=pdf.rfind('/').unwrap()];
+        assert!(!shut(&pdf, false) && !shut(&format!("{dir}img/a.png"), true));
+        assert!(shut(&format!("{dir}a.js"), false));
+        assert!(shut(&format!("{dir}..%5C..%5Ca.png"), true));
+        assert!(shut("file:///C:/Users/a.png", true));
+        assert!(crate::webviews::allowed_nav(&format!("{pdf}#page=2")));
+        assert!(!crate::webviews::allowed_nav(other));
+        assert!(!crate::webviews::allowed_nav(&format!("view-source:{pdf}")));
+        assert!(crate::browser::normalize_url(&pdf, "https://s/?q={q}").is_ok());
+        assert!(crate::browser::normalize_url(other, "https://s/?q={q}").is_err());
+    }
+
+    #[test]
     fn an_address_cannot_bring_switches_along() {
         let of = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let a = of(&[FLAG, "https://a.b/", "--headless", "--mcp"]);
@@ -228,6 +359,11 @@ mod tests {
         assert!(is_link_start(&a));
         assert!(is_link_start(&of(&[FLAG, "nonsense", "--headless"])));
         assert_eq!(asked(&of(&[FLAG, "file:///c:/x"])), None);
+        assert_eq!(asked(&of(&[FLAG, r"C:\x.pdf"])), None);
+        let f = of(&[FILE_FLAG, r"C:\x.pdf", "--headless"]);
+        assert_eq!(asked(&f).as_deref(), Some("file:///C:/x.pdf"));
+        assert!(is_link_start(&f) && is_link_start(&of(&[r"C:\x.pdf", "--headless"])));
+        assert!(is_link_start(&of(&[FILE_FLAG, r"C:\x.exe", "--headless"])));
         assert_eq!(
             asked(&of(&["https://a.b/"])).as_deref(),
             Some("https://a.b/")

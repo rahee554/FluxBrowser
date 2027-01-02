@@ -166,6 +166,13 @@ svg { flex: none; }
 .swt[aria-checked="true"] i { transform: translateX(16px); background: var(--on-accent); }
 .swt:disabled { opacity: 0.45; }
 .popup { background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+/* The Downloads and Sessions tabs: one column in the middle, like Settings. */
+.own-page { position: absolute; inset: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 24px 48px; background: var(--bg); }
+.own-page > .col { max-width: 680px; margin: 0 auto; }
+.own-page h1 { margin: 4px 0 16px; font-size: 20px; font-weight: 600; } .own-page h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.own-page .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; } .own-page .tools .btn { height: 32px; } .own-page .tools .field { flex: 1; min-width: 200px; height: 32px; }
+.own-page .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); } .own-page ul { list-style: none; margin: 0; padding: 0; }
+.own-page .empty { padding: 32px 0; text-align: center; }
 .muted { color: var(--text-muted); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 

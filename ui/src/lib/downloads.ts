@@ -1,5 +1,6 @@
 import { send } from "./ipc.svelte";
 import { dismissToast, dl, toast, ui } from "./ui.svelte";
+import { activeTab, app } from "./store.svelte";
 import type { Download } from "./types";
 
 export const downloadAct = (d: Download, action: "open" | "show" | "pause" | "resume" | "cancel" | "remove") => send({ cmd: "download_action", id: d.id, action });
@@ -20,7 +21,7 @@ export function onDownloads(items: Download[]) {
   const before = new Map(dl.items.map((d) => [d.id, d.state]));
   dl.items = items;
   for (const id of [...cards.keys()]) if (!items.some((d) => d.id === id)) drop(id);
-  if (ui.downloads) return; // the panel already shows it (App.svelte takes the messages away when it opens)
+  if (ui.downloads || activeTab(app.s)?.url === "about:downloads") return; // the panel or the page already shows it (App.svelte takes the messages away when it opens)
   for (const d of items) {
     const was = before.get(d.id);
     if (d.state === "in_progress" && was === undefined) {

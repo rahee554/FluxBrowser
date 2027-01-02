@@ -285,6 +285,13 @@ fn when_ctrl_is_up(proxy: &EventLoopProxy<Ev>) {
     });
 }
 
+/// An extension may have a key that Flux does not use, and Ctrl+E, which is Ctrl+K once more.
+pub fn free_for_ext(k: crate::ext::keys::Key) -> bool {
+    let tools = k.ctrl && k.shift && matches!(k.vk, 0x49 | 0x4A | 0x43);
+    let own = map_shortcut(k.vk, k.ctrl, k.shift, k.alt);
+    !tools && (own.is_none() || (own == Some("focus_search") && k.vk == 0x45))
+}
+
 /// Browser shortcuts for one view. The chrome and the pages share this, so a key does the same thing
 /// wherever the focus is. A key handled here never reaches the document.
 pub fn hook_keys(
@@ -313,6 +320,15 @@ pub fn hook_keys(
                     down(VK_SHIFT.0 as i32),
                     down(VK_MENU.0 as i32),
                 );
+                let key = crate::ext::keys::Key {
+                    vk,
+                    ctrl,
+                    shift,
+                    alt,
+                };
+                if chrome && crate::ext::keys::asked(key) {
+                    return Ok(());
+                }
                 // F12 and Ctrl+Shift+I open and close the DevTools. Ctrl+Shift+J and C (console, pick an element)
                 // are WebView2's own while a page has focus. Nothing at all while DevTools are off.
                 if vk == 0x7B || (matches!(vk, 0x49 | 0x4A | 0x43) && ctrl && shift) {
@@ -326,15 +342,10 @@ pub fn hook_keys(
                     return Ok(());
                 }
                 let own = map_shortcut(vk, ctrl, shift, alt);
-                // An extension may have a key that Flux does not use, and Ctrl+E, which is Ctrl+K once more.
-                let free = own.is_none() || (own == Some("focus_search") && vk == 0x45);
-                let key = crate::ext::keys::Key {
-                    vk,
-                    ctrl,
-                    shift,
-                    alt,
-                };
-                if let Some((id, name)) = free.then(|| crate::ext::keys::find(key)).flatten() {
+                if let Some((id, name)) = free_for_ext(key)
+                    .then(|| crate::ext::keys::find(key))
+                    .flatten()
+                {
                     args.SetHandled(true)?;
                     let mut s = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     args.PhysicalKeyStatus(&mut s)?;
@@ -452,7 +463,9 @@ pub fn hook_page(
                 if let Some(a) = args {
                     let mut s = windows::core::PWSTR::null();
                     a.Uri(&mut s)?;
-                    if !crate::app::guard::frame_ok(&t, &take_pwstr(s)) {
+                    let to = take_pwstr(s);
+                    // No page shows a file of the computer inside itself (OD-052).
+                    if crate::links::shut(&to, false) || !crate::app::guard::frame_ok(&t, &to) {
                         a.SetCancel(true)?;
                     }
                 }
@@ -747,10 +760,11 @@ fn hook_loads(
                         let _ = p1.send_event(Ev::Kept(t1.clone(), url));
                         return Ok(());
                     }
-                    if let Some(wv) = wv
-                        && let Err(e) = crate::ua::starting(&wv, &t1, &url)
-                    {
-                        tracing::warn!("user agent not set: {e}");
+                    if let Some(wv) = wv {
+                        if let Err(e) = crate::ua::starting(&wv, &t1, &url) {
+                            tracing::warn!("user agent not set: {e}");
+                        }
+                        crate::cachefree::starting(&wv, &t1, id, &url);
                     }
                     // Only a form that is sent has a body, and with it a type.
                     let sent = args.RequestHeaders().and_then(|h| {

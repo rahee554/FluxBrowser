@@ -213,6 +213,8 @@ pub struct App {
     tools_check: Option<(String, i64)>,
     /// Whether Flux started with a global proxy, and with a global DNS server.
     start_net: (bool, bool),
+    /// The settings this run started with that count only at a start.
+    started: crate::model::AtStart,
     ua_firefox: u32,
     asks: askcmd::Asks,
     moments: momentcmd::Moments,
@@ -297,6 +299,7 @@ impl App {
         let xt = extcmd::ExtState::new(&store, data_dir.parent().unwrap_or(&data_dir));
         // It costs memory and lets other programs in, so it opens for one run, unless the user wants it at every start.
         let asked = b.settings.effective().debug_port;
+        let started = crate::model::AtStart::of(&b.settings);
         if asked && !b.settings.developer.debug_port_keep {
             b.settings.developer.debug_port = false;
             b.dirty = true;
@@ -396,6 +399,7 @@ impl App {
             store_page: None,
             tools_check: None,
             start_net,
+            started,
             ua_firefox,
             asks: Default::default(),
             moments: Default::default(),
@@ -570,6 +574,10 @@ impl App {
             ..a.view()
         });
         st.debug_port = self.views.debug_port;
+        let shared = crate::webviews::SHARE_PROCESS.load(std::sync::atomic::Ordering::Relaxed);
+        st.restart = self
+            .started
+            .stale(&self.b.settings, shared, self.views.debug_port.is_some());
         st.update = Some(self.update.view.clone());
         st.default_browser = self.default_browser;
         let own = self.b.settings.devtools_side == "window";
@@ -880,9 +888,9 @@ impl App {
         self.headless = None;
     }
 
-    /// A link of another program: always a normal tab of Main, whatever is in front (OD-051).
+    /// A link or file of another program: always a normal tab of Main, whatever is in front (OD-051, OD-052).
     pub fn open_link(&mut self, url: &str) {
-        let Some(url) = crate::links::web(url) else {
+        let Some(url) = crate::links::web(url).or_else(|| crate::links::open_file(url)) else {
             return;
         };
         self.user_opened();
@@ -1528,6 +1536,12 @@ impl App {
                         }
                         Some((_, page)) => self.ext_open_page(&t, &page, size),
                     }
+                } else if let Some(page) = crate::ext::chrome_page(&url) {
+                    // Chrome's own pages. Only an extension asks for them: a website is not let to, as in Chrome.
+                    let from = self.b.tab(&t).map(|t| t.url.as_str());
+                    if worker || from.is_some_and(|u| u.starts_with("chrome-extension://")) {
+                        self.send(&Msg::Shortcut { action: page });
+                    }
                 } else if is_app_link(&url) {
                     self.blocked(&t, &url); // a link with target=_blank
                 } else if !self.may_ask(&t, &size) {
@@ -1651,6 +1665,7 @@ impl App {
             Ev::Swept(done) => {
                 self.pending_profiles.retain(|p| !done.contains(p));
                 self.save_pending();
+                self.ext_copies_swept();
             }
             // A page behind the lock says nothing, not even an address to call.
             Ev::BlockedNav(tab, _) if self.b.tab_locked(&tab) => {}
@@ -1922,12 +1937,18 @@ impl App {
                 let _ = v.reload();
             }
             (Some(v), "hard_reload") => {
+                crate::cachefree::hard(id);
                 let r = platform::cdp_call(v, "", "Page.reload", r#"{"ignoreCache":true}"#, |_| {});
                 if r.is_err() {
                     let _ = v.reload();
                 }
             }
             (None, "reload" | "hard_reload") if self.b.activate_or_wake(id, now) => {
+                // A page of Flux loads nothing: the next website would count as the reloaded one.
+                if op == "hard_reload" && self.b.tab(id).is_some_and(|t| t.url.starts_with("http"))
+                {
+                    crate::cachefree::hard(id);
+                }
                 // Suspended / crashed / unloaded: waking creates the view with the stored URL.
                 tracing::info!("reload woke tab {id}");
             }
@@ -2315,6 +2336,7 @@ impl App {
         }
         match cmd {
             Cmd::Ready { patches } => {
+                crate::ext::keys::ASKING.store(false, Ordering::Relaxed);
                 crate::mark("chrome UI ready");
                 self.ui_ready = true;
                 if crate::dns::NOT_APPLIED.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -2543,9 +2565,9 @@ impl App {
                 Ok(u) => {
                     // A view still applying its CDP setup loads this once ready.
                     let retargeted = self.net.retarget(&id, &u);
-                    // Settings is drawn by the chrome: `sync` closes the page view instead.
+                    // Settings and the like are drawn by the chrome: `sync` closes the page view instead.
                     if !retargeted
-                        && u != crate::browser::SETTINGS
+                        && crate::browser::own_page(&u).is_none()
                         && let Some(v) = self.views.get(&id)
                     {
                         // With the new address, so the error page does not say that this one failed.
@@ -2837,6 +2859,7 @@ impl App {
                     let left = sweep_profiles(&self.views.data_dir, &stale);
                     self.pending_profiles.extend(left);
                     self.save_pending();
+                    self.ext_copies_swept();
                 }
                 match profile.as_deref().and_then(|p| self.views.for_profile(p)) {
                     Some(v) => match v.clear_all_browsing_data() {
@@ -2942,7 +2965,10 @@ impl App {
             | Cmd::ExtSetSession { .. }
             | Cmd::ExtSetIsolated { .. }
             | Cmd::ExtSetSites { .. }
+            | Cmd::ExtSetKey { .. }
+            | Cmd::ExtAskKey { .. }
             | Cmd::ExtCopyData { .. }
+            | Cmd::ExtRevokeData { .. }
             | Cmd::ExtReload { .. }
             | Cmd::ExtPin { .. }
             | Cmd::ExtRemove { .. }
@@ -3323,6 +3349,7 @@ impl App {
             let queued = sweep_profiles(&self.views.data_dir, &stale);
             self.pending_profiles.extend(queued);
             self.save_pending();
+            self.ext_copies_swept();
         }
         let left = self
             .b

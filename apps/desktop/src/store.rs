@@ -871,6 +871,7 @@ impl Store {
             glass_on: false,
             agent: None,
             debug_port: None,
+            restart: false,
             update: None,
             default_browser: None,
             devtools: vec![],

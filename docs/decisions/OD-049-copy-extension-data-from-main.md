@@ -21,3 +21,14 @@ This is an exception to "nothing leaks between sessions": here the user sends it
 | 6 | Agents can neither copy nor switch it on | It moves sign-ins |
 
 Not solved by this: memory. Each profile still runs its own copy of the extension. "When it is needed" (OD-047) and "Works on" (OD-048) save it.
+
+## Addition, 2027-01-01 (owner chat)
+
+The owner: "when clik copied means copied.. then it should say revoke. button if disabled then dont show the copy button and can be used extention only when required else disabled in that..our goal is performance and speed."
+
+| # | Choice | Why |
+|---|---|---|
+| 7 | "Revoke" deletes what the extension saved in that profile or session; Main is never touched | Undoes the copy. Only for a copy that is on record (`Ext.copied`, with the environment it went to); under another proxy or DNS server it is refused, as that data is elsewhere |
+| 8 | Copy is offered only where the extension is switched on | A copy elsewhere would do nothing |
+| 9 | In profiles an extension starts when it is needed, like in isolated tabs | The owner's goal: speed and memory. This solves most of what is said above about memory |
+| 10 | Agents cannot revoke | It deletes sign-ins |

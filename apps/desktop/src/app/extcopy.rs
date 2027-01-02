@@ -15,6 +15,9 @@ const TICK: Duration = Duration::from_millis(250);
 /// The engine keeps 10 MB for an extension, more only for those that ask.
 const MOST: usize = 32 * 1024 * 1024;
 
+/// Nothing of it stays.
+const NOTHING: &str = r#"{"local":{},"sync":{}}"#;
+
 /// Both run in a page of the extension itself. "" = not there yet.
 const READ: &str = "(async()=>{const s=globalThis.chrome&&chrome.storage;if(location.origin!==__O__||!s||!s.local)return '';\
 const local=await s.local.get(null),sync=s.sync?await s.sync.get(null):{};\
@@ -40,6 +43,10 @@ pub(super) struct Copy {
     data: Option<String>,
     loaded: bool,
     asked: bool,
+    /// What came from Main is taken back: nothing is read, and nothing is left.
+    revoke: bool,
+    /// It runs there only for this (`starts`).
+    woken: bool,
     /// Written. The page stays a moment, until it has started the extension again.
     done: bool,
     until: Instant,
@@ -49,6 +56,11 @@ impl Copy {
     /// The view that can add the extension to this account, if no page of it is open.
     pub(super) fn view_of(&self, profile: &str) -> Option<&WebView> {
         (self.profile == profile).then_some(&self.view)
+    }
+
+    /// Whether it starts extension `id` in this account, whatever the user chose there.
+    pub(super) fn starts(&self, id: &str, profile: &str) -> bool {
+        self.woken && self.id == id && self.profile == profile
     }
 }
 
@@ -72,6 +84,34 @@ fn script(js: &str, id: &str, data: &str) -> String {
 }
 
 impl App {
+    /// Take back what `ext_copy` brought there. Also with the switch off: it only removes.
+    pub(super) fn ext_revoke(&mut self, id: &str, session: &str) {
+        let session = self.b.account(session);
+        if self.xt.copy.is_some() {
+            return self.toast(
+                "info",
+                "Another copy is still running. Try again in a moment.",
+            );
+        }
+        let Some(e) = self.xt.list.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let has = |s: &(String, String)| e.copied.contains(s);
+        if !self.ext_copy_place(&session).is_some_and(|s| has(&s)) {
+            if e.copied.iter().any(|c| c.0 == session) {
+                let why = "It was copied while another proxy or DNS server was set. Set that again first, or clear the data of this session.";
+                self.ext_copy_failed(id, true, why);
+            }
+            return;
+        }
+        if let Err(e) = self.ext_copy_ok(id, &session, true) {
+            return self.toast("error", &e);
+        }
+        if let Err(e) = self.ext_copy_write(id, &session, NOTHING.into(), true) {
+            self.ext_copy_failed(id, true, &e);
+        }
+    }
+
     pub(super) fn ext_copy(&mut self, id: &str, session: &str) {
         let session = self.b.account(session);
         if self.xt.copy.is_some() {
@@ -87,7 +127,7 @@ impl App {
         else {
             return;
         };
-        if let Err(e) = self.ext_copy_ok(id, &session) {
+        if let Err(e) = self.ext_copy_ok(id, &session, false) {
             return self.toast("error", &e);
         }
         if !self.ext_may_run(id, &main) {
@@ -97,8 +137,76 @@ impl App {
             );
             return self.toast("error", &say);
         }
-        if let Err(e) = self.ext_copy_step(id, &session, main, profile, None) {
-            self.ext_copy_failed(id, &e);
+        if let Err(e) = self.ext_copy_step(id, &session, (main, profile), None, (false, false)) {
+            self.ext_copy_failed(id, false, &e);
+        }
+    }
+
+    /// Write into `session`. Where it does not run it is started for that, in memory only: what the user chose stays.
+    fn ext_copy_write(
+        &mut self,
+        id: &str,
+        session: &str,
+        data: String,
+        revoke: bool,
+    ) -> Result<(), String> {
+        let runs = self.ext_may_run(id, session);
+        // A copy into an isolated session turns it on there. In a profile it waits again until it is needed.
+        if !runs && !revoke && self.b.isolated(session).is_some() {
+            if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == id) {
+                e.on_sessions.retain(|s| s != session);
+                e.on_sessions.push(session.into());
+            }
+            self.ext_save();
+            self.ext_resync();
+        }
+        let profile = self.b.session(session).map(|s| s.profile.clone());
+        let at = (session.to_string(), profile.unwrap_or_default());
+        self.ext_copy_step(id, session, at, Some(data), (revoke, !runs))
+    }
+
+    /// It is over, well or not. What was started only for this goes off again, and its page stays until that is done:
+    /// without a page of the account nothing could tell the engine.
+    fn ext_copy_end(&mut self) {
+        self.xt.pop_n += 1;
+        let n = self.xt.pop_n;
+        // Its account is gone, or has another folder now: a page kept open would only write into the old one.
+        let there = self.ext_copy_there();
+        let Some(c) = self.xt.copy.as_mut().filter(|c| c.woken && there) else {
+            self.xt.copy = None;
+            return;
+        };
+        (c.n, c.woken, c.done) = (n, false, true);
+        c.until = Instant::now() + STEP;
+        let profile = c.profile.clone();
+        self.xt.synced.remove(&profile);
+        self.ext_sync_profile(&profile);
+        self.ext_after(TICK, ExtEv::CopyTick(n));
+    }
+
+    /// Where the copy of this session lies: another proxy or DNS server has a folder of its own.
+    pub(super) fn ext_copy_place(&self, session: &str) -> Option<(String, String)> {
+        let s = self.b.session(session)?;
+        let env = Env::of(s, &self.b.settings.effective()).dir();
+        Some((session.into(), env))
+    }
+
+    /// Folders of accounts were deleted: a copy that lay in one of them is no more. One that could not be deleted
+    /// yet keeps its record, so that it can be revoked when its proxy or DNS server comes back.
+    pub(super) fn ext_copies_swept(&mut self) {
+        let (b, dir) = (&self.b, &self.views.data_dir);
+        let mut changed = false;
+        for e in &mut self.xt.list {
+            let n = e.copied.len();
+            e.copied.retain(|(s, env)| {
+                let there = |s: &Session| crate::webviews::profile_there(dir, &s.profile, env);
+                b.session(s).is_none_or(there)
+            });
+            changed |= n != e.copied.len();
+        }
+        if changed {
+            self.ext_save();
+            self.touch();
         }
     }
 
@@ -107,13 +215,17 @@ impl App {
         e.map_or_else(|| "The extension".into(), |e| e.name.clone())
     }
 
-    fn ext_copy_ok(&self, id: &str, session: &str) -> Result<(), String> {
+    fn ext_copy_ok(&self, id: &str, session: &str, revoke: bool) -> Result<(), String> {
         let main = self.b.main_session().map(|s| s.id.as_str());
         allowed(
-            self.b.settings.ext_share,
+            revoke || self.b.settings.ext_share,
             main.unwrap_or_default(),
             self.b.session(session),
         )?;
+        let off = |e: &Ext| !revoke && e.off_sessions.iter().any(|s| s == session);
+        if self.xt.list.iter().any(|e| e.id == id && off(e)) {
+            return Err("This extension is switched off there.".into());
+        }
         let here = |e: &Ext| e.id == id && e.enabled && !e.removed;
         match self.xt.list.iter().any(here) {
             true => Ok(()),
@@ -130,25 +242,34 @@ impl App {
         })
     }
 
-    /// The data of this session is being cleared.
+    /// The data of this session is being cleared. The page goes at once: what it still writes would come after that.
     pub(super) fn ext_copy_stop(&mut self, session: &str) {
         let main = self.b.main_session().map(|s| s.id.clone());
         let touched = |c: &mut Copy| c.session == session || main.as_deref() == Some(session);
-        self.xt.copy.take_if(touched);
+        if self.xt.copy.as_mut().is_some_and(touched)
+            && let Some(c) = self.xt.copy.take()
+        {
+            // What was started only for the copy goes off with the next look at the account.
+            self.xt.synced.remove(&c.profile);
+            drop(c.view);
+            self.ext_sync_profile(&c.profile);
+        }
     }
 
-    fn ext_copy_half(&mut self, id: &str) {
+    fn ext_copy_half(&mut self, id: &str, revoke: bool) {
         tracing::warn!("copying the data of extension {id} stopped while writing");
-        let say = format!(
-            "{} may be copied only in part. Copy it again.",
-            self.ext_name(id)
-        );
+        let name = self.ext_name(id);
+        let say = match revoke {
+            true => format!("{name} may still have a part of it. Revoke it again."),
+            false => format!("{name} may be copied only in part. Copy it again."),
+        };
         self.toast("error", &say);
     }
 
-    fn ext_copy_failed(&mut self, id: &str, why: &str) {
+    fn ext_copy_failed(&mut self, id: &str, revoke: bool, why: &str) {
         tracing::warn!("copying the data of extension {id} failed");
-        let say = format!("{} was not copied. {why}", self.ext_name(id));
+        let was = if revoke { "revoked" } else { "copied" };
+        let say = format!("{} was not {was}. {why}", self.ext_name(id));
         self.toast("error", &say);
     }
 
@@ -157,9 +278,9 @@ impl App {
         &mut self,
         id: &str,
         session: &str,
-        at: String,
-        profile: String,
+        (at, profile): (String, String),
         data: Option<String>,
+        (revoke, woken): (bool, bool),
     ) -> Result<(), String> {
         let s = self.b.session(&at).ok_or("The session is gone.")?;
         let env = Env::of(s, &self.b.settings.effective());
@@ -185,6 +306,8 @@ impl App {
             data,
             loaded: false,
             asked: false,
+            revoke,
+            woken,
             done: false,
             until: Instant::now() + STEP,
         });
@@ -195,29 +318,33 @@ impl App {
 
     /// Goes on until the page has answered, or the time is up.
     pub(super) fn ext_copy_tick(&mut self, n: u64) {
-        let Some((id, session, until)) = (self.xt.copy.as_ref().filter(|c| c.n == n))
-            .map(|c| (c.id.clone(), c.session.clone(), c.until))
+        let Some((id, session, until, revoke, done)) = (self.xt.copy.as_ref())
+            .filter(|c| c.n == n)
+            .map(|c| (c.id.clone(), c.session.clone(), c.until, c.revoke, c.done))
         else {
             return;
         };
-        if self.xt.copy.take_if(|c| c.done).is_some() {
-            return;
+        if done {
+            let c = self.xt.copy.as_ref();
+            let busy = c.is_some_and(|c| !c.woken && self.xt.busy.contains(&c.profile));
+            return match busy && Instant::now() < until {
+                true => self.ext_after(TICK, ExtEv::CopyTick(n)),
+                false => self.ext_copy_end(),
+            };
         }
         if !self.ext_copy_there() {
-            self.xt.copy = None;
-            return self.ext_copy_failed(&id, "The session has changed. Try again.");
+            self.ext_copy_end();
+            return self.ext_copy_failed(&id, revoke, "The session has changed. Try again.");
         }
         // Everything may have changed since the last look, the lock too.
         let late = (Instant::now() > until).then(|| "It took too long. Try again.".to_string());
-        if let Some(e) = self.ext_copy_ok(&id, &session).err().or(late) {
-            let wrote = self
-                .xt
-                .copy
-                .take()
-                .is_some_and(|c| c.data.is_some() && c.asked);
+        if let Some(e) = self.ext_copy_ok(&id, &session, revoke).err().or(late) {
+            let c = self.xt.copy.as_ref();
+            let wrote = c.is_some_and(|c| c.data.is_some() && c.asked);
+            self.ext_copy_end();
             return match wrote {
-                true => self.ext_copy_half(&id),
-                false => self.ext_copy_failed(&id, &e),
+                true => self.ext_copy_half(&id, revoke),
+                false => self.ext_copy_failed(&id, revoke, &e),
             };
         }
         self.ext_after(TICK, ExtEv::CopyTick(n));
@@ -247,6 +374,26 @@ impl App {
                 let _ = px.send_event(Ev::Ext(ExtEv::CopySaid(n, said.unwrap_or_default())));
             });
         c.asked = r.is_ok();
+        // From here on something of Main may be there, also when it stops halfway.
+        if c.asked && c.data.is_some() && !revoke {
+            self.ext_copied(&id, &session, true);
+        }
+    }
+
+    fn ext_copied(&mut self, id: &str, session: &str, yes: bool) {
+        let Some(at) = self.ext_copy_place(session) else {
+            return;
+        };
+        if let Some(e) = self.xt.list.iter_mut().find(|e| e.id == id)
+            && e.copied.contains(&at) != yes
+        {
+            match yes {
+                true => e.copied.push(at),
+                false => e.copied.retain(|s| *s != at),
+            }
+            self.ext_save();
+            self.touch();
+        }
     }
 
     pub(super) fn ext_copy_said(&mut self, n: u64, said: String) {
@@ -258,9 +405,9 @@ impl App {
             return;
         };
         if said == "failed" {
-            let id = c.id.clone();
-            self.xt.copy = None;
-            return self.ext_copy_half(&id);
+            let (id, revoke) = (c.id.clone(), c.revoke);
+            self.ext_copy_end();
+            return self.ext_copy_half(&id, revoke);
         }
         if said.is_empty() {
             // The page came up before the extension did.
@@ -272,15 +419,18 @@ impl App {
             c.done = true;
             self.xt.pop_n += 1;
             c.n = self.xt.pop_n;
-            let (n, id, session) = (c.n, c.id.clone(), c.session.clone());
+            let (n, id, session, revoke) = (c.n, c.id.clone(), c.session.clone(), c.revoke);
             self.ext_after(RESTART, ExtEv::CopyTick(n));
-            tracing::info!("extension {id} copied from Main");
             let to = self.b.session(&session).map(|s| s.name.clone());
-            let say = format!(
-                "{} in {} has the settings and sign-in of Main now. Reload pages that are open there.",
-                self.ext_name(&id),
-                to.unwrap_or_default()
-            );
+            let (name, to) = (self.ext_name(&id), to.unwrap_or_default());
+            let say = if revoke {
+                self.ext_copied(&id, &session, false);
+                tracing::info!("extension {id}: the copy of Main was revoked");
+                format!("{name} in {to} is empty again. Main keeps its sign-in.")
+            } else {
+                tracing::info!("extension {id} copied from Main");
+                format!("{name} in {to} has the settings and sign-in of Main now. Reload pages that are open there.")
+            };
             return self.toast("info", &say);
         }
         let Some(c) = self.xt.copy.take() else { return };
@@ -290,25 +440,13 @@ impl App {
             return self.toast("info", &say);
         }
         if said.len() > MOST {
-            return self.ext_copy_failed(&c.id, "It has saved too much in Main.");
+            return self.ext_copy_failed(&c.id, false, "It has saved too much in Main.");
         }
-        if let Err(e) = self.ext_copy_ok(&c.id, &c.session) {
-            return self.ext_copy_failed(&c.id, &e);
+        if let Err(e) = self.ext_copy_ok(&c.id, &c.session, false) {
+            return self.ext_copy_failed(&c.id, false, &e);
         }
-        if !self.ext_may_run(&c.id, &c.session) {
-            self.ext_cmd(&Cmd::ExtSetSession {
-                id: c.id.clone(),
-                session_id: c.session.clone(),
-                enabled: true,
-            });
-        }
-        if !self.ext_may_run(&c.id, &c.session) {
-            return self.ext_copy_failed(&c.id, "Open one of its websites there first.");
-        }
-        let profile = self.b.session(&c.session).map(|s| s.profile.clone());
-        let to = (c.session.clone(), profile.unwrap_or_default());
-        if let Err(e) = self.ext_copy_step(&c.id, &c.session, to.0, to.1, Some(said)) {
-            self.ext_copy_failed(&c.id, &e);
+        if let Err(e) = self.ext_copy_write(&c.id, &c.session, said, false) {
+            self.ext_copy_failed(&c.id, false, &e);
         }
     }
 }

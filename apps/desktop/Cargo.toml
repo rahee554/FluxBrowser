@@ -1,6 +1,6 @@
 [package]
 name = "flux"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 rust-version = "1.101"
 description = "Flux Browser: Windows browser with isolated sessions (Rust, Wry, WebView2)"

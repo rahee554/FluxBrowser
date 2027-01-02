@@ -1,6 +1,7 @@
 //! Extension manifest reading and the WebView2 compatibility analysis (docs/EXTENSIONS.md).
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +26,8 @@ pub struct Manifest {
     /// Relative icon path (action icon, else the largest manifest icon).
     pub icon: Option<String>,
     pub raw: Value,
+    /// What its shortcuts do.
+    pub titles: BTreeMap<String, String>,
     /// Our wrapper delivers toolbar clicks to its worker (set after parsing).
     pub click: bool,
     /// That wrapper holds a key of its own, so its panel, groups and shortcuts work (set after parsing).
@@ -80,6 +83,18 @@ fn localize(s: &str, dir: &Path, locale: Option<&str>) -> String {
         .and_then(try_loc)
         .or_else(|| try_loc("en"))
         .unwrap_or_else(|| s.to_string())
+}
+
+/// What each shortcut does, in words.
+fn titles(raw: &Value, dir: &Path, locale: Option<&str>) -> BTreeMap<String, String> {
+    let all = raw["commands"].as_object().into_iter().flatten();
+    let text = |v: &Value| {
+        let t = localize(v["description"].as_str()?, dir, locale);
+        Some(t.chars().take(120).collect::<String>()).filter(|t| !t.trim().is_empty())
+    };
+    all.take(50)
+        .filter_map(|(name, v)| Some((name.clone(), text(v)?)))
+        .collect()
 }
 
 pub fn read(dir: &Path) -> Result<Manifest, String> {
@@ -140,6 +155,7 @@ pub fn parse(txt: &str, dir: &Path) -> Result<Manifest, String> {
         .partition(|p| !p.ends_with(" (optional)") && (p.contains("://") || p == "<all_urls>"));
     hosts.extend(h2);
     Ok(Manifest {
+        titles: titles(&raw, dir, loc.as_deref()),
         name: localize(
             &s("name").ok_or("manifest has no name")?,
             dir,
@@ -161,10 +177,10 @@ pub fn parse(txt: &str, dir: &Path) -> Result<Manifest, String> {
 }
 
 /// Goes up when `compat` or `commands` would say something else about the same extension.
-pub const RULES: u8 = 1;
+pub const RULES: u8 = 2;
 
 impl Manifest {
-    /// Name and suggested key of each shortcut. As many as Chrome takes.
+    /// Name and suggested key of each shortcut, or an empty one. Chrome takes as many keys as this.
     pub fn commands(&self) -> Vec<(String, String)> {
         let all = self.raw["commands"].as_object();
         let key = |v: &Value| {
@@ -175,11 +191,13 @@ impl Manifest {
                 .or(k.as_str());
             k.map(String::from)
         };
-        all.into_iter()
-            .flatten()
-            .filter_map(|(name, v)| Some((name.clone(), key(v)?)))
-            .take(4)
-            .collect()
+        let mut left = 4;
+        let mut one = |(name, v): (&String, &Value)| {
+            let k = key(v).filter(|_| left > 0).unwrap_or_default();
+            left -= usize::from(!k.is_empty());
+            (name.clone(), k)
+        };
+        all.into_iter().flatten().take(50).map(&mut one).collect()
     }
 
     fn has(&self, p: &str) -> bool {

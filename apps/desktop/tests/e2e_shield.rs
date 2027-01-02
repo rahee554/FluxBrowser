@@ -201,7 +201,10 @@ fn shields_block_hide_strip_and_gpc() {
         .as_str()
         .unwrap()
         .to_string();
-    api.until(&tab, "document.readyState==='complete'");
+    api.until(
+        &tab,
+        "location.pathname==='/index.html' && document.readyState==='complete'",
+    );
     api.call(json!({"cmd":"net_capture","id":tab,"on":true}));
     api.call(json!({"cmd":"navigate","id":tab,"url":format!("{FIX}/shield-ads.html")}));
     api.until(

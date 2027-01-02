@@ -43,6 +43,8 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 
 - Per-user, no admin: installs to `%LOCALAPPDATA%\Programs\Flux Browser`; Start menu shortcut, desktop shortcut if ticked; 64-bit Windows 10 1809 or later; icon `assets/brand/app-icon.ico`.
 - Registers Flux with Windows as a browser for `http` and `https`, for this user only (OD-051). It does not make Flux the default: the user does, in Windows. Uninstall takes the registration away.
+- Registers Flux for `.pdf` and `.svg` files and `flux-shell.dll` for their previews in Explorer, for this user only (OD-052). The user chooses Flux for them in Windows. An update puts the former DLL aside, as Explorer may hold it. Not in the portable zip.
+- Icons: after a change of `assets/brand/app-icon.svg` or `favicon.svg`, run `python scripts/make-icons.py` (needs Pillow) for the `.ico` files and the PNG.
 - WebView2 runtime check (registry, machine and user). If missing, it asks, then downloads Microsoft's Evergreen bootstrapper and installs it for this user. A silent setup does not ask.
 - Uninstall removes the program. User data (`%LOCALAPPDATA%\FluxBrowser`: tabs, sessions, cookies) is kept unless the user answers Yes to the prompt; a silent uninstall always keeps it.
 - Silent/custom dir: `FluxBrowserSetup-<ver>.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR=C:\path`; uninstall with `unins000.exe /VERYSILENT`.
@@ -59,6 +61,17 @@ Release profile: fat LTO, codegen-units=1, opt-level 3, strip.
 ## Smoke test used for 0.1.0
 
 Silent install to a temp dir, launch with a temp `FLUX_DATA_DIR`, alive after 6 s, silent uninstall (files and shortcut removed).
+
+## Checks for 0.3.4 (2027-01-02)
+
+- Unit tests, clippy, svelte-check, `cargo audit`, `npm audit`, and the real-app suites except `e2e_shield_real`.
+- Two security reviews of PDF and SVG files and of extension shortcuts. All findings were fixed.
+- Live: a hostile SVG got no script, frame, style sheet, file outside its folder or server; 2,685 PDF and SVG files of the owner went through the previews
+  (2,543 got one), and 40 of the drawings were compared with Edge.
+- A trial installer under other names: Windows listed it under "Open with", Explorer showed the previews with the mark, uninstalling left nothing.
+- Live, in light and dark: the Downloads and Sessions pages, the restart dot, the accents, the shortcuts of extensions.
+- Not done: "Configure" in the real Claude in Chrome (a small extension did the same), a real key press while Settings waits for a shortcut, "Update now" with a
+  real update, installing on a clean computer.
 
 ## Checks for 0.3.3 (2027-01-01)
 

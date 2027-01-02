@@ -578,7 +578,12 @@ fn refuse(name: &str, v: &Value) -> Result<(), String> {
         "ext_set_isolated" | "ext_set_sites" => {
             Err("only the user can choose where extensions run".into())
         }
-        "ext_copy_data" => Err("only the user can copy the data of an extension".into()),
+        "ext_set_key" | "ext_ask_key" => {
+            Err("only the user can choose the keys of an extension".into())
+        }
+        "ext_copy_data" | "ext_revoke_data" => {
+            Err("only the user can copy the data of an extension".into())
+        }
         "ext_panel_area" => Err("only the interface knows where the side panel goes".into()),
         // The same answer given beforehand. Taking a permission away is fine.
         "permission_set" if v["state"] != "ask" && v["state"] != "block" => {

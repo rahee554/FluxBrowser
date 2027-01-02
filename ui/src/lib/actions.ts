@@ -117,8 +117,11 @@ export function newIsolated(url?: string) {
 /** The same page again in a session of its own. */
 export const openIsolated = (t: Tab) => newIsolated(t.url);
 
+/** Isolated tabs are among the main tabs, also when one is asked for in a profile. */
+export const goMain = () => { if (here()) send({ cmd: "profile_switch", id: null }); };
 /** Back to what this session has open, else its website again, signed in as before. */
 export function openSession(x: Session) {
+  if (!app.s.tabs.some((t) => t.session_id === x.id)) goMain();
   const last = app.s.tabs.filter((t) => t.session_id === x.id).sort((a, b) => b.last_active_at - a.last_active_at)[0];
   send(last ? { cmd: "activate_tab", id: last.id } : { cmd: "new_tab", mode: "existing", session_id: x.id, url: x.site ?? undefined });
 }
@@ -138,7 +141,7 @@ export function sessionMenu(x: Session, more: MenuItem[] = []): MenuItem[] {
   // The tab in front may have a DNS server of its own, which its next tab keeps.
   const act = app.s.tabs.find((t) => t.id === app.s.active_tab_id), front = act && isolatedOf(act) === x ? act : undefined;
   return [
-    { label: `New tab in ${x.name}`, icon: "plus", hint: front && hint("new_same"), run: () => send({ cmd: "new_tab", mode: "existing", session_id: front?.session_id ?? x.id }) },
+    { label: `New tab in ${x.name}`, icon: "plus", hint: front && hint("new_same"), run: () => { goMain(); send({ cmd: "new_tab", mode: "existing", session_id: front?.session_id ?? x.id }); } },
     ...(x.site && !here() ? [{ label: `Another account on ${x.site}`, icon: "plus-session", run: () => newIsolated(x.site!) }] : []),
     ...more, { sep: true },
     { label: "Name, colour and connection…", icon: "edit", run: () => (ui.sessionEdit = x.id) },
@@ -255,11 +258,15 @@ export const copyTargets = () => { const s = app.s.sessions.filter((s) => !s.tem
 export function copyExt(e: ExtInfo, s: { id: string; name: string }) {
   confirmDialog({ title: `Copy “${e.name}” from Main?`, message: `Its settings and sign-in in Main replace what it has saved in ${s.name}. A password manager may still ask for its master password.`, confirm: "Copy", onOk: () => send({ cmd: "ext_copy_data", id: e.id, session_id: s.id }) });
 }
+export function revokeExt(e: ExtInfo, s: { id: string; name: string }) {
+  confirmDialog({ title: `Revoke “${e.name}” in ${s.name}?`, message: `Everything it has saved in ${s.name} is deleted, and it is signed out there. Main keeps its sign-in.`, confirm: "Revoke", onOk: () => send({ cmd: "ext_revoke_data", id: e.id, session_id: s.id }) });
+}
 /** For the session in front, when that is allowed and it is not Main. */
 function copyItem(e: ExtInfo): MenuItem[] {
   const t = app.s.tabs.find((t) => t.id === app.s.active_tab_id), own = t && sessionOf(app.s, t.session_id);
   const s = own && copyTargets().find((x) => x.id === (own.home ?? own.id));
-  return app.s.settings.ext_share && s ? [{ label: "Copy sign-in and settings from Main…", icon: "copy", disabled: !e.enabled, run: () => copyExt(e, s) }] : [];
+  if (s && e.copied.includes(s.id)) return [{ label: "Revoke the copy from Main…", icon: "x", disabled: !e.enabled, run: () => revokeExt(e, s) }];
+  return app.s.settings.ext_share && s && !e.off_sessions.includes(s.id) ? [{ label: "Copy sign-in and settings from Main…", icon: "copy", disabled: !e.enabled, run: () => copyExt(e, s) }] : [];
 }
 
 /** Everything one can do with an extension, for its icon and for the list. */

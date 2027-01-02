@@ -1,4 +1,4 @@
-import { app, activeTab, newTab, visibleTabs, openSettings } from "./store.svelte";
+import { app, activeTab, newTab, visibleTabs, openOwn, openSettings } from "./store.svelte";
 import { send } from "./ipc.svelte";
 import { ui, toggleSidebar, closeMenu, menuAt } from "./ui.svelte";
 import { toggleDock } from "./dock.svelte";
@@ -102,7 +102,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "bookmarks", label: "Bookmarks", group: "Library", keys: ["Ctrl+Shift+O"], run: () => (ui.library = ui.library === "bookmarks" ? null : "bookmarks") },
   { id: "toggle_bookmarks_bar", label: "Show or hide the bookmarks bar", group: "Library", keys: ["Ctrl+Shift+B"], run: () => send({ cmd: "set_settings", settings: { show_bookmarks_bar: app.s.settings.show_bookmarks_bar === false } }) },
   { id: "history", label: "History", group: "Library", keys: ["Ctrl+H"], run: () => (ui.library = ui.library === "history" ? null : "history") },
-  { id: "downloads", label: "Downloads", group: "Library", keys: ["Ctrl+J"], run: () => (ui.downloads = !ui.downloads) },
+  { id: "downloads", label: "Downloads", group: "Library", keys: ["Ctrl+J"], run: () => openOwn("about:downloads") },
   { id: "clear_data", label: "Clear browsing data", group: "Library", keys: ["Ctrl+Shift+Delete"], run: () => (ui.clearData = true) },
   { id: "profiles", label: "Switch profile", group: "Browser", keys: ["Ctrl+Shift+U"], run: openProfiles },
   { id: "lock_profile", label: "Open the secret profile, or lock it", group: "Browser", keys: ["Ctrl+Shift+L"], run: () => { const p = secretProfile(); if (p && isLocked(p)) goProfile(p); else send({ cmd: "profile_lock" }); } },

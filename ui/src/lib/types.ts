@@ -162,10 +162,11 @@ export type ExtIsolated = "needed" | "always" | "click";
 /** Installed Chrome extension (docs/EXTENSIONS.md). */
 export interface ExtInfo {
   id: string; name: string; version: string; description: string; mv: number; source: "store" | "file" | "unpacked";
-  icon: string | null; has_popup: boolean; has_click?: boolean; has_options: boolean; enabled: boolean; pinned: boolean; off_sessions: string[];
-  /** When it runs in isolated sessions, what starts it there by itself, and those where it has not started yet. */
+  icon: string | null; has_popup: boolean; has_click?: boolean; has_options: boolean; enabled: boolean; pinned: boolean; off_sessions: string[]; /** Sessions that got what it saved in Main. */ copied: string[];
+  /** When it runs in isolated sessions and profiles, what starts it there by itself, and those where it has not started yet. */
   isolated: ExtIsolated; wakes: "everywhere" | "logins" | "sites" | "click"; waiting: string[];
   /** The only websites it works on, and runs for; none = all. */ sites: string[];
+  /** Keys as in "Ctrl+Shift+Y"; empty = none. */ shortcuts: { name: string; title: string; key: string }[];
   compat: ExtCompat; reasons: string[]; native_messaging: boolean;
 }
 /** Permission review before an install/update completes. */
@@ -238,6 +239,8 @@ export interface State {
   devtools?: string[];
   /** The debugging port that is open in this run. */
   debug_port?: number | null;
+  /** A changed setting counts only after a restart of Flux. */
+  restart?: boolean;
   metrics: { app_mem_mb: number | null; browser_mem_mb: number | null; total_mem_mb?: number | null; live_webviews: number; cache_mb?: number | null; cache_freed_mb?: number | null };
 }
 
@@ -342,7 +345,10 @@ export type Cmd =
   | { cmd: "ext_set_session"; id: string; session_id: string; enabled: boolean }
   | { cmd: "ext_set_isolated"; id: string; mode: ExtIsolated }
   | { cmd: "ext_set_sites"; id: string; sites: string[] }
+  | { cmd: "ext_set_key"; id: string; name: string; key: string }
+  | { cmd: "ext_ask_key"; on: boolean }
   | { cmd: "ext_copy_data"; id: string; session_id: string }
+  | { cmd: "ext_revoke_data"; id: string; session_id: string }
   | { cmd: "ext_reload"; id: string }
   | { cmd: "ext_pin"; id: string; pinned: boolean }
   | { cmd: "ext_remove"; id: string }

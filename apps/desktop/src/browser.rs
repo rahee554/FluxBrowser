@@ -13,10 +13,22 @@ pub const AGENT_SPACE: &str = "agents";
 pub const HELPER: &str = "about:blank#helper";
 /// The Settings page: a tab whose content the chrome draws. It has no native webview (webviews.rs `sync`).
 pub const SETTINGS: &str = "about:settings";
+pub const DOWNLOADS: &str = "about:downloads";
+pub const SESSIONS: &str = "about:sessions";
+
+/// The title of a page of Flux itself, like Settings. None for the start page and every website.
+pub fn own_page(url: &str) -> Option<&'static str> {
+    match url {
+        SETTINGS => Some("Settings"),
+        DOWNLOADS => Some("Downloads"),
+        SESSIONS => Some("Sessions"),
+        _ => None,
+    }
+}
 
 /// Pages the chrome UI draws itself: their tabs never show a native view.
 pub fn is_chrome_page(url: &str) -> bool {
-    url.is_empty() || url == BLANK || url == SETTINGS
+    url.is_empty() || url == BLANK || own_page(url).is_some()
 }
 
 pub struct Browser {
@@ -351,6 +363,7 @@ impl Browser {
             glass_on: false,
             agent: None,
             debug_port: None,
+            restart: false,
             update: None,
             default_browser: None,
             devtools: vec![],
@@ -977,6 +990,13 @@ impl Browser {
             .filter(|s| s.may_be_main() && s.id != main)
     }
 
+    /// The session, if extensions start there only when they are needed: an isolated one, or a profile.
+    pub fn apart(&self, session: &str) -> Option<&Session> {
+        let main = self.main_session()?.id.as_str();
+        self.session(session)
+            .filter(|s| !s.temporary && s.home.is_none() && s.id != main)
+    }
+
     /// A link of an isolated tab in the main session, behind it. Only its address goes there.
     pub fn open_in_main(&mut self, from: &str, url: &str, now: i64) -> R<String> {
         let t = self.tab(from).ok_or("Unknown tab")?;
@@ -1083,7 +1103,7 @@ impl Browser {
                     .any(|x| x.id == *g && x.workspace_id == self.active_workspace_id)
             })
             .map(String::from);
-        let title = if url == SETTINGS { "Settings" } else { "" };
+        let title = own_page(&url).unwrap_or_default();
         Ok(self.insert_tab(url, title.into(), session_id, group_id, None, now))
     }
 
@@ -1459,12 +1479,7 @@ impl Browser {
         t.url = url.clone();
         t.favicon = icon;
         if is_chrome_page(&url) {
-            t.title = if url == SETTINGS {
-                "Settings"
-            } else {
-                "New tab"
-            }
-            .into();
+            t.title = own_page(&url).unwrap_or("New tab").into();
             t.favicon = None;
         }
         self.dirty = true;
@@ -2262,7 +2277,9 @@ impl Browser {
             a.tabs.retain(|t, _| !hidden.contains(t));
         }
         for e in &mut st.extensions {
-            e.off_sessions.retain(|x| *x != s.id);
+            for l in [&mut e.off_sessions, &mut e.waiting, &mut e.copied] {
+                l.retain(|x| *x != s.id);
+            }
         }
         st.groups.retain(|g| g.workspace_id != ws);
         st.workspaces.retain(|w| w.id != ws);
@@ -2716,6 +2733,17 @@ pub fn upgrade_https(url: String, enabled: bool) -> String {
     format!("https://{}", &url[7..])
 }
 
+/// What goes there does not leave this computer.
+pub fn on_this_computer(origin: &str) -> bool {
+    let host = url::Url::parse(origin).ok();
+    match host.as_ref().and_then(|u| u.host()) {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// Hosts that are never upgraded: loopback, LAN and link-local ranges, single-label and `.local/.lan/.internal` names.
 fn is_local_host(host: &str) -> bool {
     let h = host.trim_matches(|c| c == '[' || c == ']');
@@ -2807,8 +2835,11 @@ pub fn normalize_url(input: &str, search_url: &str) -> R<String> {
     if lower == BLANK {
         return Ok(BLANK.into());
     }
-    if lower == SETTINGS {
-        return Ok(SETTINGS.into());
+    if own_page(&lower).is_some() {
+        return Ok(lower);
+    }
+    if crate::links::is_open_file(s) {
+        return Ok(s.into());
     }
     if let Some((scheme, rest)) = lower.split_once("://") {
         if !scheme
@@ -3088,6 +3119,9 @@ mod tests {
         );
         assert_eq!(normalize_url("about:blank", S).unwrap(), BLANK);
         assert_eq!(normalize_url("about:settings", S).unwrap(), SETTINGS);
+        assert_eq!(normalize_url("About:Downloads", S).unwrap(), DOWNLOADS);
+        assert_eq!(normalize_url("about:sessions", S).unwrap(), SESSIONS);
+        assert!(normalize_url("about:sessions#x", S).is_err());
         assert!(normalize_url("about:config", S).is_err());
         assert!(normalize_url("javascript:alert(1)", S).is_err());
         assert!(normalize_url("JaVaScRiPt:alert(1)", S).is_err());

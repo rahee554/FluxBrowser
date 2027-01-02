@@ -53,8 +53,13 @@ export function visibleTabs(s: State): Tab[] {
 export const sessionOf = (s: State, id: string): Session | undefined => s.sessions.find((x) => x.id === id);
 export const groupOf = (s: State, id: string | null): Group | undefined => (id ? s.groups.find((x) => x.id === id) : undefined);
 export const activeTab = (s: State): Tab | undefined => s.tabs.find((t) => t.id === s.active_tab_id);
-/** Pages the chrome draws itself: the start page and Settings. They have no native view. */
-export const isChromePage = (u?: string) => !u || u === "about:blank" || u === "about:settings";
+/** The pages of Flux itself, each in a tab (`own_page` in browser.rs): title and icon. */
+export const OWN = { "about:settings": ["Settings", "gear"], "about:downloads": ["Downloads", "download"], "about:sessions": ["Sessions", "layers"] } as const;
+export const ownPage = (u?: string) => (u && Object.hasOwn(OWN, u) ? OWN[u as keyof typeof OWN] : undefined);
+/** The icon of a tab without one of its website. */
+export const pageIcon = (u?: string) => ownPage(u)?.[1] ?? (u?.startsWith("file:") ? "file" : "globe");
+/** Pages the chrome draws itself: the start page and those of Flux. They have no native view. */
+export const isChromePage = (u?: string) => !u || u === "about:blank" || !!ownPage(u);
 /** Only a tab that is actually loading shows the indicator. A restored tab that has not been opened yet is idle, not loading. */
 export const isBusy = (t?: Tab) => !!t && !isChromePage(t.url) && t.state === "loading";
 /** What an agent is doing with a tab, for the lock mark. */
@@ -62,7 +67,7 @@ export const agentMark = (id: string | undefined) => (id ? app.s.agent?.tabs?.[i
 /** The mark in words, with the name of the agent. */
 export const agentSays = (id: string) => { const m = agentMark(id), n = app.s.agent?.names?.[id] ?? "An agent"; return m === "working" ? `${n} is working in this tab` : m ? `You took this tab over from ${n === "An agent" ? "an agent" : n}` : ""; };
 export const AGENT_NOTE = { working: "An agent is controlling this tab", paused: "You took this tab over from an agent" };
-export const tabTitle = (t: Tab) => t.locked ? "Locked tab" : t.custom_title || (isChromePage(t.url) ? (t.url === "about:settings" ? "Settings" : "New tab") : t.title || t.url);
+export const tabTitle = (t: Tab) => t.locked ? "Locked tab" : t.custom_title || (isChromePage(t.url) ? (ownPage(t.url)?.[0] ?? "New tab") : t.title || t.url);
 const isMain = (x: Session) => !x.temporary && !x.space && !x.home;
 /** The session of an isolated tab; undefined for every other tab. Also when isolated tabs were switched off meanwhile. */
 export const isolatedOf = (t: Tab): Session | undefined => {
@@ -87,13 +92,17 @@ export function newTab(url?: string) {
   send({ cmd: "new_tab", url, mode: "shared" });
 }
 
-/** Settings opens as a tab, like a web page. An open Settings tab is focused instead of a second one. */
+/** Settings, in front already or not: it shows the asked section itself. */
 export function openSettings(sec?: string) {
   if (sec) ui.settingsSec = sec;
+  openOwn("about:settings");
+}
+/** A page of Flux opens as a tab, like a web page. One that is open is focused instead of a second one. */
+export function openOwn(url: keyof typeof OWN) {
   const a = activeTab(app.s);
-  if (a?.url === "about:settings") return; // in front already: it shows the asked section itself
-  const t = visibleTabs(app.s).find((x) => x.url === "about:settings");
+  if (a?.url === url) return;
+  const t = visibleTabs(app.s).find((x) => x.url === url);
   if (t) send({ cmd: "activate_tab", id: t.id });
-  else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url: "about:settings" });
-  else send({ cmd: "new_tab", url: "about:settings", mode: "shared" });
+  else if (a && a.url === "about:blank" && !sessionOf(app.s, a.session_id)?.temporary) send({ cmd: "navigate", id: a.id, url });
+  else send({ cmd: "new_tab", url, mode: "shared" });
 }

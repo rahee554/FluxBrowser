@@ -28,6 +28,12 @@ for(const[o,ks]of[[T,['query','get','getCurrent','update']],[W,['get','getAll','
 try{Object.defineProperty(o,k,{value:(...a)=>{const f=typeof a[a.length-1]==='function'?a.pop():0,p=g(...a).then(any);if(f){p.then(f,()=>f());return}return p},configurable:true,writable:true})}catch{}}})();
 "#;
 
+/// The engine knows of no keys for shortcuts; Flux keeps them (`keys::tell`).
+pub const KEYS_JS: &str = r#"(()=>{const c=self.chrome,C=c&&c.commands;if(!C||!C.getAll||self.location.protocol!=='chrome-extension:')return;const all=C.getAll.bind(C);
+const say=async()=>{const r=await all();try{const k=await(await fetch(c.runtime.getURL('flux-keys.json'),{cache:'no-store'})).json();for(const x of r)if(typeof k[x.name]==='string')x.shortcut=k[x.name]}catch{}return r};
+try{Object.defineProperty(C,'getAll',{value:f=>{const p=say();if(typeof f==='function'){p.then(f);return}return p},configurable:true,writable:true})}catch{}})();
+"#;
+
 /// Flux opens the tab or window that a page of an extension asks for, so the engine answers with none: this finds it, as
 /// `worker.rs` does for the worker. Not for a window of its own pages, whose size the engine hands on.
 const OPEN_JS: &str = r#"(()=>{const c=self.chrome,T=c&&c.tabs,W=c&&c.windows;if(!T||self.location.protocol!=='chrome-extension:'||window!==top)return;
@@ -99,7 +105,7 @@ T.getCurrent().then(t=>t&&navigator.locks.request('flux-panel '+t.id,()=>new Pro
 
 /// `BASE_JS` for a page: what opens in its name is known by the page itself and needs no key.
 pub fn page_js() -> String {
-    format!("{FRAME_JS}{START_JS}{BASE_JS}{OPEN_JS}")
+    format!("{FRAME_JS}{START_JS}{KEYS_JS}{BASE_JS}{OPEN_JS}")
         .replace("@KEY@", "")
         .replace("@BEHIND@", super::worker::BEHIND)
         .replace("@START@", crate::newtab::TITLE)

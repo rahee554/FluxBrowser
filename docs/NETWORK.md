@@ -25,6 +25,10 @@ enables it for that tab. The dock has no Network panel (OD-017): people use WebV
    via `Network.emulateNetworkConditions`; disable cache; custom User-Agent
    (`Network.setUserAgentOverride` / `Emulation.setUserAgentOverride`); extra headers;
    per-session default UA persisted.
+   **Without the cache, always** (`cachefree.rs`, not a condition): requests to this computer (localhost, `*.localhost`,
+   loopback addresses), and every request of a hard-reloaded page until the next navigation. Each gets
+   `Cache-Control: no-cache` in the request hook, and the copies in memory are dropped when the page starts. What a
+   page's own service worker answers is still the page's.
 6. **Cookies & storage inspector** per session: list/edit/delete cookies (CDP `Network.getCookies`/
    `setCookie`/`deleteCookies`) — shows values only in the UI on explicit reveal; never logged.
 7. **Proxy**: global proxy setting (WebView2 env args `--proxy-server`, `--proxy-bypass-list`)

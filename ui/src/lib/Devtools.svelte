@@ -7,7 +7,9 @@
   import { app } from "./store.svelte";
   import { send } from "./ipc.svelte";
   import type { DevtoolsSide } from "./types";
-  import { DT_SIDES } from "./edition";
+  import { DT_SIDES, feat } from "./edition";
+  import { ui } from "./ui.svelte";
+  import { runShortcut, withHint } from "./shortcuts";
   import Icon from "./Icon.svelte";
 
   // WebView2's own DevTools, a native window: this keeps the room for it beside the page (docs/IPC.md, devtools_area).
@@ -62,7 +64,9 @@
 <section class={side} aria-label="DevTools" style={side === "bottom" ? `height:${h}px` : `width:${w}px`}>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="grip" role="separator" tabindex="0" aria-orientation={side === "bottom" ? "horizontal" : "vertical"} aria-label="Resize DevTools" onpointerdown={drag} onkeydown={key}></div>
-  <header><span>DevTools</span>
+  <header>
+    {#if feat("responsive_toolbar")}<!-- WebView2's DevTools have no device button of their own --><button class="icon-btn first" class:on={ui.device} aria-pressed={ui.device} aria-label="Device mode" title={withHint("Device mode: phone and tablet sizes", "device_mode")} onclick={() => runShortcut("device_mode")}><Icon name="device" size={15} /></button>{/if}
+    <span>DevTools</span>
     {#each DT_SIDES as [s, label, icon] (s)}<button class="icon-btn" class:on={s === side} aria-pressed={s === "window" ? undefined : s === side} aria-label="DevTools position: {label}" title={label} onclick={() => pick(s)}><Icon name={icon} size={14} /></button>{/each}
     <button class="icon-btn" aria-label="Close DevTools" title="Close DevTools (F12)" onclick={() => app.s.active_tab_id && send({ cmd: "devtools_close", id: app.s.active_tab_id })}><Icon name="x" size={14} /></button>
   </header>
@@ -70,11 +74,11 @@
 </section>
 
 <style>
-  section { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+  section { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bar); }
   .right { border-left: 1px solid var(--border); } .left { border-right: 1px solid var(--border); } .bottom { border-top: 1px solid var(--border); }
   header { flex: none; display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 6px 0 12px; }
   header span { flex: 1; font-size: 12px; font-weight: 600; color: var(--text-muted); }
-  header .icon-btn { width: 24px; height: 24px; }
+  header .icon-btn { width: 24px; height: 24px; } header .first { margin: 0 6px 0 -6px; }
   .slot { flex: 1; min-height: 0; }
   /* The page and the DevTools are native windows above this: the grip needs room of its own. */
   .right { padding-left: 8px; } .left { padding-right: 8px; } .bottom { padding-top: 4px; }

@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "flux"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "adblock",
  "argon2",
@@ -869,9 +869,18 @@ dependencies = [
 
 [[package]]
 name = "flux-mcp"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "flux-shell"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

@@ -92,7 +92,7 @@
             {#if !fixed}{@render sw("Let me change the user agent later", later ? "" : p ? "After you save, it stays as it is for good." : "It stays as it is for good.", later, (v) => (later = v))}{/if}
             {@render sw("Notifications", "Sites in this profile may show them.", notify, (v) => (notify = v))}
             {#if secret}
-              {#if notify}{@render sw("Notifications while locked", notifyLocked ? "They only say that something is new. Some sites, such as web mail, send their own, and those show their text. The pages stay loaded for this, so the files are only encrypted when Flux closes." : "Nothing arrives while it is locked.", notifyLocked, (v) => (notifyLocked = v))}{/if}
+              {#if notify}{@render sw("Keep messages running while locked", notifyLocked ? "Tabs that bring messages stay open, so they do not load again after the PIN. Notifications only say that something is new. Some sites, such as web mail, send their own, and those show their text. The pages stay loaded for this, so the files are only encrypted when Flux closes." : "Nothing arrives while it is locked, and its tabs load again after the PIN.", notifyLocked, (v) => (notifyLocked = v))}{/if}
               <label class="opt"><span class="tx"><span>Lock by itself</span><span class="note">Counted from when you last used it. Flux also starts with it locked.</span></span>
                 <select class="field w" bind:value={after}>{#each LOCK_AFTER as [v, l]}<option value={v}>{l}</option>{/each}{#if !LOCK_AFTER.some(([v]) => v === after)}<option value={after}>After {after} minutes</option>{/if}</select></label>
             {/if}

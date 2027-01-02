@@ -188,6 +188,10 @@ impl App {
             .map(|t| t.session_id.as_str())
             .filter(|s| self.b.session(s).is_some_and(|s| !s.temporary));
         let runs = |e: &&crate::ext::Ext| sid.is_some_and(|s| self.ext_may_run(&e.id, s));
+        // Another tab is in front, or the interface has just started: nobody waits for keys.
+        if front.is_none_or(|t| self.b.tab(t).is_none_or(|t| t.url != "about:settings")) {
+            crate::ext::keys::ASKING.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         crate::ext::keys::set(self.xt.list.iter().filter(runs));
     }
 }

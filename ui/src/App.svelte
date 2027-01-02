@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, type Component } from "svelte";
-  import { app, isChromePage, takeState } from "./lib/store.svelte";
+  import { openSettings, app, isChromePage, ownPage, takeState } from "./lib/store.svelte";
   import { ui, procs, toast, confirmDialog, openMenu } from "./lib/ui.svelte";
   import { send, listen, recut, under, onBehind, dropUnder } from "./lib/ipc.svelte";
   import type { Msg, Tab } from "./lib/types";
@@ -47,7 +47,7 @@
   // Panels that most sessions never open are separate chunks, loaded on first use and kept.
   type Load = () => Promise<{ default: Component }>;
   const chunks: Record<string, Load> = {
-    settings: () => import("./lib/Settings.svelte"), library: () => import("./lib/Library.svelte"), tasks: () => import("./lib/TaskManager.svelte"),
+    settings: () => import("./lib/Settings.svelte"), downloads: () => import("./lib/Downloads.svelte"), sessions: () => import("./lib/Sessions.svelte"), library: () => import("./lib/Library.svelte"), tasks: () => import("./lib/TaskManager.svelte"),
     shortcuts: () => import("./lib/ShortcutsDialog.svelte"), clearData: () => import("./lib/ClearData.svelte"), switcher: () => import("./lib/QuickSwitcher.svelte"), flip: () => import("./lib/TabFlip.svelte"),
     extPrompt: () => import("./lib/ExtPrompt.svelte"), sessionEdit: () => import("./lib/SessionDialog.svelte"), sessionIO: () => import("./lib/SessionIODialog.svelte"),
     profiles: () => import("./lib/ProfilesDialog.svelte"), profileEdit: () => import("./lib/ProfileDialog.svelte"), pin: () => import("./lib/PinDialog.svelte"), login: () => import("./lib/LoginDialog.svelte"),
@@ -70,8 +70,9 @@
     });
   }
   const dtSide = $derived(app.s.settings.devtools_side ?? "right");
+  const shownOwn = (url: string) => app.s.tabs.some((t) => t.url === url && (t.id === active?.id || !!split));
   const want = $derived<Record<string, boolean>>({
-    settings: app.s.tabs.some((t) => t.url === "about:settings" && (t.id === active?.id || !!split)), library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData || !!ui.clearSite, switcher: ui.switcher, flip: !!ui.flip,
+    settings: shownOwn("about:settings"), downloads: shownOwn("about:downloads"), sessions: shownOwn("about:sessions"), library: !!ui.library, tasks: ui.tasks, shortcuts: ui.shortcuts, clearData: ui.clearData || !!ui.clearSite, switcher: ui.switcher, flip: !!ui.flip,
     extPrompt: !!app.s.ext_prompt, sessionEdit: !!ui.sessionEdit, sessionIO: !!ui.sessionIO, profiles: ui.profiles, profileEdit: !!ui.profileEdit, pin: !!ui.pin, login: !!logins.edit || !!logins.pin,
     agentAsk: !!ui.agentAsk,
     sidebar: dev.on && ui.sidebar && !bare, device: feat("responsive_toolbar") && ui.device && !bare, dock: feat("dock") && dock.open && !bare,
@@ -141,7 +142,7 @@
         onDownloads(m.items);
         break;
       }
-      case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else if (m.action === "flip_done") flipDone(); else runShortcut(m.action); break;
+      case "shortcut": if (m.action === "unlock_profile") ui.pin = { what: "unlock", open: true }; else if (m.action === "flip_done") flipDone(); else if (m.action === "ext_shortcuts") openSettings("Extensions#Keyboard shortcuts"); else if (m.action === "extensions") openSettings("Extensions"); else runShortcut(m.action); break;
       case "profile_result": onProfileResult(m.ok, m.error); break;
       case "confirm_external":
         confirmDialog({ title: "Open another app?", message: `This page wants to open:\n${m.url}\n\nWhere such links open: Settings, Privacy and security.`, confirm: "Open", onOk: () => send({ cmd: "open_external", id: m.id, url: m.url }) });
@@ -243,10 +244,10 @@
   {#if under.src && t?.id === app.s.active_tab_id}<!-- An emulated device has its own size: its picture is not stretched over the page area. --><img class="under" src={under.src} alt="" aria-hidden="true" style:width={t?.emulation && `${t.emulation.width}px`} style:height={t?.emulation && `${t.emulation.height}px`} />{/if}
   {#if t?.locked}
     {#key t.id}<LockPage tab={t} />{/key}
-  {:else if t?.url === "about:settings"}
-    {#if got.settings}{@const Settings = got.settings}<svelte:boundary onerror={failed("settings")}>{#key t.id}<Settings />{/key}{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
-    {:else if missed.settings}<div class="state" role="alert"><p>Settings could not be opened.</p><button class="btn" onclick={() => need("settings")}>Try again</button></div>
-    {:else}<p class="muted wait">Opening settings…</p>{/if}
+  {:else if t && ownPage(t.url)}{@const k = t.url.slice(6)}{@const name = ownPage(t.url)![0]}
+    {#if got[k]}{@const Own = got[k]}<svelte:boundary onerror={failed(k)}>{#key t.id + k}<Own />{/key}{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
+    {:else if missed[k]}<div class="state" role="alert"><p>{name} could not be opened.</p><button class="btn" onclick={() => need(k)}>Try again</button></div>
+    {:else}<p class="muted wait">Opening {name.toLowerCase()}…</p>{/if}
   {:else if !t || isChromePage(t.url)}
     <svelte:boundary onerror={failed("start page")}><StartPage on={t} />{#snippet failed(e, reset)}{@render broken(e, reset)}{/snippet}</svelte:boundary>
   {:else if t.error}

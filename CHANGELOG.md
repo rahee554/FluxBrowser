@@ -5,6 +5,41 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.4] - 2027-01-02
+
+Flux opens PDF and SVG files and shows them in Explorer, extensions get keyboard shortcuts you can choose, and Ctrl+F5 really loads everything again.
+
+### New
+- Flux opens PDF and SVG files. Right-click a file, "Open with", Flux Browser; or choose Flux for these files in Windows (Settings, General, "Default browser").
+  Explorer then shows the first page or the drawing with a small Flux mark in the corner. An SVG with texts or style sheets, and a PDF with a password, show an
+  icon instead. Websites and AI agents get to none of your files. For the installed Flux, not the portable one.
+- A dot on the main menu (three dots) when Flux needs a restart. The first entry of the menu is then "Restart now", or "Update now" when a new version is ready.
+- Keyboard shortcuts of extensions: Settings, Extensions shows them, and you can choose or remove their keys. "Configure" in Claude in Chrome opens it, and the
+  extension knows its keys; before, a message said "Blocked popup with unsupported address".
+- A Downloads page with a search, in a tab of its own: Ctrl+J, the main menu, or "Show all downloads" in the downloads panel.
+- A Sessions page in the main menu: your normal tabs, every profile, isolated website and private tab, each with its open tabs. Click a tab to go to it.
+  A locked profile shows only that it is locked.
+- DevTools (F12) have a device button for phone and tablet sizes. It was only in the toolbar, where it is hidden at first since 0.3.3.
+- Settings, Extensions: a profile that got an extension's sign-in from Main shows "Revoke". It deletes what the extension saved there; Main keeps its sign-in.
+  A copy made with an earlier version shows it after you copy once more.
+
+### Changed
+- The accent colours Blue, Violet, Pink, Red and Green are fresher, and the Flux icon in them is much easier to see on a dark taskbar. Blue is a sky blue now.
+  The orange icon keeps its colours. Teal and Amber are gone from the list; whoever uses one of them keeps it as a colour of their own.
+- Extensions start in a profile only when they are needed, as they already did in isolated tabs: a password manager when a page asks you to sign in, or when
+  you click its button. Until then they use no memory there. "In profiles and isolated tabs" has the other choices.
+- "Copy from Main" is shown only where the extension is switched on.
+- "Notifications while it is locked" is now called "Keep messages running while it is locked", and says that WhatsApp, Snapchat and other messaging tabs
+  load again after the PIN without it.
+- Pages and files from your own computer (localhost, 127.0.0.1) are never taken from the cache, so you always see your latest files. Websites keep their cache.
+
+### Fixed
+- The arrow in the Flux icon is whole: its tip was cut off at the bottom.
+- Ctrl+F5 loads everything of the page again, also what the page asks for after it has loaded. Only that page: the next one uses the cache as usual.
+- A small file that was downloaded at once no longer shows "0 B".
+- Animations "On" in Settings, Appearance counts for websites and the new tab page too when Windows is set to show none (after a restart of Flux).
+- Tabs open and close with their animation again.
+
 ## [0.3.3] - 2027-01-01
 
 Claude in Chrome works in Flux, Flux can be your default browser, and a freeze after the start is gone.
